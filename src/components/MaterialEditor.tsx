@@ -122,6 +122,7 @@ export function MaterialEditor({ materials, onSave, publicCatalogue, onClose }: 
         copy.folder = selectedFolder
         delete copy.originalTextureUrls
         delete copy.catalogueFolder
+        delete copy.previewUrl
       }
     }
     setPublishing(false); setDraft(copy); setDirty(false); setMessage('')
@@ -300,7 +301,7 @@ export function MaterialEditor({ materials, onSave, publicCatalogue, onClose }: 
           selectedCatalogueFolder={publicCatalogue ? adminFolder : undefined} showRemoved={!!publicCatalogue && showRemoved}
           onSelectCatalogueFolder={publicCatalogue ? selectCatalogueFolder : undefined}
           onMoveCatalogueMaterial={publicCatalogue && !publishing ? (id, path) => { void moveCatalogueMaterial(id, path) } : undefined}
-          loadCatalogueSwatches={false} onSelect={switchDraft} onSelectFolder={publicCatalogue ? undefined : selectFolder}
+          loadCatalogueTextures={false} onSelect={switchDraft} onSelectFolder={publicCatalogue ? undefined : selectFolder}
           onMove={publicCatalogue ? undefined : (id, path) => { void moveMaterial(id, path) }} />
         {!publicCatalogue && !catalogueSource && selectedFolder !== (draft.folder ?? '') && <button type="button" onClick={() => update({ folder: selectedFolder })}>
           Move current material here
@@ -332,17 +333,15 @@ export function MaterialEditor({ materials, onSave, publicCatalogue, onClose }: 
           <h2>Surface</h2>
           <label>Name<input required maxLength={100} value={draft.productName} onChange={event => update({ productName: event.target.value })} /></label>
           {editDetails && editChoices && catalogueSource && <MaterialCatalogueFields
-            key={JSON.stringify([catalogueSource.id, catalogueSource.manufacturer, catalogueSource.collection,
-              catalogueSource.catalogueCategory, catalogueSource.materialType])}
+            key={JSON.stringify([catalogueSource.id, catalogueSource.manufacturer, catalogueSource.collection, catalogueSource.catalogueCategory])}
             details={editDetails} choices={editChoices} disabled={busy} onChange={changes => update({
               manufacturer: changes.brand ?? editDetails.brand, collection: changes.collection ?? editDetails.collection,
-              catalogueCategory: changes.category ?? editDetails.category, materialType: changes.materialType ?? editDetails.materialType,
+              catalogueCategory: changes.category ?? editDetails.category,
             })} />}
           {readOnly && catalogueSource && <dl className="material-editor-details">
             <dt>Brand</dt><dd>{catalogueSource.manufacturer}</dd>
             {catalogueSource.collection && <><dt>Collection</dt><dd>{catalogueSource.collection}</dd></>}
             <dt>Category</dt><dd>{materialCategoryLabel(catalogueSource)}</dd>
-            {catalogueSource.materialType && <><dt>Material type</dt><dd>{catalogueSource.materialType}</dd></>}
           </dl>}
           <div className="material-folder-location"><strong>{catalogueSource && !publicCatalogue ? 'Copy destination' : 'Folder'}</strong><span>{publicCatalogue ? 'Catalogue' : 'My materials'}
             {inspectorFolder?.split('/').filter(Boolean).map(part => ` / ${part}`).join('')}</span></div>

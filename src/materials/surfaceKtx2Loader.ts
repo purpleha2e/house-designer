@@ -1,5 +1,5 @@
 import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
-import type { CompressedTexture } from 'three'
+import type { CompressedTexture, WebGLRenderer } from 'three'
 
 export class SurfaceKtx2Loader extends KTX2Loader {
   private arbitrarySize?: KTX2Loader
@@ -27,4 +27,15 @@ export class SurfaceKtx2Loader extends KTX2Loader {
     this.arbitrarySize = undefined
     return super.dispose()
   }
+}
+
+const sharedLoader = new SurfaceKtx2Loader()
+let sharedRenderer: WeakRef<WebGLRenderer> | undefined
+
+export function getSharedSurfaceKtx2Loader(gl: WebGLRenderer) {
+  if (sharedRenderer?.deref() !== gl) {
+    sharedLoader.detectSupport(gl)
+    sharedRenderer = new WeakRef(gl)
+  }
+  return sharedLoader
 }

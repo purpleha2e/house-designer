@@ -87,6 +87,7 @@ try {
     const windowName = await b.evaluate(`[...document.querySelectorAll('.model-option')].find(e=>/window/i.test(e.textContent)&&!/build/i.test(e.textContent))?.textContent.trim()`)
     if (!windowName) throw Error('No window available through the model selector')
     await click('.model-option', windowName)
+    await click('.object-browser-add', 'Add to scene')
     const point = await planPoint(3,1.5); await b.call('Input.dispatchMouseEvent', { type: 'mouseMoved', buttons: 0, ...point }); await pause(80)
     const at = await arm('insert window')
     await mouse(point); await b.wait(`recoveryProps('FloorplanCanvas').activeFloor.models.length>0`, 5000)

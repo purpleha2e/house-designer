@@ -10,7 +10,7 @@ preview read-only public materials. **Save as my copy** makes a personal materia
 you can edit. Personal materials are stored in the browser and their images
 travel with houses that use them.
 
-Sign in as an administrator under **Project menu → Assets** to see
+Sign in as an administrator under **Project menu → Sign in** to see
 **Public Materials** in the project menu. There you can create and publish new
 materials, import a `.material.json` file with **Import & publish**, create, rename
 or move folders, delete empty folders, and move, remove or restore public
@@ -40,10 +40,11 @@ npm run dev
 
 The server stores uploaded originals and metadata in `manufacturer-assets/`, which is intentionally ignored by git.
 
-Use **Object browser → Manage public catalogue** to move objects between folders or
-remove them from the browser. Removal preserves models already placed in houses.
-Use **Upload public model** for new GLB assets. Manufacturer uploads are drafts
-until an administrator publishes them in the portal.
+Select an item in **Object browser** to see its 3D preview, then choose **Add to
+scene**. Use **+ New object** to build a personal object. Administrators can use
+**Project menu → Public Objects** to move and remove catalogue items or upload
+new GLB assets. Removal preserves models already placed in houses. Manufacturer
+uploads are drafts until an administrator publishes them in the portal.
 
 Set `ASSET_PORTAL_ADMIN_PASSWORD` on the portal server before exposing it to users.
 It sets the initial admin password and replaces an existing default password.
@@ -67,7 +68,13 @@ Material image uploads are converted server-side by the local asset portal:
 - Store converted textures in the asset's `processed/` folder.
 - Prefer processed KTX2 files in the runtime material catalog, falling back to originals while conversion is queued or if it fails.
 
-Uploads return immediately and queue conversion in the background. The Process button can be used to retry an existing material; already generated KTX2 files are reused.
+Material uploads generate a small catalogue thumbnail from the albedo map or, for a solid finish, the base colour.
+The portal fills in missing thumbnails for older published materials in the background when the catalogue is loaded.
+
+The Assets uploader renders a thumbnail for a GLB or self-contained glTF when no preview image is supplied. With the editor running locally, use
+`node scripts/backfill-object-thumbnails.mjs --portal` to render missing thumbnails for bundled models and published uploads.
+The script uses the same `ASSET_PORTAL_STORAGE_DIR` as the running asset portal and preserves supplied preview images.
+Texture conversion runs in the background. Use the Process button to retry an existing material. The portal reuses generated KTX2 files.
 
 ## Processing Plan
 

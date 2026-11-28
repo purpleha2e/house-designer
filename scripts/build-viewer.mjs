@@ -142,6 +142,7 @@ async function prepare(projectPath, title, allowUnbaked = false, retiredModelIds
     delete model.previewUrl
   }
   for (const material of catalog.materials) {
+    delete material.previewUrl
     for (const key of Object.keys(material.pbr)) {
       if (key.endsWith('TextureUrl')) material.pbr[key] = await portableUrl(material.pbr[key])
     }

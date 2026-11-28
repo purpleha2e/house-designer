@@ -10,6 +10,9 @@ type ToolbarProps = {
   onOpenMaterialEditor: () => void
   onOpenPublicMaterials?: () => void
   onOpenObjectBrowser?: () => void
+  onOpenPublicObjects?: () => void
+  onOpenPortalAccount?: () => void
+  isPortalSignedIn?: boolean
   onOpenAccount?: () => void
   onOpenDesignAssistant?: () => void
   onSaveProject: () => void
@@ -33,6 +36,9 @@ export function Toolbar({
   onOpenMaterialEditor,
   onOpenPublicMaterials,
   onOpenObjectBrowser,
+  onOpenPublicObjects,
+  onOpenPortalAccount,
+  isPortalSignedIn,
   onOpenAccount,
   onOpenDesignAssistant,
   onSaveProject,
@@ -48,6 +54,9 @@ export function Toolbar({
       <div>
         <h1>House Designer</h1>
       </div>
+      {onOpenPortalAccount && <button type="button" onClick={() => { onOpenPortalAccount(); onClose() }}>
+        {isPortalSignedIn ? 'Catalogue account' : 'Sign in'}
+      </button>}
       {onOpenAccount && <button type="button" onClick={() => { onOpenAccount(); onClose() }}>Account &amp; workspace</button>}
       {onOpenDesignAssistant && <button type="button" onClick={() => { onOpenDesignAssistant(); onClose() }}>AI Design Assistant</button>}
       <button
@@ -92,6 +101,7 @@ export function Toolbar({
       <button type="button" disabled={isSaving} onClick={() => { onSaveToDevice(); onClose() }}>Save to device</button>
       {onDownloadCopy && <button type="button" disabled={isSaving} onClick={() => { onDownloadCopy(); onClose() }}>Download copy</button>}
       {onOpenObjectBrowser && <button type="button" onClick={() => { onOpenObjectBrowser(); onClose() }}>Object browser</button>}
+      {onOpenPublicObjects && <button type="button" onClick={() => { onOpenPublicObjects(); onClose() }}>Public Objects</button>}
       <button
         type="button"
         onClick={() => {

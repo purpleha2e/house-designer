@@ -72,7 +72,7 @@ import { useLocalShadowAtlas } from './useLocalShadowAtlas'
 import { INDIRECT_MAX_LOCAL_LIGHTS } from '../indirectLighting'
 import { createIndirectLiveInput, type IndirectLiveInput } from '../indirectLiveInput'
 import { createLocalLightControl, type LocalLightControl } from '../localLightControl'
-import { SurfaceKtx2Loader } from '../materials/surfaceKtx2Loader'
+import { getSharedSurfaceKtx2Loader as getSharedKtx2Loader } from '../materials/surfaceKtx2Loader'
 import { PbrEnvironmentProvider } from './PbrEnvironment'
 import { IndirectLighting } from './IndirectLighting'
 import { ExperimentalHybridControls, type EditorGIBackend } from './ExperimentalHybridControls'
@@ -3640,7 +3640,6 @@ type SurfaceTextureRequest = {
 const surfaceTextureCache = new Map<string, LoadedSurfaceTextures>()
 const surfaceTexturePromiseCache = new Map<string, Promise<LoadedSurfaceTextures>>()
 const sharedSurfaceTextureLoader = new TextureLoader()
-const sharedSurfaceKtx2Loader = new SurfaceKtx2Loader()
 const emptySurfaceTextureRequest: SurfaceTextureRequest = {
   entriesToLoad: [],
   repeatX: 1,
@@ -3648,7 +3647,6 @@ const emptySurfaceTextureRequest: SurfaceTextureRequest = {
   rotationRadians: 0,
   textureCacheKey: '__no-surface-material__',
 }
-let sharedSurfaceKtx2LoaderRenderer: WebGLRenderer | null = null
 const WALL_TEXTURE_MAX_SIZE = 1024
 const engineActivityListeners = new Set<
   (activity: EngineActivityMessage) => void
@@ -3674,15 +3672,6 @@ const footprintEdgeDebugEntries = new Map<string, FootprintEdgeDebugEntry[]>()
 const ceilingSlabDebugEntries = new Map<string, CeilingSlabDebugEntry>()
 const ceilingSlabEdgeDebugEntries = new Map<string, CeilingSlabEdgeDebugEntry[]>()
 let engineLogSequence = 0
-
-function getSharedKtx2Loader(gl: WebGLRenderer) {
-  if (sharedSurfaceKtx2LoaderRenderer !== gl) {
-    sharedSurfaceKtx2Loader.detectSupport(gl)
-    sharedSurfaceKtx2LoaderRenderer = gl
-  }
-
-  return sharedSurfaceKtx2Loader
-}
 
 function setGltfKtx2Loader(
   loader: { setKTX2Loader: (ktx2Loader: never) => unknown },
@@ -4585,7 +4574,7 @@ function formatEngineConsoleLine(entry: EngineLogEntry) {
 function getAssetFileName(assetUrl: string) {
   // Embedded images have no filename. Parsing/splitting a multi-MB data URI
   // just to label a preparation event was measurable foreground work.
-  if (assetUrl.startsWith('data:')) return 'Embedded image'
+  if (assetUrl.startsWith('data:')) return assetUrl.startsWith('data:model/') ? 'Embedded model' : 'Embedded image'
   try {
     return new URL(assetUrl, window.location.href).pathname.split('/').pop() ??
       assetUrl

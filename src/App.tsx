@@ -36,7 +36,8 @@ import { makeSceneSource } from './assistant/scene'
 import { materializeProposalFloors, type DesignOption, type DesignProposal, type FloorEdits } from './assistant/proposal'
 import { ManufacturerPortal } from './components/ManufacturerPortal'
 import { MaterialEditor } from './components/MaterialEditor'
-import { usePortalAdmin } from './components/usePortalAdmin'
+import { PortalAccountDialog } from './components/PortalAccountDialog'
+import { usePortalSession } from './components/usePortalSession'
 import { MaterialCatalogueContext } from './materials/materialCatalogueContext'
 import { emptyMaterialCatalogue, type MaterialCatalogueChange, type MaterialCatalogueLayout } from './materials/materialCatalogueLayout'
 import { AccountDialog } from './components/AccountDialog'
@@ -45,8 +46,8 @@ import { collectLocalMaterialDefinitions, loadLocalMaterials, saveLocalMaterial,
 import { ModelSelector } from './components/ModelSelector'
 import { WindowBuilder } from './components/WindowBuilder'
 import { StairBuilder } from './components/StairBuilder'
-import { portalRequest } from './assetPortalClient'
-import { personalCatalogueKey, readObjectCatalogue, type ObjectBuilderType, type ObjectCatalogue,
+import { portalRequest, readPortalToken, setPortalToken } from './assetPortalClient'
+import { localModelIdPrefix, personalCatalogueKey, readObjectCatalogue, type ObjectBuilderType, type ObjectCatalogue,
   type ObjectCatalogueEntry } from './models/objectCatalogue'
 import { PictureFrameBuilder } from './components/PictureFrameBuilder'
 import { KitchenUnitBuilder } from './components/KitchenUnitBuilder'
@@ -102,9 +103,11 @@ import {
   isOpeningModel,
   getModelCatalogueFolder,
   type ModelLibraryRoot,
-  type ModelLibrarySection,
 } from './models/modelLibrarySections'
-import { loadPortalCatalog } from './portalCatalog'
+import { loadPortalCatalog, portalAssetToModel, type PortalCatalogAsset } from './portalCatalog'
+import { loadLocalModelLibrary, saveLocalModel } from './models/localModelLibrary'
+import { addGeneratedModelPreview, importPersonalModel } from './models/modelUpload'
+import { registerParametricModels } from './parametricObjectLibrary'
 import {
   buildWallTopology,
   preserveRoomMetadataAfterWallMove,
@@ -468,7 +471,7 @@ function getSavedProjectModelDefinitions(floors: FloorLevel[]) {
     .flatMap((modelId) => {
       const definition = modelsById.get(modelId)
 
-      return definition && (modelId.startsWith('portal-model-') || definition.windowDesign || definition.doorDesign ||
+      return definition && (modelId.startsWith('portal-model-') || modelId.startsWith(localModelIdPrefix) || definition.windowDesign || definition.doorDesign ||
         definition.stairDesign || definition.pictureFrameDesign || definition.kitchenUnitDesign)
         ? [definition]
         : []
@@ -739,8 +742,9 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const [stairBuilder, setStairBuilder] = useState<BuilderRequest | null>(null)
   const [pictureFrameBuilder, setPictureFrameBuilder] = useState<BuilderRequest | null>(null)
   const [kitchenUnitBuilder, setKitchenUnitBuilder] = useState<BuilderRequest | null>(null)
+  type ModelSelectorOptions = { folder?: string; focusOpenings?: boolean; adminToken?: string }
   const [modelSelectorLocation, setModelSelectorLocation] =
-    useState<{ root: ModelLibraryRoot; section: ModelLibrarySection; folder?: string }>({ root: 'public', section: 'objects' })
+    useState<{ root: ModelLibraryRoot } & ModelSelectorOptions>({ root: 'public' })
   const [publicCatalogue, setPublicCatalogue] = useState<ObjectCatalogue>({})
   const [materialCatalogue, setMaterialCatalogue] = useState(emptyMaterialCatalogue)
   const [personalCatalogue, setPersonalCatalogue] = useState<ObjectCatalogue>(() => {
@@ -748,9 +752,14 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     catch { return {} }
   })
   const [pendingModelId, setPendingModelId] = useState<string | null>(null)
-  const [portalAssetKind, setPortalAssetKind] = useState<'model' | 'material' | null>(null)
+  type PortalAssetKind = 'model' | 'material'
+  type PortalView = { type: 'account'; assetKind?: PortalAssetKind } | { type: 'assets'; assetKind: PortalAssetKind }
+  const [portalView, setPortalView] = useState<PortalView | null>(null)
   const [materialEditorView, setMaterialEditorView] = useState<'personal' | { token: string } | null>(null)
-  const portalAdminToken = usePortalAdmin()
+  const { session: portalSession, checking: checkingPortal } = usePortalSession()
+  const portalAdminToken = portalSession?.user.role === 'admin' ? portalSession.token : null
+  const objectBrowserVisible = isModelSelectorOpen && !portalView &&
+    (!modelSelectorLocation.adminToken || modelSelectorLocation.adminToken === portalAdminToken)
   const publicMaterialsOpen = !!portalAdminToken && typeof materialEditorView === 'object' && materialEditorView?.token === portalAdminToken
   const isMaterialEditorOpen = materialEditorView === 'personal' || publicMaterialsOpen
   const [isAccountOpen, setIsAccountOpen] = useState(false)
@@ -845,6 +854,16 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       registerLocalSurfaceMaterials(materials.filter(material => !surfaceMaterialsById.has(material.id)))
       setAvailableMaterials([...surfaceMaterialCatalog])
     }).catch(error => console.warn('Could not read My materials:', error))
+    return () => { cancelled = true }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    void loadLocalModelLibrary().then(models => {
+      if (cancelled) return
+      registerParametricModels(models.filter(model => !modelsById.has(model.id)))
+      setAvailableModels([...modelLibrary])
+    }).catch(error => console.warn('Could not read My objects:', error))
     return () => { cancelled = true }
   }, [])
 
@@ -1684,9 +1703,19 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     addModel(modelId)
   }
 
-  const openObjectBrowser = (root: ModelLibraryRoot, section: ModelLibrarySection, folder?: string) => {
-    setModelSelectorLocation({ root, section, folder })
+  const openObjectBrowser = (root: ModelLibraryRoot, options?: ModelSelectorOptions) => {
+    setModelSelectorLocation({ root, ...options })
     setIsModelSelectorOpen(true)
+  }
+
+  const openAssets = (assetKind: PortalAssetKind) => {
+    setPortalView({ type: portalSession || checkingPortal ? 'assets' : 'account', assetKind })
+  }
+
+  const reopenPortalSignIn = () => {
+    if (readPortalToken() === modelSelectorLocation.adminToken) setPortalToken(null)
+    setIsModelSelectorOpen(false)
+    setPortalView({ type: 'account' })
   }
 
   const openModelBuilder = (type: ObjectBuilderType, definition: ModelDefinition | null, folder: string) => {
@@ -1723,6 +1752,27 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     setPublicCatalogue(current => ({ ...current, [id]: result.entry }))
   }
 
+  const registerImportedModel = (model: ModelDefinition) => {
+    registerParametricModels([model])
+    setAvailableModels([...modelLibrary])
+    return model
+  }
+
+  const uploadPublicModel = async (data: FormData, token: string) => {
+    await addGeneratedModelPreview(data)
+    const { asset } = await portalRequest<{ asset: PortalCatalogAsset }>('/api/portal/models/publish', { method: 'POST', body: data, token })
+    const model = portalAssetToModel(asset)
+    if (!model) throw new Error('The portal did not return the uploaded model. Refresh the catalogue to check the upload.')
+    portalModelsRef.current = [...portalModelsRef.current.filter(entry => entry.id !== model.id), model]
+    return registerImportedModel(model)
+  }
+
+  const saveImportedPersonalModel = async (data: FormData) => {
+    const model = await importPersonalModel(data, `${localModelIdPrefix}${createId()}`)
+    await saveLocalModel(model)
+    return registerImportedModel(model)
+  }
+
   const updateMaterialCatalogue = async (change: MaterialCatalogueChange, token: string) => {
     const { materialCatalogue: next } = await portalRequest<{ materialCatalogue: MaterialCatalogueLayout }>('/api/portal/material-catalogue', {
       method: 'PATCH', token, body: JSON.stringify(change),
@@ -1730,10 +1780,10 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     setMaterialCatalogue(next)
   }
 
-  const finishObjectSave = (definition: ModelDefinition, place: boolean, section: ModelLibrarySection, folder?: string) => {
+  const finishObjectSave = (definition: ModelDefinition, place: boolean, folder?: string) => {
     if (folder) updatePersonalCatalogue(definition.id, { folder })
     if (place) chooseModel(definition.id)
-    else openObjectBrowser('mine', section, folder ?? getModelCatalogueFolder(definition, personalCatalogue[definition.id]))
+    else openObjectBrowser('mine', { folder: folder ?? getModelCatalogueFolder(definition, personalCatalogue[definition.id]) })
   }
 
   const pendingModel = pendingModelId
@@ -3417,7 +3467,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isMaterialEditorOpen || isAccountOpen || loadConfirmation ||
+      if (event.defaultPrevented || isMaterialEditorOpen || isAccountOpen || portalView || loadConfirmation ||
           isTextEntryElement(event.target) || event.target instanceof Element && event.target.closest('.design-assistant')) {
         return
       }
@@ -3477,6 +3527,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   }, [
           isMaterialEditorOpen,
           isAccountOpen,
+          portalView,
           loadConfirmation,
           activeFloor,
           activeFloorId,
@@ -3540,13 +3591,19 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           }
           if (storageError) throw storageError
         }} /> : null}
-      {portalAssetKind ? (
+      {portalView?.type === 'assets' && portalSession ? (
         <ManufacturerPortal
-          initialAssetKind={portalAssetKind}
+          key={portalSession.token}
+          session={portalSession}
+          initialAssetKind={portalView.assetKind}
           onCatalogChanged={refreshPortalCatalog}
-          onClose={() => setPortalAssetKind(null)}
+          onClose={() => setPortalView(null)}
         />
-      ) : null}
+      ) : portalView && (
+        <PortalAccountDialog session={portalSession} checking={checkingPortal}
+          onClose={() => setPortalView(null)}
+          onSignedIn={() => setPortalView(portalView.assetKind ? { type: 'assets', assetKind: portalView.assetKind } : null)} />
+      )}
       <LeftToolRail
         activeFloorId={activeFloor.id}
         floors={floors}
@@ -3571,7 +3628,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         onAlignModels={alignSelectedModels}
         onApplyMaterial={applyMaterialToSelectedSurface}
         onDeleteFloor={deleteActiveFloor}
-        onOpenModelSelector={section => openObjectBrowser('public', section)}
+        onOpenModelSelector={section => openObjectBrowser('public', { focusOpenings: section === 'openings' })}
         onRoofModeChange={(nextIsRoofMode) => {
           setIsRoofMode(nextIsRoofMode)
 
@@ -3627,10 +3684,13 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
                 if (entry) void loadProject(() => readRecentProject(entry), id)
               }}
               onNewProject={newProject}
-              onOpenManufacturerPortal={() => setPortalAssetKind('material')}
+              onOpenManufacturerPortal={() => openAssets('material')}
               onOpenMaterialEditor={() => setMaterialEditorView('personal')}
               onOpenPublicMaterials={portalAdminToken ? () => setMaterialEditorView({ token: portalAdminToken }) : undefined}
-              onOpenObjectBrowser={() => openObjectBrowser('public', 'objects')}
+              onOpenObjectBrowser={() => openObjectBrowser('public')}
+              onOpenPublicObjects={portalAdminToken ? () => openObjectBrowser('public', { adminToken: portalAdminToken }) : undefined}
+              onOpenPortalAccount={() => setPortalView({ type: 'account' })}
+              isPortalSignedIn={!!portalSession}
               onOpenAccount={() => setIsAccountOpen(true)}
               onOpenDesignAssistant={() => setAssistantOpen(true)}
               onSaveProject={() => { void saveProject() }}
@@ -3796,7 +3856,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           }}
         />
         <ThreeDView
-          suspended={isMaterialEditorOpen || isAccountOpen}
+          suspended={isMaterialEditorOpen || isAccountOpen || !!portalView || objectBrowserVisible}
           lightControl={localLightControl}
           savedIndirectLighting={loadedLightingCache}
           lightingResetRevision={projectLoadRevision}
@@ -3851,11 +3911,14 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           surfaceAssignments={surfaceAssignments}
         />
       </section>
-      {isModelSelectorOpen && !portalAssetKind ? (
+      {objectBrowserVisible ? (
         <ModelSelector
+          key={modelSelectorLocation.adminToken ? 'public-objects' : 'object-browser'}
           initialRoot={modelSelectorLocation.root}
-          initialSection={modelSelectorLocation.section}
           initialFolder={modelSelectorLocation.folder}
+          focusOpenings={modelSelectorLocation.focusOpenings}
+          adminToken={modelSelectorLocation.adminToken}
+          modelAssetVersion={modelAssetVersion}
           models={availableModels}
           publicCatalogue={publicCatalogue}
           personalCatalogue={personalCatalogue}
@@ -3864,7 +3927,9 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           onSelectModel={chooseModel}
           onBuild={(type, folder) => openModelBuilder(type, null, folder)}
           onEdit={editModelInBrowser}
-          onOpenPublicUploads={() => setPortalAssetKind('model')}
+          onUploadPublicModel={uploadPublicModel}
+          onImportPersonalModel={saveImportedPersonalModel}
+          onSignIn={reopenPortalSignIn}
           onUpdatePublic={updatePublicCatalogue}
           onUpdatePersonal={updatePersonalCatalogue}
         />
@@ -3903,7 +3968,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
             }) } : floor))
           setSceneRevision(revision => revision + 1)
           setPictureFrameBuilder(null)
-          finishObjectSave(definition, place, 'objects', pictureFrameBuilder.folder)
+          finishObjectSave(definition, place, pictureFrameBuilder.folder)
         }} />}
       {kitchenUnitBuilder && <KitchenUnitBuilder definition={kitchenUnitBuilder.definition} materials={availableMaterials} models={availableModels}
         onClose={() => setKitchenUnitBuilder(null)} onSave={async (definition, place) => {
@@ -3932,7 +3997,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
             setSceneRevision(revision => revision + 1)
           }
           setKitchenUnitBuilder(null)
-          finishObjectSave(definition, place, 'objects', kitchenUnitBuilder.folder)
+          finishObjectSave(definition, place, kitchenUnitBuilder.folder)
         }} />}
       {stairBuilder ? <StairBuilder definition={stairBuilder.definition}
         instanceCount={floors.flatMap(floor => floor.models ?? []).filter(model => model.modelId === stairBuilder.definition?.id).length}
@@ -3953,7 +4018,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
             ? { ...floor, models: [...floor.models] } : floor))
           if (geometryChanged) setSceneRevision(revision => revision + 1)
           setStairBuilder(null)
-          finishObjectSave(definition, place, 'objects', stairBuilder.folder)
+          finishObjectSave(definition, place, stairBuilder.folder)
         }} /> : null}
       {doorBuilder && <DoorBuilder definition={doorBuilder.definition} materials={availableMaterials}
         onClose={() => setDoorBuilder(null)} onSave={async (definition, place) => {
@@ -3971,7 +4036,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
             setSceneRevision(revision => revision + 1)
           }
           setDoorBuilder(null)
-          finishObjectSave(definition, place, 'openings', doorBuilder.folder)
+          finishObjectSave(definition, place, doorBuilder.folder)
         }} />}
       {windowBuilder ? <WindowBuilder definition={windowBuilder.definition}
         instanceCount={floors.flatMap(floor => floor.models ?? []).filter(model => model.modelId === windowBuilder.definition?.id).length}
@@ -3994,7 +4059,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           setFloors(current => current.map(floor => syncWallOpenings(floor, modelsById)))
           setSceneRevision(revision => revision + 1)
           setWindowBuilder(null)
-          finishObjectSave(definition, place, 'openings', windowBuilder.folder)
+          finishObjectSave(definition, place, windowBuilder.folder)
         }} /> : null}
     </main></MaterialCatalogueContext.Provider>
   )

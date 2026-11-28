@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { Canvas, useThree } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
-import { ACESFilmicToneMapping, MeshStandardMaterial, NoColorSpace, PMREMGenerator, RepeatWrapping,
+import { ACESFilmicToneMapping, MeshStandardMaterial, NoColorSpace, RepeatWrapping,
   SRGBColorSpace, TextureLoader, type Texture } from 'three'
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import type { SurfaceMaterialProduct } from '../types'
 import { SurfaceKtx2Loader } from '../materials/surfaceKtx2Loader'
+import { createStudioEnvironment } from '../materials/studioEnvironment'
 
 export type MaterialPreviewShape = 'sphere' | 'tile' | 'corner'
 export type MaterialPreviewLighting = 'studio' | 'daylight' | 'grazing'
@@ -68,11 +68,10 @@ function PreviewSurface({ material, shape, lighting }: {
   useEffect(() => () => { ktx.dispose() }, [ktx])
   const [environment, setEnvironment] = useState<Texture | null>(null)
   useEffect(() => {
-    let target: ReturnType<PMREMGenerator['fromScene']> | undefined
+    let target: ReturnType<typeof createStudioEnvironment> | undefined
     const timer = setTimeout(() => {
-      const room = new RoomEnvironment(), generator = new PMREMGenerator(gl)
-      target = generator.fromScene(room, .04, .1, 10)
-      setEnvironment(target.texture); invalidate(); generator.dispose(); room.dispose()
+      target = createStudioEnvironment(gl)
+      setEnvironment(target.texture); invalidate()
     }, 0)
     return () => { clearTimeout(timer); target?.dispose() }
   }, [gl, invalidate])

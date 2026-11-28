@@ -2,7 +2,7 @@ import type { SurfaceFinish, SurfaceMaterialProduct } from './types'
 import { materialVariationFromMetadata } from './materials/proceduralVariation.ts'
 import type { ModelDefinition, ModelObjectType } from './models/modelLibrary'
 import { discoverHdMaterialRegions, normalizeArtworkMaterialRegions } from './modelMaterialOverrides.ts'
-import { readObjectCatalogue, type ObjectCatalogue } from './models/objectCatalogue.ts'
+import { readObjectCatalogue, readObjectCatalogueEntry, type ObjectCatalogue } from './models/objectCatalogue.ts'
 import { materialMapSlots } from './materials/localMaterials.ts'
 import { readMaterialCatalogueLayout, type MaterialCatalogueLayout } from './materials/materialCatalogueLayout.ts'
 import { normalizeMaterialFolder } from './materials/materialFolderPath.ts'
@@ -13,9 +13,10 @@ type PortalCatalogFile = {
   url: string
 }
 
-type PortalCatalogAsset = {
+export type PortalCatalogAsset = {
   assetKind: 'material' | 'model'
   bundledMaterialId?: string
+  previewUrl?: string
   category: string
   collection: string
   conversion?: {
@@ -207,6 +208,7 @@ function portalMaterialToSurfaceMaterial(
     id: asset.bundledMaterialId ?? `portal-material-${asset.id}`,
     manufacturer: normalizeMaterialLabel(asset.metadata.brand) || asset.manufacturer.name,
     materialType: asset.metadata.materialType || category,
+    ...(asset.previewUrl && { previewUrl: asset.previewUrl }),
     ...(originalTextureUrls && Object.keys(originalTextureUrls).length > 0 && { originalTextureUrls }),
     pbr: {
       ...pbrTextures,
@@ -237,7 +239,7 @@ function readPortalTags(tags: string | undefined) {
   return tags?.split(',').map(tag => tag.trim()).filter(Boolean)
 }
 
-function portalAssetToModel(asset: PortalCatalogAsset): ModelDefinition | null {
+export function portalAssetToModel(asset: PortalCatalogAsset): ModelDefinition | null {
   const processedModelUrl =
     asset.conversion?.status === 'complete' || asset.conversion?.status === 'partial'
       ? findProcessedFile(asset, 'model')
@@ -248,20 +250,40 @@ function portalAssetToModel(asset: PortalCatalogAsset): ModelDefinition | null {
     return null
   }
 
-  const metadataWidth = parsePositiveNumber(asset.metadata.width)
-  const metadataDepth = parsePositiveNumber(asset.metadata.depth)
-  const metadataHeight = parsePositiveNumber(asset.metadata.height)
+  return importedModelDefinition({
+    id: `portal-model-${asset.id}`, metadata: asset.metadata, sourceUrl: modelUrl,
+    previewUrl: findOriginalFile(asset, 'preview') ?? findOriginalFile(asset, 'generatedPreview') ?? asset.previewUrl,
+    category: asset.category, manufacturer: asset.manufacturer?.name,
+    inferredDimensions: asset.inferredDimensions, materialNames: asset.materialNames,
+  })
+}
+
+export function importedModelDefinition({
+  id, metadata, sourceUrl, previewUrl, category, manufacturer, inferredDimensions, materialNames,
+}: {
+  id: string
+  metadata: Record<string, string>
+  sourceUrl: string
+  previewUrl?: string
+  category?: string
+  manufacturer?: string
+  inferredDimensions?: PortalCatalogAsset['inferredDimensions']
+  materialNames?: string[]
+}): ModelDefinition {
+  const metadataWidth = parsePositiveNumber(metadata.width)
+  const metadataDepth = parsePositiveNumber(metadata.depth)
+  const metadataHeight = parsePositiveNumber(metadata.height)
   const hasManualDimensions = Boolean(
     metadataWidth || metadataDepth || metadataHeight,
   )
   const objectType = normalizeModelObjectType(
-    asset.metadata.objectType || asset.metadata.modelBehavior,
+    metadata.objectType || metadata.modelBehavior,
   )
   const wallMount = normalizeModelWallMount(
-    asset.metadata.modelBehavior || objectType,
+    metadata.modelBehavior || objectType,
   )
-  const inferredDimensions = asset.inferredDimensions
-  const taggedRegions = asset.materialNames ? normalizeArtworkMaterialRegions(discoverHdMaterialRegions(asset.materialNames), objectType) : undefined
+  const taggedRegions = materialNames ? normalizeArtworkMaterialRegions(discoverHdMaterialRegions(materialNames), objectType) : undefined
+  const catalogueFolder = readObjectCatalogueEntry({ folder: metadata.catalogueFolder })?.folder
   const hasLocalBounds = [
     inferredDimensions?.maxX,
     inferredDimensions?.maxZ,
@@ -271,15 +293,22 @@ function portalAssetToModel(asset: PortalCatalogAsset): ModelDefinition | null {
 
   return {
     category:
-      asset.metadata.category ||
-      asset.category ||
+      metadata.category ||
+      category ||
       (objectType ? modelObjectTypeCategories[objectType] : undefined) ||
       'Uploaded',
+    catalogueDetails: {
+      manufacturer,
+      brand: normalizeMaterialLabel(metadata.brand) || undefined,
+      sku: metadata.sku,
+      productUrl: metadata.productUrl,
+    },
+    catalogueFolder,
     color: '#64748b',
-    depth: metadataDepth ?? asset.inferredDimensions?.depth ?? 1,
-    doorLeafCount: asset.metadata.doorLeafCount === '1' ? 1 : asset.metadata.doorLeafCount === '2' ? 2 : undefined,
-    height: metadataHeight ?? asset.inferredDimensions?.height ?? 1,
-    id: `portal-model-${asset.id}`,
+    depth: metadataDepth ?? inferredDimensions?.depth ?? 1,
+    doorLeafCount: metadata.doorLeafCount === '1' ? 1 : metadata.doorLeafCount === '2' ? 2 : undefined,
+    height: metadataHeight ?? inferredDimensions?.height ?? 1,
+    id,
     localBounds: hasLocalBounds
       ? {
           maxX: inferredDimensions!.maxX!,
@@ -288,21 +317,21 @@ function portalAssetToModel(asset: PortalCatalogAsset): ModelDefinition | null {
           minZ: inferredDimensions!.minZ!,
         }
       : undefined,
-    name: asset.metadata.productName || 'Uploaded model',
+    name: metadata.productName || 'Uploaded model',
     normalizeToDimensions: hasManualDimensions,
     // Older stair assets use their established stairs_* regions. New tagged
     // models opt into their own authored slots, including an empty furniture list.
     materialRegions: objectType === 'stairs' && !taggedRegions?.length ? undefined : taggedRegions,
     objectType,
-    openingWidth: parsePositiveNumber(asset.metadata.openingWidth),
-    placement: !wallMount && (asset.metadata.placement === 'wall-mounted' || asset.metadata.placement === 'ceiling-mounted' || asset.metadata.placement === 'floor')
-      ? asset.metadata.placement : undefined,
-    previewUrl: findOriginalFile(asset, 'preview'),
+    openingWidth: parsePositiveNumber(metadata.openingWidth),
+    placement: !wallMount && (metadata.placement === 'wall-mounted' || metadata.placement === 'ceiling-mounted' || metadata.placement === 'floor')
+      ? metadata.placement : undefined,
+    previewUrl,
     shape: 'box',
-    sourceUrl: modelUrl,
-    tags: readPortalTags(asset.metadata.tags),
+    sourceUrl,
+    tags: readPortalTags(metadata.tags),
     wallMount,
-    width: metadataWidth ?? asset.inferredDimensions?.width ?? 1,
+    width: metadataWidth ?? inferredDimensions?.width ?? 1,
   }
 }
 

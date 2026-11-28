@@ -40,8 +40,9 @@ export function retainProjectModels(
         }
         const materialRegions = saved.materialRegions === undefined ? current.materialRegions : undefined
         const tags = saved.tags === undefined ? current.tags : undefined
-        definitions.set(saved.id, materialRegions || tags ? {
-          ...saved, ...(materialRegions && { materialRegions }), ...(tags && { tags }),
+        const catalogueDetails = saved.catalogueDetails === undefined ? current.catalogueDetails : undefined
+        definitions.set(saved.id, materialRegions || tags || catalogueDetails ? {
+          ...saved, ...(materialRegions && { materialRegions }), ...(tags && { tags }), ...(catalogueDetails && { catalogueDetails }),
         } : saved)
       }
     }

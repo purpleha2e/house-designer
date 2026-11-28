@@ -36,6 +36,8 @@ const HOUSE_DESIGNER_MANUFACTURER_NAME = 'House Designer'
 const HOUSE_DESIGNER_MANUFACTURER_SLUG = 'house-designer'
 const BUNDLED_MATERIAL_OWNER = { name: 'House Designer', slug: '.bundled-material-edits' }
 const LEGACY_ADMIN_MANUFACTURER_SLUG = 'house-designer-admin'
+const LEGACY_MATERIAL_THUMBNAIL = 'thumbnail.webp'
+const MODEL_THUMBNAIL = 'catalogue-thumbnail.webp'
 const modelDimensionIo = new NodeIO().registerExtensions(ALL_EXTENSIONS)
 const MATERIAL_TEXTURE_FIELDS = new Set([
   'ambientOcclusion',
@@ -49,6 +51,8 @@ const MATERIAL_TEXTURE_FIELDS = new Set([
 const sessions = new Map()
 const processingJobs = new Set()
 const assetMutations = new Map()
+const pendingMaterialThumbnails = new Set()
+let materialThumbnailWrites = Promise.resolve()
 let catalogueWrites = Promise.resolve()
 let materialCatalogueWrites = Promise.resolve()
 let bundledCatalogueMaterials
@@ -411,6 +415,10 @@ async function listAssetsForManufacturer(manufacturer, assetKinds = ['materials'
         if (normalizeSimpleMaterialMetadata(metadata)) {
           await writeJson(metadataPath, metadata)
         }
+        if (metadata.assetKind === 'material' && !metadata.previewUrl &&
+          await pathExists(join(root, assetDir.name, LEGACY_MATERIAL_THUMBNAIL))) {
+          metadata.previewUrl = publicAssetUrl(manufacturer.slug, 'materials', metadata.id, LEGACY_MATERIAL_THUMBNAIL)
+        }
 
         if (metadata.assetKind === 'model') {
           const modelFileName = getStoredModelFileName(metadata)
@@ -460,7 +468,10 @@ async function listAssetsForManufacturer(manufacturer, assetKinds = ['materials'
           }
         }
 
-        assets.push(metadata)
+        const previewUrl = metadata.assetKind === 'model' && await pathExists(join(root, assetDir.name, MODEL_THUMBNAIL))
+          ? publicAssetUrl(manufacturer.slug, 'models', metadata.id, MODEL_THUMBNAIL)
+          : metadata.previewUrl
+        assets.push(previewUrl ? { ...metadata, previewUrl } : metadata)
       }
     }
   }
@@ -522,6 +533,56 @@ async function getOrCreateAdminManufacturer(db) {
 
 function publicAssetUrl(manufacturerSlug, kind, assetId, fileName) {
   return `/manufacturer-assets/${manufacturerSlug}/${kind}/${assetId}/${fileName}`
+}
+
+async function renderMaterialThumbnail(asset, assetDir) {
+  const { default: sharp } = await import('sharp')
+  const size = 128
+  const albedo = asset.files?.find(file => file.fieldName === 'baseColor')?.url.split('/').at(-1)
+  let image
+  if (albedo) {
+    try {
+      image = await sharp(join(assetDir, albedo)).rotate().resize(size, size, { fit: 'cover' }).webp({ quality: 80 }).toBuffer()
+    } catch { /* Use the base colour when the source image cannot be read. */ }
+  }
+  const baseColor = asset.metadata?.baseColor
+  const colour = /^#[\da-f]{6}$/i.test(baseColor) ? baseColor : '#ffffff'
+  return image ?? sharp({ create: { width: size, height: size, channels: 3, background: colour } }).webp({ lossless: true }).toBuffer()
+}
+
+async function createMaterialThumbnail(asset, assetDir, staged) {
+  const image = await renderMaterialThumbnail(asset, assetDir)
+  const fileName = `thumbnail-${createId()}.webp`
+  const filePath = join(assetDir, fileName)
+  staged?.push(filePath)
+  await mkdir(assetDir, { recursive: true })
+  await writeFile(filePath, image)
+  return publicAssetUrl(asset.manufacturer.slug, 'materials', asset.id, fileName)
+}
+
+function queueMissingMaterialThumbnails(manufacturers) {
+  for (const { manufacturer, assets } of manufacturers) {
+    for (const asset of assets) {
+      if (asset.assetKind !== 'material' || asset.previewUrl) continue
+      const assetDir = safeStoragePath(manufacturer.slug, 'materials', asset.id)
+      if (pendingMaterialThumbnails.has(assetDir)) continue
+      pendingMaterialThumbnails.add(assetDir)
+      materialThumbnailWrites = materialThumbnailWrites.then(() => mutateAsset(asset.id, async () => {
+        const thumbnail = join(assetDir, LEGACY_MATERIAL_THUMBNAIL)
+        const current = await readJson(join(assetDir, 'metadata.json'), null)
+        if (!current || current.previewUrl || await pathExists(thumbnail)) return
+        // Keep the backfill independent of metadata writes by a texture conversion worker.
+        const temporary = `${thumbnail}.${createId()}.tmp`
+        try {
+          await writeFile(temporary, await renderMaterialThumbnail(current, assetDir))
+          await rename(temporary, thumbnail)
+        } finally {
+          await rm(temporary, { force: true })
+        }
+      })).catch(error => console.warn(`Could not create a thumbnail for material ${asset.id}: ${error.message}`))
+        .finally(() => pendingMaterialThumbnails.delete(assetDir))
+    }
+  }
 }
 
 function getJsonChunkFromGlb(buffer) {
@@ -1064,6 +1125,7 @@ async function handleCatalog(response) {
   )
   const bundledEdits = await listAssetsForManufacturer(BUNDLED_MATERIAL_OWNER, ['materials'])
   if (bundledEdits.length) manufacturers.push({ assets: bundledEdits, manufacturer: BUNDLED_MATERIAL_OWNER })
+  queueMissingMaterialThumbnails(manufacturers)
 
   sendJson(response, 200, {
     manufacturers,
@@ -1253,6 +1315,9 @@ async function handleEditPublicMaterial(request, response, materialId) {
           ...Object.fromEntries(['colourFamily', 'finish', 'productUrl', 'sku', 'tags'].map(key => [key, getMultipartField(fields, key, previous[key])])),
         },
       }
+      if (!next.previewUrl || changedMaps.has('baseColor') || baseColor !== original.pbr.baseColor) {
+        next.previewUrl = await createMaterialThumbnail(next, assetDir, staged)
+      }
       await writeJson(temporary, next)
       await rename(temporary, metadataPath)
       committed = true
@@ -1265,17 +1330,22 @@ async function handleEditPublicMaterial(request, response, materialId) {
   })
 }
 
-async function handleUpload(request, response, publishingMaterial = false) {
+async function handleUpload(request, response, publishingKind) {
   const current = await getCurrentUser(request)
 
   if (!current) {
     sendError(response, 401, 'Not signed in')
     return
   }
-  if (publishingMaterial && current.user.role !== 'admin') return sendError(response, 403, 'An administrator account is required')
+  if (publishingKind && current.user.role !== 'admin') return sendError(response, 403, 'An administrator account is required')
 
   const body = await readRequestBody(request)
   const { fields, files } = parseMultipart(request, body)
+  const publishingMaterial = publishingKind === 'material'
+  if (publishingKind === 'model' && (fields.assetKind !== 'model' || !fields.productName?.trim() ||
+      !files.some(file => file.fieldName === 'model' && /\.(glb|gltf|fbx|obj)$/i.test(file.filename)))) {
+    return sendError(response, 400, 'Choose a named model file to publish')
+  }
   let surfaceCategory
   if (publishingMaterial) {
     const invalidDetails = normalizePublicMaterialDetails(fields)
@@ -1287,6 +1357,11 @@ async function handleUpload(request, response, publishingMaterial = false) {
   if (publishingMaterial && Object.hasOwn(fields, 'catalogueFolder')) {
     try { catalogueFolder = normalizeMaterialFolder(fields.catalogueFolder) }
     catch (error) { return sendError(response, 400, error.message) }
+  }
+  if (fields.assetKind === 'model' && current.user.role === 'admin' && Object.hasOwn(fields, 'catalogueFolder')) {
+    const entry = readObjectCatalogueEntry({ folder: fields.catalogueFolder })
+    if (!entry) return sendError(response, 400, 'Choose a valid catalogue folder')
+    catalogueFolder = entry.folder
   }
   const assetKind = fields.assetKind === 'model' ? 'models' : 'materials'
   let manufacturer =
@@ -1355,7 +1430,7 @@ async function handleUpload(request, response, publishingMaterial = false) {
       ...getMaterialVariationMetadata(fields),
       ...(metadataAssetKind === 'material' && getMaterialMappingFields(fields)),
       ...(catalogueFolder !== undefined && { catalogueFolder }),
-      ...(publishingMaterial && fields.brand && { brand: fields.brand }),
+      ...((publishingMaterial || metadataAssetKind === 'model') && fields.brand && { brand: fields.brand }),
       ...(surfaceCategory && { surfaceCategory }),
       baseColor: getMaterialBaseColorField(fields),
       colourFamily: fields.colourFamily ?? '',
@@ -1383,6 +1458,7 @@ async function handleUpload(request, response, publishingMaterial = false) {
   }
 
   const metadataPath = join(assetDir, 'metadata.json')
+  if (metadata.assetKind === 'material') metadata.previewUrl = await createMaterialThumbnail(metadata, assetDir)
   await writeJson(metadataPath, metadata)
 
   if (metadata.assetKind === 'material' && !hasMaterialTextureFiles(metadata)) {
@@ -1521,7 +1597,12 @@ async function handleUpdateAsset(request, response, pathname) {
     return
   }
 
+  const previousBaseColor = metadata.metadata?.baseColor
   const replacementFields = new Set(files.map((file) => file.fieldName))
+  if (expectedAssetKind === 'model' && replacementFields.has('model')) {
+    replacementFields.add('generatedPreview')
+    await rm(join(assetDir, MODEL_THUMBNAIL), { force: true })
+  }
   const retainedFiles = (metadata.files ?? []).filter(
     (file) => !replacementFields.has(file.fieldName),
   )
@@ -1556,6 +1637,7 @@ async function handleUpdateAsset(request, response, pathname) {
   const placement = getMultipartField(fields, 'placement', metadata.metadata?.placement)
   metadata.metadata = {
     ...metadata.metadata,
+    ...(expectedAssetKind === 'model' && Object.hasOwn(fields, 'brand') && { brand: fields.brand }),
     ...getMaterialVariationMetadata(fields, metadata.metadata),
     ...(expectedAssetKind === 'material' && getMaterialMappingFields(fields, metadata.metadata)),
     baseColor: getMaterialBaseColorField(
@@ -1617,6 +1699,10 @@ async function handleUpdateAsset(request, response, pathname) {
       completedAt: new Date().toISOString(),
       status: 'complete',
     }
+  }
+  if (expectedAssetKind === 'material' && (!metadata.previewUrl || replacementFields.has('baseColor') ||
+    metadata.metadata.baseColor !== previousBaseColor)) {
+    metadata.previewUrl = await createMaterialThumbnail(metadata, assetDir)
   }
 
   await writeJson(metadataPath, metadata)
@@ -1752,7 +1838,12 @@ async function route(request, response) {
     }
 
     if (request.method === 'POST' && pathname === '/api/portal/materials/publish') {
-      await handleUpload(request, response, true)
+      await handleUpload(request, response, 'material')
+      return
+    }
+
+    if (request.method === 'POST' && pathname === '/api/portal/models/publish') {
+      await handleUpload(request, response, 'model')
       return
     }
 

@@ -1,16 +1,22 @@
-import { useId, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
-import { portalRequest, readPortalToken, setPortalToken, type PortalSession } from '../assetPortalClient'
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react'
+import { PortalRequestError } from '../assetPortalClient'
 import type { ModelDefinition } from '../models/modelLibrary'
+import { getModelUploadChoices } from '../models/modelUpload'
+import { ObjectInspector } from './ObjectInspector'
+import { ObjectUploadForm } from './ObjectUploadForm'
+import { ToolbarIcon } from './ToolbarIcon'
 import {
-  getModelCatalogueFolder, getModelLibraryRoot, getModelLibrarySection, getModelTypeLabel, matchesModelTags, normalizeModelTag,
-  type ModelLibraryRoot, type ModelLibrarySection,
+  getModelCatalogueFolder, getModelLibraryRoot, getModelLibrarySection, matchesModelTags, normalizeModelTag,
+  type ModelLibraryRoot,
 } from '../models/modelLibrarySections'
 import { normalizeObjectFolder, objectBuilderOptions, type ObjectBuilderType, type ObjectCatalogue, type ObjectCatalogueEntry } from '../models/objectCatalogue'
 
 type ModelSelectorProps = {
   initialRoot: ModelLibraryRoot
-  initialSection: ModelLibrarySection
   initialFolder?: string
+  focusOpenings?: boolean
+  adminToken?: string
+  modelAssetVersion: number
   models: ModelDefinition[]
   publicCatalogue: ObjectCatalogue
   personalCatalogue: ObjectCatalogue
@@ -19,7 +25,9 @@ type ModelSelectorProps = {
   onSelectModel: (modelId: string) => void
   onBuild: (type: ObjectBuilderType, folder: string) => void
   onEdit: (model: ModelDefinition) => void
-  onOpenPublicUploads: () => void
+  onUploadPublicModel: (data: FormData, token: string) => Promise<ModelDefinition>
+  onImportPersonalModel: (data: FormData) => Promise<ModelDefinition>
+  onSignIn: () => void
   onUpdatePublic: (id: string, entry: ObjectCatalogueEntry, token: string) => Promise<void>
   onUpdatePersonal: (id: string, entry: ObjectCatalogueEntry) => void
 }
@@ -27,6 +35,21 @@ type ModelSelectorProps = {
 type Folder = { name: string; path: string; children: Map<string, Folder>; models: ModelDefinition[] }
 
 const folderOrder = (left: Folder, right: Folder) => left.name.localeCompare(right.name)
+const thumbnailKey = 'houseDesignerObjectThumbnails'
+const objectDragType = 'application/x-house-designer-catalogue-object'
+type PersonalThumbnail = { id: string; design: string; image: string }
+
+function personalThumbnailDesign(model: ModelDefinition) {
+  return 'studio-ibl:' + JSON.stringify(model.windowDesign ?? model.doorDesign ?? model.pictureFrameDesign ?? model.kitchenUnitDesign ?? model.stairDesign)
+}
+
+function readPersonalThumbnails(): PersonalThumbnail[] {
+  try {
+    const stored = JSON.parse(localStorage.getItem(thumbnailKey) ?? '[]')
+    return Array.isArray(stored) ? stored.filter(item => item && typeof item.id === 'string' &&
+      typeof item.design === 'string' && typeof item.image === 'string' && item.image.startsWith('data:image/webp;')) : []
+  } catch { return [] }
+}
 
 function modelFolders(models: ModelDefinition[], catalogue: ObjectCatalogue) {
   const root: Folder = { name: '', path: '', children: new Map(), models: [] }
@@ -44,156 +67,303 @@ function modelFolders(models: ModelDefinition[], catalogue: ObjectCatalogue) {
   return [...root.children.values()].sort(folderOrder)
 }
 
+function folderPaths(folders: Folder[]): string[] {
+  return folders.flatMap(folder => [folder.path, ...folderPaths([...folder.children.values()].sort(folderOrder))])
+}
+
 export function ModelSelector({
-  initialRoot, initialSection, initialFolder, models, publicCatalogue, personalCatalogue,
-  onClose, onRefreshModels, onSelectModel, onBuild, onEdit, onOpenPublicUploads, onUpdatePublic, onUpdatePersonal,
+  initialRoot, initialFolder, focusOpenings, adminToken, modelAssetVersion, models, publicCatalogue, personalCatalogue,
+  onClose, onRefreshModels, onSelectModel, onBuild, onEdit, onUploadPublicModel, onImportPersonalModel, onSignIn, onUpdatePublic, onUpdatePersonal,
 }: ModelSelectorProps) {
   const [root, setRoot] = useState(initialRoot)
-  const [section, setSection] = useState(initialSection)
   const [folder, setFolder] = useState(initialFolder ?? '')
   const [view, setView] = useState<'filter' | 'hierarchy'>('hierarchy')
+  const [search, setSearch] = useState('')
   const [text, setText] = useState('')
   const [tags, setTags] = useState<string[]>([])
   const [building, setBuilding] = useState(false)
+  const [uploading, setUploading] = useState(false)
   const [destination, setDestination] = useState('')
+  const [moveFolder, setMoveFolder] = useState('')
+  const [newFolderPath, setNewFolderPath] = useState('')
   const [managedId, setManagedId] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [confirmRemoval, setConfirmRemoval] = useState(false)
   const [showRemoved, setShowRemoved] = useState(false)
-  const [signingIn, setSigningIn] = useState(false)
-  const [adminToken, setAdminToken] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState('')
+  const [saveError, setSaveError] = useState<{ message: string; needsSignIn: boolean } | null>(null)
+  const [moveStatus, setMoveStatus] = useState('')
+  const [draggedId, setDraggedId] = useState<string | null>(null)
+  const [dropFolder, setDropFolder] = useState<string | null>(null)
+  const [openPublicFolders, setOpenPublicFolders] = useState<Record<string, boolean>>({})
+  const [personalThumbnails, setPersonalThumbnails] = useState(readPersonalThumbnails)
   const tagInput = useRef<HTMLInputElement>(null)
   const results = useRef<HTMLDivElement>(null)
+  const dialog = useRef<HTMLElement>(null)
+  const addButton = useRef<HTMLButtonElement>(null)
+  const editForm = useRef<HTMLFormElement>(null)
   const tagInputId = useId()
   const folderSuggestionsId = useId()
   const nextTag = normalizeModelTag(text)
+  const searchTerms = normalizeModelTag(search).split(' ').filter(Boolean)
   const canManage = root === 'mine' || !!adminToken
   const catalogue = root === 'mine' ? personalCatalogue : publicCatalogue
-  const sectionModels = useMemo(
-    () => models.filter(model => getModelLibraryRoot(model) === root && getModelLibrarySection(model) === section)
+  const libraryModels = useMemo(
+    () => models.filter(model => getModelLibraryRoot(model) === root)
       .sort((a, b) => a.name.localeCompare(b.name)),
-    [models, root, section],
+    [models, root],
   )
-  const visibleModels = sectionModels.filter(model => {
+  const moveFolders = useMemo(
+    () => canManage ? folderPaths(modelFolders(libraryModels, catalogue)) : [],
+    [canManage, libraryModels, catalogue],
+  )
+  const uploadChoices = useMemo(() => getModelUploadChoices(
+    (adminToken ? libraryModels : models).map(model => ({ category: model.category, brand: model.catalogueDetails?.brand })),
+  ), [adminToken, libraryModels, models])
+  const visibleModels = libraryModels.filter(model => {
     const path = getModelCatalogueFolder(model, catalogue[model.id]).toLowerCase()
     const current = folder.toLowerCase()
     return (!catalogue[model.id]?.removed || (canManage && showRemoved)) &&
       (!current || path === current || path.startsWith(current + '/')) &&
-      (view !== 'filter' || matchesModelTags(model, tags, path))
+      (!searchTerms.length || matchesModelTags(model, searchTerms, path)) &&
+      (view !== 'filter' || !tags.length || matchesModelTags(model, tags, path))
   })
   const suggestedFolders = [...new Set([
-    ...objectBuilderOptions.filter(option => option.section === section).map(option => option.folder),
-    ...models.filter(model => getModelLibrarySection(model) === section).map(model =>
+    ...objectBuilderOptions.map(option => option.folder),
+    ...models.map(model =>
       getModelCatalogueFolder(model, getModelLibraryRoot(model) === 'mine' ? personalCatalogue[model.id] : publicCatalogue[model.id])),
   ])].sort((a, b) => a.localeCompare(b))
-  const managed = canManage && sectionModels.find(model => model.id === managedId)
+  const managed = canManage && libraryModels.find(model => model.id === managedId)
+  const currentFolder = managed ? getModelCatalogueFolder(managed, catalogue[managed.id]) : ''
+  const movePath = moveFolder || normalizeObjectFolder(newFolderPath)
+  const canMove = !!movePath && movePath.toLowerCase() !== currentFolder.toLowerCase() && !confirmRemoval && !busy
+  const selected = visibleModels.find(model => model.id === selectedId && !catalogue[model.id]?.removed)
+  const dragged = adminToken && libraryModels.find(model => model.id === draggedId && !catalogue[model.id]?.removed)
+  const draggedFrom = dragged ? getModelCatalogueFolder(dragged, catalogue[dragged.id]).toLowerCase() : ''
+  const previewsById = useMemo(() => new Map(personalThumbnails.map(thumbnail => [thumbnail.id, thumbnail])), [personalThumbnails])
 
-  function changeLocation(nextRoot: ModelLibraryRoot, nextSection: ModelLibrarySection) {
+  function previewUrl(model: ModelDefinition) {
+    const cached = previewsById.get(model.id)
+    return model.previewUrl ?? (cached && cached.design === personalThumbnailDesign(model) ? cached.image : undefined)
+  }
+
+  function savePersonalThumbnail(model: ModelDefinition, image: string) {
+    if (!image.startsWith('data:image/webp;')) return
+    const thumbnails = [{ id: model.id, design: personalThumbnailDesign(model), image },
+      ...personalThumbnails.filter(thumbnail => thumbnail.id !== model.id)].slice(0, 40)
+    setPersonalThumbnails(thumbnails)
+    try { localStorage.setItem(thumbnailKey, JSON.stringify(thumbnails)) } catch { /* The browser can still show it for this session. */ }
+  }
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null
+    dialog.current?.querySelector<HTMLElement>('[aria-label="Close model selector"]')?.focus()
+    if (focusOpenings && results.current) {
+      const opening = results.current.querySelector('[data-opening="window"]') ?? results.current.querySelector('[data-opening]')
+      const folderHeading = opening?.closest('details')?.querySelector('summary')
+      if (folderHeading) results.current.scrollTop += folderHeading.getBoundingClientRect().top - results.current.getBoundingClientRect().top
+    }
+    return () => { if (previous?.isConnected) previous.focus() }
+  }, [focusOpenings])
+
+  useEffect(() => {
+    if (!dropFolder || view !== 'hierarchy') return
+    const timer = window.setTimeout(() => setOpenPublicFolders(current =>
+      current[dropFolder] ? current : { ...current, [dropFolder]: true }), 450)
+    return () => window.clearTimeout(timer)
+  }, [dropFolder, view])
+
+  function changeLibrary(nextRoot: ModelLibraryRoot) {
+    if (results.current) results.current.scrollTop = 0
     setRoot(nextRoot)
-    setSection(nextSection)
     setFolder('')
     setManagedId(null)
+    setSelectedId(null)
     setConfirmRemoval(false)
     setBuilding(false)
-    setSigningIn(false)
+    setUploading(false)
     setShowRemoved(false)
-    setMessage('')
+    setSearch('')
+    setSaveError(null)
+    setMoveStatus('')
   }
 
   function beginBuild(path: string) {
     if (results.current) results.current.scrollTop = 0
     setDestination(path)
     setBuilding(true)
+    setUploading(false)
+    setManagedId(null)
+    setSelectedId(null)
+    setConfirmRemoval(false)
+    setSaveError(null)
+    setMoveStatus('')
+  }
+
+  function beginUpload() {
+    if (!adminToken && root !== 'mine') changeLibrary('mine')
+    setBuilding(false)
     setManagedId(null)
     setConfirmRemoval(false)
-    setSigningIn(false)
-    setMessage('')
+    setSaveError(null)
+    setMoveStatus('')
+    setUploading(true)
+    requestAnimationFrame(() => {
+      const form = dialog.current?.querySelector('.object-upload-form')
+      if (form && !form.contains(document.activeElement)) form.querySelector<HTMLInputElement>('input[name="productName"]')?.focus()
+    })
   }
 
-  async function enterAdminMode() {
-    if (results.current) results.current.scrollTop = 0
-    setSigningIn(true)
-    setBuilding(false)
-    setMessage('')
-    const token = readPortalToken()
-    if (!token) return
+  function revealCatalogueFolder(path: string) {
+    const segments = path.split('/')
+    const opened = Object.fromEntries(segments.map((_, index) => [segments.slice(0, index + 1).join('/'), true]))
+    setOpenPublicFolders(current => ({ ...current, ...opened }))
+  }
+
+  async function saveUpload(data: FormData) {
     setBusy(true)
+    setSaveError(null)
     try {
-      const session = await portalRequest<Omit<PortalSession, 'token'>>('/api/portal/session', { token })
-      if (session.user.role === 'admin') {
-        setAdminToken(token)
-        setSigningIn(false)
+      const model = adminToken ? await onUploadPublicModel(data, adminToken) : await onImportPersonalModel(data)
+      setUploading(false)
+      setSearch('')
+      setTags([])
+      setFolder('')
+      setView('hierarchy')
+      setSelectedId(model.id)
+      revealCatalogueFolder(getModelCatalogueFolder(model))
+      setMoveStatus(adminToken ? `Published ${model.name} to the catalogue.` : `Imported ${model.name} to My objects.`)
+    } catch (error) {
+      if (error instanceof PortalRequestError && error.status === 401) {
+        setSaveError({ needsSignIn: true, message: error.message })
+        return
       }
-    } catch { /* A stopped server or expired session can be retried in the sign-in form. */ }
-    finally { setBusy(false) }
+      throw error
+    } finally { setBusy(false) }
   }
 
-  async function signIn(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    setBusy(true)
-    setMessage('')
-    try {
-      const session = await portalRequest<PortalSession>('/api/portal/login', { method: 'POST',
-        body: JSON.stringify({ email: form.get('email'), password: form.get('password') }) })
-      if (session.user.role !== 'admin') throw new Error('An administrator account is required')
-      setPortalToken(session.token)
-      setAdminToken(session.token)
-      setSigningIn(false)
-    } catch (error) { setMessage(error instanceof Error ? error.message : String(error)) }
-    finally { setBusy(false) }
+  function openCatalogueForm(model: ModelDefinition, remove = false) {
+    if (results.current) results.current.scrollTop = 0
+    const path = getModelCatalogueFolder(model, catalogue[model.id])
+    setManagedId(model.id)
+    setMoveFolder(moveFolders.find(candidate => candidate.toLowerCase() === path.toLowerCase()) ?? path)
+    setNewFolderPath('')
+    setBuilding(false)
+    setConfirmRemoval(remove)
+    setSaveError(null)
+    setMoveStatus('')
+    if (adminToken) requestAnimationFrame(() => editForm.current?.querySelector<HTMLElement>('select, .object-browser-cancel')?.focus())
   }
 
   async function updateEntry(model: ModelDefinition, entry: ObjectCatalogueEntry) {
     setBusy(true)
-    setMessage('')
+    setSaveError(null)
+    setMoveStatus('')
     try {
       if (root === 'mine') onUpdatePersonal(model.id, entry)
       else if (adminToken) await onUpdatePublic(model.id, entry, adminToken)
+      if (entry.folder) {
+        setMoveStatus(`Moved ${model.name} to ${entry.folder.replaceAll('/', ' / ')}.`)
+        if (adminToken) revealCatalogueFolder(entry.folder)
+      } else if (adminToken) {
+        setMoveStatus(entry.removed ? `Removed ${model.name} from the catalogue.` : `Restored ${model.name} to the catalogue.`)
+      }
       setManagedId(null)
       setConfirmRemoval(false)
-    } catch (error) { setMessage(error instanceof Error ? error.message : String(error)) }
-    finally { setBusy(false) }
+    } catch (error) {
+      setSaveError({
+        message: error instanceof Error ? error.message : String(error),
+        needsSignIn: error instanceof PortalRequestError && error.status === 401,
+      })
+    } finally { setBusy(false) }
+  }
+
+  function endObjectDrag() {
+    setDraggedId(null)
+    setDropFolder(null)
+  }
+
+  function folderDropHandlers(path: string) {
+    if (!adminToken) return {}
+    const accepts = (event: DragEvent<HTMLElement>) =>
+      dragged && !busy && draggedFrom !== path.toLowerCase() && event.dataTransfer.types.includes(objectDragType)
+    return {
+      'data-drop-folder': path,
+      onDragOver: (event: DragEvent<HTMLElement>) => {
+        if (!accepts(event)) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        setDropFolder(path)
+      },
+      onDragLeave: (event: DragEvent<HTMLElement>) => {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+        setDropFolder(current => current === path ? null : current)
+      },
+      onDrop: (event: DragEvent<HTMLElement>) => {
+        if (!dragged || !accepts(event) || event.dataTransfer.getData(objectDragType) !== dragged.id) return
+        event.preventDefault()
+        endObjectDrag()
+        void updateEntry(dragged, { folder: path })
+      },
+    }
   }
 
   function renderModels(items: ModelDefinition[]) {
     return <div className="model-grid">{items.map(model => {
       const removed = catalogue[model.id]?.removed
+      const thumbnail = previewUrl(model)
       const editable = model.windowDesign || model.doorDesign || model.stairDesign || model.pictureFrameDesign || model.kitchenUnitDesign
+      const canDrag = !!adminToken && !busy && !uploading && !removed
       return <div className="model-option-wrap" key={model.id}>
-        <button type="button" className="model-option" disabled={removed} onClick={() => onSelectModel(model.id)}>
-          {model.previewUrl ? (
-            <span className="model-option-preview-image"><img src={model.previewUrl} alt="" loading="lazy" /></span>
+        <button type="button" className="model-option" disabled={busy || removed || uploading} aria-pressed={selected?.id === model.id} draggable={canDrag}
+          onDragStart={event => {
+            if (!canDrag) { event.preventDefault(); return }
+            event.dataTransfer.setData(objectDragType, model.id)
+            event.dataTransfer.effectAllowed = 'move'
+            setDraggedId(model.id)
+          }}
+          onDragEnd={endObjectDrag}
+          data-opening={getModelLibrarySection(model) === 'openings' ? model.wallMount ?? model.objectType ?? 'opening' : undefined}
+          onClick={event => {
+            setSelectedId(model.id); setBuilding(false)
+            if (!adminToken && event.detail === 0) requestAnimationFrame(() => addButton.current?.focus())
+          }}>
+          {thumbnail ? (
+            <span className="model-option-preview-image"><img src={thumbnail} alt="" loading="lazy" decoding="async" draggable={false} /></span>
           ) : (
             <span className={`model-option-preview${model.shape === 'round' || model.shape === 'light' ? ' round' : ''}`}
-              style={{ '--model-color': model.color, '--model-depth': model.depth, '--model-width': model.width } as CSSProperties} />
+              style={{ '--model-color': model.color } as CSSProperties} />
           )}
-          <strong>{model.name}</strong>
-          <span>{removed ? 'Removed from catalogue' : model.roofMount === 'dormer' ? 'Up-and-over / hip roofs' : getModelTypeLabel(model)}</span>
+          <span className="model-option-name" title={model.name}>{model.name}{removed ? ' (removed)' : ''}</span>
         </button>
-        {root === 'mine' && editable && !removed && <button type="button" className="model-option-edit"
+        {root === 'mine' && editable && !removed && <button type="button" className="model-option-edit" disabled={busy || uploading}
           onClick={() => onEdit(model)} aria-label={`Edit ${model.doorDesign ? 'door' : model.pictureFrameDesign ? 'frame' :
             model.kitchenUnitDesign ? 'unit' : model.stairDesign ? 'stair variety' : 'variety'} ${model.name}`}>Edit</button>}
-        {canManage && <button type="button" className="model-option-edit" disabled={busy}
+        {root === 'mine' && <button type="button" className="model-option-edit" disabled={busy || uploading}
           aria-label={`Manage ${model.name}`} aria-pressed={model.id === managedId}
-          onClick={() => {
-            if (results.current) results.current.scrollTop = 0
-            setManagedId(model.id)
-            setDestination(getModelCatalogueFolder(model, catalogue[model.id]))
-            setBuilding(false)
-            setConfirmRemoval(false)
-            setMessage('')
-          }}>Manage</button>}
+          onClick={() => openCatalogueForm(model)}>Manage</button>}
+        {adminToken && (removed
+          ? <button type="button" className="model-option-edit" disabled={busy || uploading}
+              aria-label={`Restore ${model.name} to catalogue`} onClick={() => void updateEntry(model, { removed: false })}>Restore</button>
+          : <button type="button" className="model-option-edit model-option-remove" disabled={busy || uploading}
+              aria-label={`Remove ${model.name} from catalogue`} title="Remove from catalogue"
+              onClick={() => openCatalogueForm(model, true)}><ToolbarIcon name="trash" /></button>)}
       </div>
     })}</div>
   }
 
   function renderFolder(node: Folder) {
-    return <details key={node.path} className="model-selector-type" open>
-      <summary>{node.name}</summary>
+    const revealFolder = folder === node.path || folder.startsWith(node.path + '/')
+    const open = openPublicFolders[node.path] ?? (revealFolder || !!searchTerms.length || !!focusOpenings)
+    return <details key={node.path} className="model-selector-type" open={open}>
+      <summary className={dropFolder === node.path ? 'object-browser-drop-active' : undefined}
+        {...folderDropHandlers(node.path)}
+        onClick={adminToken ? event => {
+          event.preventDefault()
+          setOpenPublicFolders(current => ({ ...current, [node.path]: !open }))
+        } : undefined}>{node.name}</summary>
       <div className="object-browser-folder">
-        {root === 'mine' && <button type="button" className="model-option-edit" disabled={busy}
+        {root === 'mine' && <button type="button" className="model-option-edit" disabled={busy || uploading}
           aria-label={`Build in ${node.path}`} onClick={() => beginBuild(node.path)}>+ Build here</button>}
         {node.models.length > 0 && renderModels(node.models)}
         {[...node.children.values()].sort(folderOrder).map(renderFolder)}
@@ -201,82 +371,93 @@ export function ModelSelector({
     </details>
   }
 
-  return <div className="modal-backdrop" role="presentation" onClick={() => { if (!busy) onClose() }}>
-    <section className="model-selector" role="dialog" aria-modal="true" aria-labelledby="model-selector-title"
-      onClick={event => event.stopPropagation()}>
+  return <section ref={dialog} className="model-selector" role="dialog" aria-modal="true" aria-labelledby="model-selector-title"
+      onClick={event => event.stopPropagation()} onKeyDown={event => {
+        event.stopPropagation()
+        if (event.key === 'Escape' && !busy) { event.preventDefault(); onClose() }
+        if (event.key === 'Tab') {
+          const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),select:not(:disabled),input:not(:disabled),summary,a[href]')]
+            .filter(control => control.getClientRects().length > 0)
+          const first = controls[0], last = controls.at(-1)
+          if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
+          else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+        }
+      }}>
       <header>
-        <div><h2 id="model-selector-title">Object browser</h2>
-          <p>{section === 'openings' ? 'Choose an opening, then click a compatible wall or roof.' : 'Choose an object to place it in the house.'}</p>
-        </div>
+        <h2 id="model-selector-title">{adminToken ? 'Public Objects' : 'Object browser'}</h2>
         <div className="model-selector-actions">
           <button type="button" disabled={busy} onClick={onRefreshModels}>Refresh</button>
-          <button type="button" disabled={busy} aria-label="Close model selector" onClick={onClose}>×</button>
+          <button type="button" disabled={busy} aria-label="Close model selector" onClick={onClose}>Close</button>
         </div>
       </header>
+      {saveError && <div className="object-browser-error">
+        <div role="alert">
+          <strong>{saveError.needsSignIn ? 'Sign in again to save catalogue changes' : 'Couldn’t save the catalogue change'}</strong>
+          <p>{saveError.needsSignIn ? 'Your catalogue session has ended. Sign in, then reopen Public Objects to retry the change.' : saveError.message}</p>
+        </div>
+        {saveError.needsSignIn && <button type="button" className="object-browser-add" onClick={onSignIn}>Sign in</button>}
+      </div>}
+      <div className={`model-selector-body${uploading ? ' is-uploading' : ''}`}>
+      <div className="model-selector-results" ref={results}>
       <div className="model-selector-controls">
         <div className="model-selector-library-row">
-          <label>Library<select value={root} disabled={busy} onChange={event => changeLocation(event.currentTarget.value as ModelLibraryRoot, section)}>
-            <option value="public">Public objects</option><option value="mine">My objects</option>
-          </select></label>
+          {!adminToken && <label>Library<select value={root} disabled={busy || uploading} onChange={event => changeLibrary(event.currentTarget.value as ModelLibraryRoot)}>
+            <option value="public">Catalogue</option><option value="mine">My objects</option>
+          </select></label>}
           <div className="object-browser-actions">
-            <button type="button" className="model-library-builder" disabled={busy} onClick={() => beginBuild(root === 'mine' ? folder : '')}>+ New object</button>
-            {root === 'public' && (adminToken ? <>
-              <button type="button" className="model-library-builder" disabled={busy} onClick={onOpenPublicUploads}>Upload public model</button>
-              <button type="button" className="model-library-builder" disabled={busy} onClick={() => {
-                setAdminToken(null); setManagedId(null); setShowRemoved(false)
-              }}>Exit admin mode</button>
-            </> : <button type="button" className="model-library-builder" disabled={busy} onClick={() => void enterAdminMode()}>Manage public catalogue</button>)}
+            {adminToken
+              ? <button type="button" className="model-library-builder" disabled={busy || uploading} onClick={beginUpload}>Upload public model</button>
+              : <>
+                <button type="button" className="model-library-builder" disabled={busy || uploading} onClick={() => beginBuild(root === 'mine' ? folder : '')}>+ New object</button>
+                <button type="button" className="model-library-builder" disabled={busy || uploading} onClick={beginUpload}>Import model</button>
+              </>}
           </div>
         </div>
-        <div className="model-selector-nav">
-          <nav className="model-selector-tabs" aria-label="Asset type">
-            <button type="button" aria-pressed={section === 'objects'} disabled={busy} onClick={() => changeLocation(root, 'objects')}>Objects</button>
-            <button type="button" aria-pressed={section === 'openings'} disabled={busy} onClick={() => changeLocation(root, 'openings')}>Windows &amp; doors</button>
-          </nav>
-          <nav className="model-selector-tabs" aria-label="Browse mode">
-            <button type="button" aria-pressed={view === 'filter'} onClick={() => setView('filter')}>Filter</button>
-            <button type="button" aria-pressed={view === 'hierarchy'} onClick={() => setView('hierarchy')}>Browse folders</button>
-          </nav>
-        </div>
+        <input className="model-selector-search" type="search" aria-label="Search objects" placeholder="Search objects…"
+          value={search} onChange={event => { setSearch(event.target.value); setOpenPublicFolders({}) }} />
+        <nav className="model-selector-tabs" aria-label="Browse mode">
+          <button type="button" aria-pressed={view === 'filter'} onClick={() => setView('filter')}>Filter</button>
+          <button type="button" aria-pressed={view === 'hierarchy'} onClick={() => setView('hierarchy')}>Browse folders</button>
+        </nav>
+        {adminToken && <p>Drag an object onto a folder to move it.</p>}
       </div>
-      <div className="model-selector-results" ref={results}>
         <datalist id={folderSuggestionsId}>{suggestedFolders.map(path => <option key={path} value={path} />)}</datalist>
-        {message && <p role="alert">{message}</p>}
-        {signingIn && <form className="object-browser-form" onSubmit={event => void signIn(event)}>
-          <strong>Catalogue administrator</strong>
-          <label>Email<input name="email" type="email" autoComplete="username" required disabled={busy} /></label>
-          <label>Password<input name="password" type="password" autoComplete="current-password" required disabled={busy} /></label>
-          <div className="object-browser-actions">
-            <button type="submit" disabled={busy}>Sign in</button>
-            <button type="button" disabled={busy} onClick={() => { setSigningIn(false); setMessage('') }}>Cancel</button>
-          </div>
-        </form>}
+        <div role="status" className="object-browser-move-status">{moveStatus}</div>
         {building && <section className="object-browser-form" aria-label="Create an object">
           <label>Folder in My objects<input list={folderSuggestionsId} value={destination} maxLength={240}
             placeholder="Use the builder’s default folder" onChange={event => setDestination(event.currentTarget.value)} /></label>
           <div className="object-browser-actions">
-            {objectBuilderOptions.filter(option => option.section === section).map(option => <button type="button" key={option.type}
+            {objectBuilderOptions.map(option => <button type="button" key={option.type}
               onClick={() => onBuild(option.type, normalizeObjectFolder(destination) || option.folder)}>{option.label}</button>)}
             <button type="button" onClick={() => setBuilding(false)}>Cancel</button>
           </div>
         </section>}
-        {managed && <form className="object-browser-form" onSubmit={event => {
+        {managed && <form ref={editForm} className="object-browser-form" onSubmit={event => {
           event.preventDefault()
-          void updateEntry(managed, { folder: normalizeObjectFolder(destination) })
+          if (canMove) void updateEntry(managed, { folder: movePath })
         }}>
           <strong>{managed.name}</strong>
-          {!confirmRemoval && <label>Catalogue folder<input list={folderSuggestionsId} value={destination} maxLength={240}
-            disabled={busy} onChange={event => setDestination(event.currentTarget.value)} /></label>}
+          {!confirmRemoval && <>
+            <label>{root === 'mine' ? 'Folder in My objects' : 'Catalogue folder'}
+              <select value={moveFolder} disabled={busy} onChange={event => setMoveFolder(event.currentTarget.value)}>
+                {moveFolders.map(path => <option key={path} value={path}>{path.replaceAll('/', ' / ')}</option>)}
+                <option value="">New folder…</option>
+              </select>
+            </label>
+            {!moveFolder && <label>New folder path<input value={newFolderPath} maxLength={240}
+              placeholder="Kitchen/Cabinets" disabled={busy} onChange={event => setNewFolderPath(event.currentTarget.value)} /></label>}
+          </>}
           {confirmRemoval && <p>Remove this object from the catalogue? Houses using it keep the model.</p>}
           <div className="object-browser-actions">
             {confirmRemoval ? <button type="button" disabled={busy} onClick={() => void updateEntry(managed, { removed: true })}>Confirm removal</button>
               : <>
-                <button type="submit" disabled={busy}>Move to folder</button>
-                {catalogue[managed.id]?.removed
+                <button type="submit" disabled={!canMove}>{busy ? 'Saving…' : 'Move to folder'}</button>
+                {!adminToken && (catalogue[managed.id]?.removed
                   ? <button type="button" disabled={busy} onClick={() => void updateEntry(managed, { removed: false })}>Restore to catalogue</button>
-                  : <button type="button" disabled={busy} onClick={() => setConfirmRemoval(true)}>Remove from catalogue</button>}
+                  : <button type="button" disabled={busy} onClick={() => setConfirmRemoval(true)}>Remove from catalogue</button>)}
               </>}
-            <button type="button" disabled={busy} onClick={() => { setManagedId(null); setConfirmRemoval(false); setMessage('') }}>Cancel</button>
+            <button type="button" className="object-browser-cancel" disabled={busy}
+              onClick={() => { setManagedId(null); setConfirmRemoval(false); setSaveError(null) }}>Cancel</button>
           </div>
         </form>}
         {(folder || canManage) && <div className="object-browser-actions object-browser-scope">
@@ -305,9 +486,31 @@ export function ModelSelector({
           </li>)}</ul>}
         </div>}
         {!visibleModels.length ? <p className="model-selector-empty" role="status">
-          {tags.length && view === 'filter' ? 'No objects match these tags.' : 'No objects in this part of the catalogue.'}
+          {searchTerms.length || (tags.length && view === 'filter') ? 'No matching objects.' : root === 'mine' ? 'No objects in this folder.' : 'No objects in this part of the catalogue.'}
         </p> : view === 'filter' ? renderModels(visibleModels) : modelFolders(visibleModels, catalogue).map(renderFolder)}
       </div>
+      <aside className="object-browser-preview" aria-label="Selected object preview">
+      {uploading ? <ObjectUploadForm personal={!adminToken} folders={moveFolders} choices={uploadChoices}
+        initialFolder={moveFolders.includes(folder) ? folder : ''} busy={busy}
+        onSubmit={saveUpload} onCancel={() => { setUploading(false); setSaveError(null) }} /> :
+      dragged && (view === 'filter' || searchTerms.length > 0) ? <div className="object-browser-drop-list">
+        <h3>Move {dragged.name} to a folder</h3>
+        <ul>{moveFolders.filter(path => path.toLowerCase() !== draggedFrom).map(path =>
+          <li key={path} className={dropFolder === path ? 'object-browser-drop-active' : undefined} {...folderDropHandlers(path)}>
+            {path.replaceAll('/', ' / ')}
+          </li>)}</ul>
+      </div> : selected ? <ObjectInspector model={selected}
+        folder={getModelCatalogueFolder(selected, catalogue[selected.id])} modelAssetVersion={modelAssetVersion}
+        onThumbnail={root === 'mine' && !previewUrl(selected) ? image => savePersonalThumbnail(selected, image) : undefined}>
+        {adminToken ? <div className="object-browser-actions">
+          <button type="button" className="model-option-edit" disabled={busy}
+            onClick={() => openCatalogueForm(selected)}>Move to folder…</button>
+        </div> : <>
+          {getModelLibrarySection(selected) === 'openings' && <p>After adding, click a compatible wall or roof.</p>}
+          <button ref={addButton} type="button" className="object-browser-add" disabled={busy} onClick={() => onSelectModel(selected.id)}>Add to scene</button>
+        </>}
+      </ObjectInspector> : <div className="object-browser-preview-viewport object-browser-preview-empty">Select an object to preview it.</div>}
+      </aside>
+      </div>
     </section>
-  </div>
 }

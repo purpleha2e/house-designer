@@ -160,6 +160,7 @@ export type SurfaceMaterialProduct = {
   /** Source images for saving a personal copy of a compressed catalogue material. */
   originalTextureUrls?: Partial<Record<SurfaceMaterialMapKey, string>>
   pbr: SurfaceMaterialPbr
+  previewUrl?: string
   productName: string
   productUrl?: string
   sku?: string

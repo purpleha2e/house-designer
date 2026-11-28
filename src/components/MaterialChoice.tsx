@@ -49,7 +49,7 @@ export function MaterialChoice({ label, value, materials, original, onChange, te
   return <>
     <button type="button" className="context-material-choice" aria-label={`${label} material`} aria-haspopup="dialog"
       title={material ? `${material.manufacturer} · ${material.productName}` : value || originalLabel} onClick={() => setOpen(true)}>
-      <MaterialSwatch colour={material?.pbr.baseColor ?? original?.color} url={material?.pbr.baseColorTextureUrl} />
+      <MaterialSwatch colour={material?.pbr.baseColor ?? original?.color} url={material?.previewUrl ?? material?.pbr.baseColorTextureUrl} />
       <span><strong>{name}</strong><small>{value ? 'Choose material…' : 'Model finish · Choose…'}</small></span>
     </button>
     {textured && onTextureChange && <div className="context-material-mapping" role="group" aria-label={`${label} texture mapping`}>

@@ -2,14 +2,15 @@ export type ObjectCatalogueEntry = { folder?: string; removed?: boolean; publish
 export type ObjectCatalogue = Record<string, ObjectCatalogueEntry>
 
 export const objectBuilderOptions = [
-  { type: 'stairs', section: 'objects', label: 'Build stairs', folder: 'Stairs' },
-  { type: 'picture-frame', section: 'objects', label: 'Build a picture frame', folder: 'Decoration/Picture frames' },
-  { type: 'kitchen-unit', section: 'objects', label: 'Build a kitchen unit', folder: 'Kitchen/Cabinets' },
-  { type: 'windows', section: 'openings', label: 'Build a window', folder: 'Windows' },
-  { type: 'doors', section: 'openings', label: 'Build a door', folder: 'Interior doors' },
+  { type: 'stairs', label: 'Build stairs', folder: 'Stairs' },
+  { type: 'picture-frame', label: 'Build a picture frame', folder: 'Decoration/Picture frames' },
+  { type: 'kitchen-unit', label: 'Build a kitchen unit', folder: 'Kitchen/Cabinets' },
+  { type: 'windows', label: 'Build a window', folder: 'Windows' },
+  { type: 'doors', label: 'Build a door', folder: 'Interior doors' },
 ] as const
 export type ObjectBuilderType = typeof objectBuilderOptions[number]['type']
 export const personalCatalogueKey = 'houseDesignerPersonalObjectCatalogue'
+export const localModelIdPrefix = 'local-model-'
 
 export function normalizeObjectFolder(value: string) {
   return value.split('/').map(part => part.trim()).filter(Boolean).join('/')

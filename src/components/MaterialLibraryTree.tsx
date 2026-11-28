@@ -9,15 +9,15 @@ const dragType = 'application/x-house-designer-material'
 const count = (node: MaterialFolderNode): number => node.materials.length + node.folders.reduce((total, child) => total + count(child), 0)
 const contains = (node: MaterialFolderNode, id: string): boolean => node.materials.some(material => material.id === id) || node.folders.some(child => contains(child, id))
 
-// Embedded map URLs can be several MB. Keep their CSS values stable while
-// preview sliders update rather than rebuilding those strings on every input.
+// Local materials can have large embedded maps. Keep their swatches stable while editing.
 export const MaterialSwatch = memo(function MaterialSwatch({ colour, url }: { colour?: string; url?: string }) {
-  return <span className="material-tree-swatch" style={{ backgroundColor: colour ?? '#d1d5db',
-    backgroundImage: url && !url.includes('.ktx2') ? `url("${url}")` : undefined }} />
+  return <span className="material-tree-swatch" style={{ backgroundColor: colour ?? '#d1d5db' }}>
+    {url && !/\.ktx2(?:[?#]|$)/i.test(url) && <img src={url} alt="" loading="lazy" decoding="async" />}
+  </span>
 })
 
 export function MaterialLibraryTree({ materials, folders, selectedId, selectedFolder, onSelect, onSelectFolder, onMove,
-  loadCatalogueSwatches = true, selectedCatalogueFolder, onSelectCatalogueFolder, onMoveCatalogueMaterial,
+  loadCatalogueTextures = true, selectedCatalogueFolder, onSelectCatalogueFolder, onMoveCatalogueMaterial,
   showRemoved = false, browserLibrary }: {
   materials: SurfaceMaterialProduct[]
   folders: string[]
@@ -26,7 +26,7 @@ export function MaterialLibraryTree({ materials, folders, selectedId, selectedFo
   onSelect: (material: SurfaceMaterialProduct) => void
   onSelectFolder?: (path: string) => void
   onMove?: (id: string, path: string) => void
-  loadCatalogueSwatches?: boolean
+  loadCatalogueTextures?: boolean
   selectedCatalogueFolder?: string
   onSelectCatalogueFolder?: (path: string) => void
   onMoveCatalogueMaterial?: (id: string, path: string) => void
@@ -78,7 +78,8 @@ export function MaterialLibraryTree({ materials, folders, selectedId, selectedFo
               event.dataTransfer.setData(dragType, material.id); event.dataTransfer.effectAllowed = 'move'
             }}
             onClick={() => onSelect(material)} title={material.productName}>
-            <MaterialSwatch colour={material.pbr.baseColor} url={loadCatalogueSwatches || isLocalMaterial(material) ? material.pbr.baseColorTextureUrl : undefined} />
+            <MaterialSwatch colour={material.pbr.baseColor}
+              url={material.previewUrl ?? (loadCatalogueTextures || isLocalMaterial(material) ? material.pbr.baseColorTextureUrl : undefined)} />
             <span>{material.productName}{!isLocalMaterial(material) && layout.entries[material.id]?.removed ? ' (removed)' : ''}</span>
           </button>
         </li>)}

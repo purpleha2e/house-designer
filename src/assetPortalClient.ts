@@ -29,6 +29,16 @@ export function subscribePortalToken(listener: () => void) {
   }
 }
 
+export class PortalRequestError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'PortalRequestError'
+    this.status = status
+  }
+}
+
 export async function portalRequest<T>(path: string, { body, method = 'GET', token }: {
   body?: BodyInit; method?: string; token?: string | null
 } = {}) {
@@ -38,11 +48,14 @@ export async function portalRequest<T>(path: string, { body, method = 'GET', tok
   const response = await fetch(path, { body, headers, method })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
+    if (response.status === 404 && path === '/api/portal/models/publish') {
+      throw new PortalRequestError('Restart the asset portal to publish from Public Objects.', response.status)
+    }
     if (response.status === 404 && (path === '/api/portal/material-catalogue' || path === '/api/portal/materials/publish' ||
       (method === 'PATCH' && path.startsWith('/api/portal/materials/') && (data.error === 'Not found' || !data.error)))) {
-      throw new Error('Public Materials needs the current asset portal. Restart the asset portal and sign in again through Assets.')
+      throw new PortalRequestError('Public Materials needs the current asset portal. Restart the asset portal, then choose Sign in from the project menu.', response.status)
     }
-    throw new Error(data.error ?? 'Asset portal request failed')
+    throw new PortalRequestError(data.error ?? 'Asset portal request failed', response.status)
   }
   return data as T
 }

@@ -66,6 +66,7 @@ export type ModelDefinition = {
   name: string
   category: string
   catalogueFolder?: string
+  catalogueDetails?: { manufacturer?: string; brand?: string; sku?: string; productUrl?: string }
   color: string
   height: number
   isLight?: boolean
@@ -99,6 +100,10 @@ const discoveredModelFiles = import.meta.glob('./assets/*.{glb,gltf}', {
   eager: true,
   query: '?url',
   import: 'default',
+})
+
+const modelThumbnails = import.meta.glob<string>('./thumbnails/*.webp', {
+  eager: true, query: '?url&no-inline', import: 'default',
 })
 
 function formatModelName(fileName: string) {
@@ -298,6 +303,7 @@ const discoveredModels: ModelDefinition[] = Object.entries(discoveredModelFiles)
       ...bundledObjectMetadata.get(baseDefinition.id),
       catalogueFolder: folderByBundledModel.get(baseDefinition.id),
       ...modelDefinitionOverrides[baseDefinition.id],
+      previewUrl: modelDefinitionOverrides[baseDefinition.id]?.previewUrl ?? modelThumbnails[`./thumbnails/${baseDefinition.id}.webp`],
     }
     const authored = definition.materialRegions ?? []
     const discovered = discoverHdMaterialRegions(bundledMaterialNames[fileName] ?? []).filter(region =>
@@ -470,7 +476,7 @@ export function registerRuntimeModels(models: ModelDefinition[]) {
 }
 
 export function getModelAssetUrl(sourceUrl: string, version = 0) {
-  if (version <= 0) {
+  if (version <= 0 || sourceUrl.startsWith('data:')) {
     return sourceUrl
   }
 

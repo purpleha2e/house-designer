@@ -1,5 +1,5 @@
 import type { ModelDefinition, ModelObjectType } from './modelLibrary'
-import { normalizeObjectFolder, type ObjectCatalogueEntry } from './objectCatalogue.ts'
+import { localModelIdPrefix, normalizeObjectFolder, type ObjectCatalogueEntry } from './objectCatalogue.ts'
 
 export type ModelLibrarySection = 'objects' | 'openings'
 export type ModelLibraryRoot = 'public' | 'mine'
@@ -27,7 +27,8 @@ export function getModelLibrarySection(
 }
 
 export function getModelLibraryRoot(model: ModelDefinition): ModelLibraryRoot {
-  return model.windowDesign || model.doorDesign || model.stairDesign || model.pictureFrameDesign || model.kitchenUnitDesign ? 'mine' : 'public'
+  return model.id.startsWith(localModelIdPrefix) || model.windowDesign || model.doorDesign || model.stairDesign ||
+    model.pictureFrameDesign || model.kitchenUnitDesign ? 'mine' : 'public'
 }
 
 export function getModelTypeLabel(model: ModelDefinition) {
@@ -49,7 +50,7 @@ function getModelTags(model: ModelDefinition): string[] {
 }
 
 export function matchesModelTags(model: ModelDefinition, tags: string[], folder = getModelCatalogueFolder(model)) {
-  const fields = [model.name, model.category ?? '', getModelTypeLabel(model), model.objectType ?? '', folder, ...getModelTags(model)]
+  const fields = [model.name, model.category ?? '', model.catalogueDetails?.brand ?? '', getModelTypeLabel(model), model.objectType ?? '', folder, ...getModelTags(model)]
     .map(field => ` ${normalizeModelTag(field)} `)
   return tags.every(tag => fields.some(field => field.includes(` ${tag} `)))
 }

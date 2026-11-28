@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { materialVariationMetadataDefaults } from '../materials/proceduralVariation'
-import { portalRequest, readPortalToken, setPortalToken, type PortalSession } from '../assetPortalClient'
+import { PortalRequestError, portalRequest, readPortalToken, setPortalToken, type PortalSession } from '../assetPortalClient'
+import { addGeneratedModelPreview, getModelUploadChoices } from '../models/modelUpload'
+import { ModelUploadFields } from './ModelUploadFields'
 
 type PortalManufacturer = {
   id: string
@@ -51,6 +53,7 @@ type PortalAssetGroup = {
 const emptyAssetMetadata = {
   ...materialVariationMetadataDefaults,
   category: '',
+  brand: '',
   collection: '',
   baseColor: '#ffffff',
   colourFamily: '',
@@ -196,33 +199,29 @@ function ConversionStatus({ asset }: { asset: PortalAsset }) {
 
 export function ManufacturerPortal({
   initialAssetKind = 'material',
+  session,
   onCatalogChanged,
   onClose,
 }: {
   initialAssetKind?: 'material' | 'model'
+  session: PortalSession
   onCatalogChanged: () => void
   onClose: () => void
 }) {
-  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login')
-  const [session, setSession] = useState<PortalSession | null>(null)
   const [assetGroups, setAssetGroups] = useState<PortalAssetGroup[]>([])
   const [assetKind, setAssetKind] = useState(initialAssetKind)
   const [assetListKind, setAssetListKind] = useState<'material' | 'model'>(
     initialAssetKind,
   )
   const [editingAsset, setEditingAsset] = useState<PortalAsset | null>(null)
+  const [modelFormVersion, setModelFormVersion] = useState(0)
   const [message, setMessage] = useState('')
   const [isBusy, setIsBusy] = useState(false)
-  const [loginEmail, setLoginEmail] = useState('')
-  const [loginPassword, setLoginPassword] = useState('')
-  const [signupName, setSignupName] = useState('')
-  const [signupEmail, setSignupEmail] = useState('')
-  const [signupPassword, setSignupPassword] = useState('')
   const [metadata, setMetadata] = useState<Record<string, string>>({
     ...emptyAssetMetadata,
   })
   const uploadFormRef = useRef<HTMLFormElement>(null)
-  const token = session?.token ?? readPortalToken()
+  const { token } = session
   const allAssets = useMemo(
     () => assetGroups.flatMap((group) => group.assets),
     [assetGroups],
@@ -231,105 +230,50 @@ export function ManufacturerPortal({
     () => allAssets.filter((asset) => asset.assetKind === assetListKind),
     [allAssets, assetListKind],
   )
+  const modelUploadChoices = useMemo(() => getModelUploadChoices(allAssets.filter(asset => asset.assetKind === 'model')
+    .map(asset => ({ category: asset.category || asset.metadata.category, brand: asset.metadata.brand }))), [allAssets])
 
-  const loadAssets = async (activeToken = token) => {
-    if (!activeToken) {
-      return
-    }
+  const requestAssets = useCallback(() =>
+    portalRequest<{ manufacturers: PortalAssetGroup[] }>('/api/portal/assets', { token }), [token])
 
-    const data = await portalRequest<{ manufacturers: PortalAssetGroup[] }>(
-      '/api/portal/assets',
-      { token: activeToken },
-    )
+  const loadAssets = useCallback(async () => {
+    const data = await requestAssets()
     setAssetGroups(data.manufacturers)
-  }
+  }, [requestAssets])
+
+  const reportAssetError = useCallback((error: unknown) => {
+    if (error instanceof PortalRequestError && error.status === 401 && readPortalToken() === token) setPortalToken(null)
+    else setMessage(error instanceof Error ? error.message : String(error))
+  }, [token])
+
+  const refreshAssets = useCallback(async () => {
+    await loadAssets().catch(reportAssetError)
+  }, [loadAssets, reportAssetError])
 
   useEffect(() => {
-    const savedToken = readPortalToken()
-
-    if (!savedToken) {
-      return
-    }
-
-    portalRequest<Omit<PortalSession, 'token'>>('/api/portal/session', {
-      token: savedToken,
+    let active = true
+    void requestAssets().then(data => {
+      if (active) setAssetGroups(data.manufacturers)
+    }).catch(error => {
+      if (active) reportAssetError(error)
     })
-      .then((data) => {
-        setSession({ ...data, token: savedToken })
-        return loadAssets(savedToken)
-      })
-      .catch(() => {
-        if (readPortalToken() === savedToken) setPortalToken(null)
-      })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    return () => { active = false }
+  }, [requestAssets, reportAssetError])
 
   useEffect(() => {
-    if (!token || !allAssets.some((asset) => isProcessingStatus(asset.conversion.status))) {
+    if (!allAssets.some((asset) => isProcessingStatus(asset.conversion.status))) {
       return
     }
 
-    const intervalId = window.setInterval(() => {
-      void loadAssets(token)
-    }, 2000)
+    const intervalId = window.setInterval(refreshAssets, 2000)
 
     return () => {
       window.clearInterval(intervalId)
     }
-  }, [allAssets, token])
-
-  const handleLogin = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    setIsBusy(true)
-    setMessage('')
-
-    try {
-      const data = await portalRequest<PortalSession>('/api/portal/login', {
-        body: JSON.stringify({ email: loginEmail, password: loginPassword }),
-        method: 'POST',
-      })
-      setPortalToken(data.token)
-      setSession(data)
-      await loadAssets(data.token)
-      setMessage('Signed in')
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error))
-    } finally {
-      setIsBusy(false)
-    }
-  }
-
-  const handleSignup = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    setIsBusy(true)
-    setMessage('')
-
-    try {
-      await portalRequest('/api/portal/signup', {
-        body: JSON.stringify({
-          email: signupEmail,
-          name: signupName,
-          password: signupPassword,
-        }),
-        method: 'POST',
-      })
-      setAuthMode('login')
-      setLoginEmail(signupEmail)
-      setLoginPassword(signupPassword)
-      setMessage('Manufacturer account created. Sign in to upload assets.')
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error))
-    } finally {
-      setIsBusy(false)
-    }
-  }
+  }, [allAssets, refreshAssets])
 
   const handleUpload = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-
-    if (!token) {
-      return
-    }
 
     const form = event.currentTarget
     const formData = new FormData(form)
@@ -359,6 +303,7 @@ export function ManufacturerPortal({
     setMessage(editingAsset ? 'Saving asset changes...' : 'Uploading asset...')
 
     try {
+      if (assetKind === 'model') await addGeneratedModelPreview(formData, editingAsset?.files.some(file => file.fieldName === 'preview'))
       const saved = await portalRequest<{ asset: PortalAsset }>(
         editingAsset
           ? `/api/portal/assets/${editingAsset.manufacturer.slug}/${
@@ -377,10 +322,11 @@ export function ManufacturerPortal({
       }
       form.reset()
       setMetadata({ ...emptyAssetMetadata })
+      if (assetKind === 'model') setModelFormVersion(version => version + 1)
       const changedAssetKind = assetKind
       const wasEditing = Boolean(editingAsset)
       setEditingAsset(null)
-      await loadAssets(token)
+      await loadAssets()
       onCatalogChanged()
       setMessage(
         wasEditing
@@ -391,17 +337,13 @@ export function ManufacturerPortal({
             : 'Model uploaded',
       )
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error))
+      reportAssetError(error)
     } finally {
       setIsBusy(false)
     }
   }
 
   const handleDeleteAsset = async (asset: PortalAsset) => {
-    if (!token) {
-      return
-    }
-
     const assetLabel = asset.assetKind === 'model' ? 'model' : 'material'
     const productName = metadataValue(asset, 'productName')
 
@@ -426,36 +368,32 @@ export function ManufacturerPortal({
           token,
         },
       )
-      await loadAssets(token)
+      await loadAssets()
       onCatalogChanged()
       setMessage(`${assetLabel[0].toUpperCase()}${assetLabel.slice(1)} removed`)
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error))
+      reportAssetError(error)
     } finally {
       setIsBusy(false)
     }
   }
 
   const publishAsset = async (asset: PortalAsset) => {
-    if (!token || session?.user.role !== 'admin') return
+    if (session.user.role !== 'admin') return
     setIsBusy(true)
     setMessage('')
     try {
       await portalRequest('/api/portal/catalogue-layout', { method: 'PATCH', token,
         body: JSON.stringify({ id: `portal-${asset.assetKind}-${asset.id}`, entry: { published: true } }) })
-      await loadAssets(token)
+      await loadAssets()
       onCatalogChanged()
       setMessage('Asset published to the public catalogue')
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error))
+      reportAssetError(error)
     } finally { setIsBusy(false) }
   }
 
   const handleProcessAsset = async (asset: PortalAsset) => {
-    if (!token) {
-      return
-    }
-
     setIsBusy(true)
     setMessage('Processing asset...')
 
@@ -469,11 +407,11 @@ export function ManufacturerPortal({
           token,
         },
       )
-      await loadAssets(token)
+      await loadAssets()
       onCatalogChanged()
       setMessage('Asset processed')
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error))
+      reportAssetError(error)
     } finally {
       setIsBusy(false)
     }
@@ -549,94 +487,6 @@ export function ManufacturerPortal({
 
       {message ? <div className="portal-status">{message}</div> : null}
 
-      {!session ? (
-        <div className="portal-auth-grid">
-          <form className="portal-panel" onSubmit={handleLogin}>
-            <header>
-              <h2>Sign In</h2>
-              <div className="portal-segmented-control">
-                <button
-                  className={authMode === 'login' ? 'active' : ''}
-                  type="button"
-                  onClick={() => setAuthMode('login')}
-                >
-                  Login
-                </button>
-                <button
-                  className={authMode === 'signup' ? 'active' : ''}
-                  type="button"
-                  onClick={() => setAuthMode('signup')}
-                >
-                  Sign up
-                </button>
-              </div>
-            </header>
-            {authMode === 'login' ? (
-              <>
-                <label>
-                  Email
-                  <input
-                    value={loginEmail}
-                    onChange={(event) => setLoginEmail(event.target.value)}
-                  />
-                </label>
-                <label>
-                  Password
-                  <input
-                    type="password"
-                    value={loginPassword}
-                    onChange={(event) => setLoginPassword(event.target.value)}
-                  />
-                </label>
-                <button disabled={isBusy} type="submit">
-                  Sign in
-                </button>
-              </>
-            ) : (
-              <>
-                <p>Create a manufacturer account in the form beside this panel.</p>
-              </>
-            )}
-          </form>
-          {authMode === 'signup' ? (
-            <form className="portal-panel" onSubmit={handleSignup}>
-              <h2>Create Manufacturer</h2>
-              <label>
-                Manufacturer
-                <input
-                  value={signupName}
-                  onChange={(event) => setSignupName(event.target.value)}
-                />
-              </label>
-              <label>
-                Email
-                <input
-                  value={signupEmail}
-                  onChange={(event) => setSignupEmail(event.target.value)}
-                />
-              </label>
-              <label>
-                Password
-                <input
-                  type="password"
-                  value={signupPassword}
-                  onChange={(event) => setSignupPassword(event.target.value)}
-                />
-              </label>
-              <button disabled={isBusy} type="submit">
-                Create account
-              </button>
-            </form>
-          ) : (
-            <aside className="portal-panel">
-              <h2>House Designer</h2>
-              <p>
-                Default House Designer account: admin@housedesigner.local / admin.
-              </p>
-            </aside>
-          )}
-        </div>
-      ) : (
         <div className="portal-workspace">
           <aside className="portal-panel portal-account">
             <h2>{session.user.name}</h2>
@@ -646,8 +496,7 @@ export function ManufacturerPortal({
               type="button"
               onClick={() => {
                 setPortalToken(null)
-                setSession(null)
-                setAssetGroups([])
+                onClose()
               }}
             >
               Sign out
@@ -684,6 +533,8 @@ export function ManufacturerPortal({
               </div>
             </header>
 
+            {assetKind === 'model' ? <ModelUploadFields key={editingAsset?.id ?? modelFormVersion} metadata={metadata}
+              setMetadata={setMetadata} choices={modelUploadChoices} editing={!!editingAsset} /> : <>
             <div className="portal-form-grid">
               <label>
                 Product name
@@ -720,262 +571,156 @@ export function ManufacturerPortal({
                   }
                 />
               </label>
-              {assetKind === 'material' ? (
+              <label>
+                Finish
+                <input
+                  value={metadata.finish}
+                  onChange={(event) =>
+                    setMetadataField('finish', event.target.value)
+                  }
+                />
+              </label>
+              <label>
+                Colour family
+                <input
+                  value={metadata.colourFamily}
+                  onChange={(event) =>
+                    setMetadataField('colourFamily', event.target.value)
+                  }
+                />
+              </label>
+              <label>
+                Albedo colour
+                <input
+                  type="color"
+                  value={metadata.baseColor}
+                  onChange={(event) =>
+                    setMetadataField('baseColor', event.target.value)
+                  }
+                />
+              </label>
+              <label>
+                Roughness
+                <input
+                  type="number"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  value={metadata.roughness}
+                  onChange={(event) =>
+                    setMetadataField('roughness', event.target.value)
+                  }
+                />
+              </label>
+              <label>
+                Metalness
+                <input
+                  type="number"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  value={metadata.metalness}
+                  onChange={(event) =>
+                    setMetadataField('metalness', event.target.value)
+                  }
+                />
+              </label>
+              <label>
+                Image-based lighting
+                <select
+                  value={metadata.imageBasedLighting}
+                  onChange={(event) =>
+                    setMetadataField('imageBasedLighting', event.target.value)
+                  }
+                >
+                  <option value="false">Off</option>
+                  <option value="true">On (reflections only)</option>
+                </select>
+              </label>
+              <label>
+                Real width metres
+                <input
+                  inputMode="decimal"
+                  value={metadata.realWorldWidthMeters}
+                  onChange={(event) =>
+                    setMetadataField(
+                      'realWorldWidthMeters',
+                      event.target.value,
+                    )
+                  }
+                />
+              </label>
+              <label>
+                Real height metres
+                <input
+                  inputMode="decimal"
+                  value={metadata.realWorldHeightMeters}
+                  onChange={(event) =>
+                    setMetadataField(
+                      'realWorldHeightMeters',
+                      event.target.value,
+                    )
+                  }
+                />
+              </label>
+              <label>
+                Procedural variation
+                <select
+                  value={metadata.variation_enabled}
+                  onChange={(event) => setMetadataField('variation_enabled', event.target.value)}
+                >
+                  <option value="false">Off</option>
+                  <option value="true">On (desktop only)</option>
+                </select>
+              </label>
+              {metadata.variation_enabled === 'true' ? (
                 <>
                   <label>
-                    Finish
-                    <input
-                      value={metadata.finish}
-                      onChange={(event) =>
-                        setMetadataField('finish', event.target.value)
-                      }
-                    />
-                  </label>
-                  <label>
-                    Colour family
-                    <input
-                      value={metadata.colourFamily}
-                      onChange={(event) =>
-                        setMetadataField('colourFamily', event.target.value)
-                      }
-                    />
-                  </label>
-                  <label>
-                    Albedo colour
-                    <input
-                      type="color"
-                      value={metadata.baseColor}
-                      onChange={(event) =>
-                        setMetadataField('baseColor', event.target.value)
-                      }
-                    />
-                  </label>
-                  <label>
-                    Roughness
-                    <input
-                      type="number"
-                      min="0"
-                      max="1"
-                      step="0.01"
-                      value={metadata.roughness}
-                      onChange={(event) =>
-                        setMetadataField('roughness', event.target.value)
-                      }
-                    />
-                  </label>
-                  <label>
-                    Metalness
-                    <input
-                      type="number"
-                      min="0"
-                      max="1"
-                      step="0.01"
-                      value={metadata.metalness}
-                      onChange={(event) =>
-                        setMetadataField('metalness', event.target.value)
-                      }
-                    />
-                  </label>
-                  <label>
-                    Image-based lighting
+                    Variation pattern
                     <select
-                      value={metadata.imageBasedLighting}
-                      onChange={(event) =>
-                        setMetadataField('imageBasedLighting', event.target.value)
-                      }
+                      value={metadata.variation_mode}
+                      onChange={(event) => setMetadataField('variation_mode', event.target.value)}
                     >
-                      <option value="false">Off</option>
-                      <option value="true">On (reflections only)</option>
+                      <option value="surface">General surface (any material)</option>
+                      <option value="brick">Brick courses</option>
                     </select>
                   </label>
-                  <label>
-                    Real width metres
-                    <input
-                      inputMode="decimal"
-                      value={metadata.realWorldWidthMeters}
-                      onChange={(event) =>
-                        setMetadataField(
-                          'realWorldWidthMeters',
-                          event.target.value,
-                        )
-                      }
-                    />
-                  </label>
-                  <label>
-                    Real height metres
-                    <input
-                      inputMode="decimal"
-                      value={metadata.realWorldHeightMeters}
-                      onChange={(event) =>
-                        setMetadataField(
-                          'realWorldHeightMeters',
-                          event.target.value,
-                        )
-                      }
-                    />
-                  </label>
-                  <label>
-                    Procedural variation
-                    <select
-                      value={metadata.variation_enabled}
-                      onChange={(event) => setMetadataField('variation_enabled', event.target.value)}
-                    >
-                      <option value="false">Off</option>
-                      <option value="true">On (desktop only)</option>
-                    </select>
-                  </label>
-                  {metadata.variation_enabled === 'true' ? (
-                    <>
-                      <label>
-                        Variation pattern
-                        <select
-                          value={metadata.variation_mode}
-                          onChange={(event) => setMetadataField('variation_mode', event.target.value)}
-                        >
-                          <option value="surface">General surface (any material)</option>
-                          <option value="brick">Brick courses</option>
-                        </select>
-                      </label>
-                      <p className="portal-variation-help">
-                        Automatically disabled in VR. Broad colour variation works with any material
-                        and continues across adjoining surfaces.
-                        {metadata.variation_mode === 'brick'
-                          ? ' For brick tinting, match the grid to one full texture tile (including mortar). Set brick strength to zero for broad variation only.'
-                          : ' Use a low strength for subtle natural differences.'}
-                      </p>
-                      {([
-                        ['brickStrength', 'Brick variation strength', 0, 1, 0.01],
-                        ['broadStrength', 'Broad variation strength', 0, 1, 0.01],
-                        ['broadScaleMeters', 'Broad variation scale (metres)', 0.1, 100, 0.1],
-                        ['seed', 'Variation seed', 0, 65535, 1],
-                        ['bricksAcross', 'Bricks across texture tile', 1, 128, 1],
-                        ['brickRows', 'Brick rows per texture tile', 1, 128, 1],
-                        ['rowOffset', 'Alternate row stagger (fraction of brick)', 0, 1, 0.05],
-                        ['offsetU', 'Brick grid horizontal offset (fraction of tile)', 0, 1, 0.01],
-                        ['offsetV', 'Brick grid vertical offset (fraction of tile)', 0, 1, 0.01],
-                      ] as const).filter(([key]) =>
-                        metadata.variation_mode === 'brick' ||
-                        ['broadStrength', 'broadScaleMeters', 'seed'].includes(key),
-                      ).map(([key, label, min, max, step]) => (
-                        <label key={key}>
-                          {label}
-                          <input
-                            required
-                            type="number"
-                            min={min}
-                            max={max}
-                            step={step}
-                            value={metadata[`variation_${key}`]}
-                            onChange={(event) => setMetadataField(`variation_${key}`, event.target.value)}
-                          />
-                        </label>
-                      ))}
-                    </>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  <label>
-                    Object type
-                    <select
-                      value={metadata.objectType}
-                      onChange={(event) => {
-                        const objectType = event.target.value
-                        const opening = ['exterior-door', 'interior-door', 'patio-door', 'window'].includes(objectType)
-                        setMetadata((current) => ({
-                          ...current,
-                          modelBehavior: opening ? objectType : '',
-                          placement: opening ? '' : current.placement,
-                          objectType,
-                        }))
-                      }}
-                    >
-                      <option value="">Select object type</option>
-                      <option value="exterior-door">Exterior door</option>
-                      <option value="interior-door">Interior door</option>
-                      <option value="patio-door">Patio door</option>
-                      <option value="window">Window</option>
-                      <option value="stairs">Stairs</option>
-                      <option value="furniture">Furniture</option>
-                      <option value="lighting">Lighting</option>
-                      <option value="kitchen">Kitchen</option>
-                      <option value="appliance">Appliance</option>
-                      <option value="bathroom">Bathroom</option>
-                      <option value="decor">Decoration</option>
-                      <option value="structural">Structural</option>
-                      <option value="other">Other</option>
-                    </select>
-                  </label>
-                  {!metadata.modelBehavior && (
-                    <label>Placement
-                      <select value={metadata.placement || 'floor'} onChange={event => setMetadataField('placement', event.target.value)}>
-                        <option value="floor">On floor</option>
-                        <option value="wall-mounted">Wall-mounted</option>
-                        <option value="ceiling-mounted">Ceiling-mounted</option>
-                      </select>
-                    </label>
-                  )}
-                  {[
-                    'exterior-door',
-                    'interior-door',
-                    'patio-door',
-                    'window',
-                  ].includes(metadata.objectType) ? (
-                    <label>
-                      Opening width metres
+                  <p className="portal-variation-help">
+                    Automatically disabled in VR. Broad colour variation works with any material
+                    and continues across adjoining surfaces.
+                    {metadata.variation_mode === 'brick'
+                      ? ' For brick tinting, match the grid to one full texture tile (including mortar). Set brick strength to zero for broad variation only.'
+                      : ' Use a low strength for subtle natural differences.'}
+                  </p>
+                  {([
+                    ['brickStrength', 'Brick variation strength', 0, 1, 0.01],
+                    ['broadStrength', 'Broad variation strength', 0, 1, 0.01],
+                    ['broadScaleMeters', 'Broad variation scale (metres)', 0.1, 100, 0.1],
+                    ['seed', 'Variation seed', 0, 65535, 1],
+                    ['bricksAcross', 'Bricks across texture tile', 1, 128, 1],
+                    ['brickRows', 'Brick rows per texture tile', 1, 128, 1],
+                    ['rowOffset', 'Alternate row stagger (fraction of brick)', 0, 1, 0.05],
+                    ['offsetU', 'Brick grid horizontal offset (fraction of tile)', 0, 1, 0.01],
+                    ['offsetV', 'Brick grid vertical offset (fraction of tile)', 0, 1, 0.01],
+                  ] as const).filter(([key]) =>
+                    metadata.variation_mode === 'brick' ||
+                    ['broadStrength', 'broadScaleMeters', 'seed'].includes(key),
+                  ).map(([key, label, min, max, step]) => (
+                    <label key={key}>
+                      {label}
                       <input
-                        inputMode="decimal"
-                        placeholder="Uses model width"
-                        value={metadata.openingWidth}
-                        onChange={(event) =>
-                          setMetadataField('openingWidth', event.target.value)
-                        }
+                        required
+                        type="number"
+                        min={min}
+                        max={max}
+                        step={step}
+                        value={metadata[`variation_${key}`]}
+                        onChange={(event) => setMetadataField(`variation_${key}`, event.target.value)}
                       />
                     </label>
-                  ) : null}
-                  {['exterior-door', 'interior-door', 'patio-door'].includes(metadata.objectType) ? (
-                    <label>
-                      Door leaves in floor plan
-                      <select value={metadata.doorLeafCount}
-                        onChange={event => setMetadataField('doorLeafCount', event.target.value)}>
-                        <option value="">Automatic (from model name/type)</option>
-                        <option value="1">Single leaf</option>
-                        <option value="2">Double leaf</option>
-                      </select>
-                    </label>
-                  ) : null}
-                  <label>
-                    Width metres
-                    <input
-                      inputMode="decimal"
-                      value={metadata.width}
-                      onChange={(event) =>
-                        setMetadataField('width', event.target.value)
-                      }
-                    />
-                  </label>
-                  <label>
-                    Depth metres
-                    <input
-                      inputMode="decimal"
-                      value={metadata.depth}
-                      onChange={(event) =>
-                        setMetadataField('depth', event.target.value)
-                      }
-                    />
-                  </label>
-                  <label>
-                    Height metres
-                    <input
-                      inputMode="decimal"
-                      value={metadata.height}
-                      onChange={(event) =>
-                        setMetadataField('height', event.target.value)
-                      }
-                    />
-                  </label>
+                  ))}
                 </>
-              )}
+              ) : null}
               <label>
                 Tags
                 <input
@@ -994,7 +739,6 @@ export function ManufacturerPortal({
               </label>
             </div>
 
-            {assetKind === 'material' ? (
               <div className="portal-file-grid">
                 <label>
                   Base color
@@ -1025,27 +769,7 @@ export function ManufacturerPortal({
                   <input name="preview" type="file" accept="image/*" />
                 </label>
               </div>
-            ) : (
-              <div className="portal-file-grid">
-                <label>
-                  Model file
-                  <input
-                    required={!editingAsset}
-                    name="model"
-                    type="file"
-                    accept=".glb,.gltf,.fbx,.obj"
-                  />
-                </label>
-                <label>
-                  Texture archive
-                  <input name="textures" type="file" accept=".zip,image/*,.ktx2" />
-                </label>
-                <label>
-                  Preview
-                  <input name="preview" type="file" accept="image/*" />
-                </label>
-              </div>
-            )}
+            </>}
 
             <div className="portal-form-actions">
               <button disabled={isBusy} type="submit">
@@ -1086,7 +810,7 @@ export function ManufacturerPortal({
                     Models
                   </button>
                 </div>
-                <button disabled={isBusy} type="button" onClick={() => loadAssets()}>
+                <button disabled={isBusy} type="button" onClick={refreshAssets}>
                   Refresh
                 </button>
               </div>
@@ -1148,14 +872,17 @@ export function ManufacturerPortal({
                         <dd>{asset.category || metadataValue(asset, 'category')}</dd>
                       </div>
                       {asset.assetKind === 'model' ? (
-                        <div>
-                          <dt>Object type</dt>
-                          <dd>
-                            {asset.metadata.objectType?.trim() ||
-                              asset.metadata.modelBehavior?.trim() ||
-                              'Not set'}
-                          </dd>
-                        </div>
+                        <>
+                          {asset.metadata.brand?.trim() && <div><dt>Brand</dt><dd>{asset.metadata.brand}</dd></div>}
+                          <div>
+                            <dt>Object type</dt>
+                            <dd>
+                              {asset.metadata.objectType?.trim() ||
+                                asset.metadata.modelBehavior?.trim() ||
+                                'Not set'}
+                            </dd>
+                          </div>
+                        </>
                       ) : (
                         <>
                           <div>
@@ -1222,7 +949,6 @@ export function ManufacturerPortal({
             )}
           </section>
         </div>
-      )}
     </section>
   )
 }

@@ -7,6 +7,7 @@ import { materialCategoryLabel, materialLabelChoices, normalizeMaterialLabel, pa
 export async function embedCatalogueMaterial(draft: SurfaceMaterialProduct, source: SurfaceMaterialProduct) {
   const copy = structuredClone(draft)
   delete copy.originalTextureUrls
+  delete copy.previewUrl
   const hashes = copy.pbr.textureSourceHashes = { ...copy.pbr.textureSourceHashes }
   for (const { key, label } of materialMapSlots) {
     const preview = copy.pbr[key]
@@ -26,7 +27,7 @@ export async function embedCatalogueMaterial(draft: SurfaceMaterialProduct, sour
   return copy
 }
 
-export type PublicMaterialDetails = { name: string; brand: string; collection: string; category: string; materialType: string }
+export type PublicMaterialDetails = { name: string; brand: string; collection: string; category: string }
 
 const defaultBrand = 'House Designer'
 const collectionName = (value?: string) => value === 'Local library' || value === 'Portal uploads' ? undefined : value
@@ -38,7 +39,7 @@ const matchLabel = (value: string, options: string[]) => {
 export function getPublicMaterialDetails(material: SurfaceMaterialProduct): PublicMaterialDetails {
   const category = material.catalogueCategory ?? materialCategoryLabel(material)
   return { name: material.productName, brand: isLocalMaterial(material) && (!material.manufacturer || material.manufacturer === 'My materials') ? defaultBrand : material.manufacturer,
-    collection: collectionName(material.collection) ?? '', category, materialType: material.materialType ?? category }
+    collection: collectionName(material.collection) ?? '', category }
 }
 
 export function getPublicMaterialChoices(materials: SurfaceMaterialProduct[], initial: PublicMaterialDetails, brand: string) {
@@ -46,7 +47,6 @@ export function getPublicMaterialChoices(materials: SurfaceMaterialProduct[], in
   return {
     brand: materialLabelChoices([defaultBrand, ...published.map(material => material.manufacturer)]),
     category: materialLabelChoices([...Object.values(surfaceCategoryLabels), ...published.map(materialCategoryLabel), initial.category]),
-    materialType: materialLabelChoices([...published.map(material => material.materialType), initial.materialType]),
     collection: materialLabelChoices(published.filter(material => normalizeMaterialLabel(material.manufacturer).toLowerCase() === normalizeMaterialLabel(brand).toLowerCase())
       .map(material => collectionName(material.collection))),
   }
@@ -54,7 +54,7 @@ export function getPublicMaterialChoices(materials: SurfaceMaterialProduct[], in
 
 export function matchPublicMaterialDetails(details: PublicMaterialDetails, choices: ReturnType<typeof getPublicMaterialChoices>): PublicMaterialDetails {
   return { name: details.name, brand: matchLabel(details.brand, choices.brand), collection: matchLabel(details.collection, choices.collection),
-    category: matchLabel(details.category, choices.category), materialType: matchLabel(details.materialType, choices.materialType) }
+    category: matchLabel(details.category, choices.category) }
 }
 
 export async function createPublicMaterialUpload(material: SurfaceMaterialProduct, details: PublicMaterialDetails, source?: SurfaceMaterialProduct) {
@@ -79,14 +79,15 @@ export async function createPublicMaterialUpload(material: SurfaceMaterialProduc
   const name = normalizeMaterialLabel(details.name)
   const brand = normalizeMaterialLabel(details.brand)
   const category = normalizeMaterialLabel(details.category)
-  const materialType = normalizeMaterialLabel(details.materialType)
-  if (!name || !brand || !category || !materialType) throw new Error('Enter a name, brand, category and material type.')
+  if (!name || !brand || !category) throw new Error('Enter a name, brand and category.')
+  const surfaceCategory = parseSurfaceCategory(category) ?? material.category
+  const materialType = normalizeMaterialLabel(source?.materialType ?? material.materialType) || surfaceCategory
   const form = new FormData()
   form.set('assetKind', 'material')
   form.set('productName', name)
   form.set('brand', brand)
   form.set('category', category)
-  form.set('surfaceCategory', parseSurfaceCategory(category) ?? material.category)
+  form.set('surfaceCategory', surfaceCategory)
   form.set('materialType', materialType)
   form.set('collection', normalizeMaterialLabel(details.collection))
   if (removed.length) form.set('removeMaps', removed.join(','))
