@@ -54,7 +54,7 @@ function Regression() {
       internalWallThickness={0.1} isAddingWall={false} isRoofMode={roofMode} modelAssetVersion={0} projectFileName="Bay test"
       selectedModelId={null} selectedModelIds={[]} selectedRoofId={selected} selectedRoomSignature={null} selectedWallId={null} selectedWallIds={[]}
       wallHeight={2.4} wallKind="external" onAddWall={noop} onAddRoof={options => { setFloor(f => ({ ...f, roofs: [...f.roofs ?? [], { ...options, id: 'bay' } as RoofStructure] })); setSelected('bay') }}
-      onDeleteModel={noop} onDeleteRoof={noop} onDeleteWall={noop} onExitAddWall={noop} onViewportChange={noop}
+      onDeleteModel={noop} onDeleteRoof={noop} onDeleteWalls={noop} onExitAddWall={noop} onViewportChange={noop}
       onSelectModel={noop} onSelectRoof={setSelected} onSelectRoom={noop} onSelectWall={noop} onRoofPlacementPreviewChange={setPreview}
       onUpdateModel={noop} onUpdateRoof={updateRoof} onUpdateWall={noop} onUpdateWalls={noop} viewportRestoreRevision={1} />
     <ThreeDView roofPlacementPreview={preview} activeFloorId={floor.id} floors={[floor]} isEngineConsoleOpen={false}

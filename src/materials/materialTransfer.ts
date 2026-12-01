@@ -58,6 +58,7 @@ export function matchPublicMaterialDetails(details: PublicMaterialDetails, choic
 }
 
 export async function createPublicMaterialUpload(material: SurfaceMaterialProduct, details: PublicMaterialDetails, source?: SurfaceMaterialProduct) {
+  if (material.videoClip) throw new Error('Video materials are available in My materials and in saved houses.')
   const pbr = { ...material.pbr }
   const removed: string[] = []
   if (source) {

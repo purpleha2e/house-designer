@@ -1,10 +1,13 @@
+import { ObjectPreviewLighting } from './ObjectPreviewLighting'
 import { Component, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, useState } from 'react'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { Html, OrbitControls, useGLTF } from '@react-three/drei'
 import { ACESFilmicToneMapping, Box3, InstancedMesh, Mesh, Sphere, Vector3, type Group, type Material, type Texture } from 'three'
 import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { getDoorMaterialIds } from '../doorDesign'
-import { getModelAssetUrl, type ModelDefinition } from '../models/modelLibrary'
+import { getModelAssetUrl, isBundledWindow, type ModelDefinition } from '../models/modelLibrary'
+import { CatalogueWindowSills } from './CatalogueWindowSills'
+import { CatalogueWindowGlazing } from './CatalogueWindowGlazing'
 import { getSharedSurfaceKtx2Loader } from '../materials/surfaceKtx2Loader'
 import { createStudioEnvironment } from '../materials/studioEnvironment'
 import { applyImportedPbrEnvironment, normalizeImportedPbrMaterial } from '../importedPbrMaterials'
@@ -12,8 +15,7 @@ import { PbrEnvironmentContext } from '../pbrEnvironmentContext'
 import { DoorMesh } from './DoorMesh'
 import { KitchenUnitMesh } from './KitchenUnitMesh'
 import { PictureFrameMesh } from './PictureFrameMesh'
-import { ParametricModelMaterials, StairContent } from './ThreeDView'
-import { WindowMesh } from './WindowMesh'
+import { ParametricModelMaterials, StairContent, WindowContent } from './ThreeDView'
 
 export type ObjectPreviewGeometry = {
   width: number; height: number; depth: number
@@ -91,7 +93,7 @@ function FitPreview({ children, onThumbnail, onGeometry }: {
   return <group ref={group}>{children}</group>
 }
 
-function ImportedPreview({ url, onGeometry }: { url: string; onGeometry: (geometry: ObjectPreviewGeometry | null) => void }) {
+function ImportedPreview({ url, windowSills, onGeometry }: { url: string; windowSills: boolean; onGeometry: (geometry: ObjectPreviewGeometry | null) => void }) {
   const { gl, invalidate } = useThree()
   const { map, intensity } = useContext(PbrEnvironmentContext)
   const { scene } = useGLTF(url, true, true, loader => loader.setKTX2Loader(getSharedSurfaceKtx2Loader(gl) as never))
@@ -117,7 +119,10 @@ function ImportedPreview({ url, onGeometry }: { url: string; onGeometry: (geomet
     invalidate()
   }, [materials, map, intensity, invalidate])
   useEffect(() => () => { for (const material of materials) material.dispose() }, [materials])
-  return <FitPreview onGeometry={onGeometry}><primitive object={object} dispose={null} /></FitPreview>
+  const sillBounds = useMemo(() => windowSills ? new Box3().setFromObject(object) : null, [object, windowSills])
+  return <FitPreview onGeometry={onGeometry}><primitive object={object} dispose={null} />
+    {windowSills && <CatalogueWindowGlazing object={object} />}
+    {sillBounds && <CatalogueWindowSills bounds={sillBounds} />}</FitPreview>
 }
 
 function ObjectPreviewEnvironment({ children }: { children: (ready: boolean) => ReactNode }) {
@@ -147,7 +152,7 @@ function BuiltObjectPreview({ model }: { model: ModelDefinition }) {
   </KitchenUnitMesh>
   if (pictureFrameDesign) return <PictureFrameMesh design={pictureFrameDesign} />
   if (stairDesign) return <StairContent design={stairDesign} />
-  if (windowDesign) return <WindowMesh design={windowDesign} />
+  if (windowDesign) return <WindowContent design={windowDesign} />
   return <mesh scale={[model.width, model.height, model.depth]}>
     {model.shape === 'round' || model.shape === 'light'
       ? <cylinderGeometry args={[.5, .5, 1, 32]} />
@@ -174,18 +179,16 @@ export function ObjectPreview({ model, modelAssetVersion, onThumbnail, onGeometr
   const fallback = <UnavailablePreview model={model} onGeometry={onGeometry} />
   return <div className="object-browser-preview-viewport" aria-label={`${model.name} 3D preview`}>
     <PreviewBoundary modelKey={url || model.id} fallback={fallback}>
-      <Canvas frameloop="demand" dpr={[1, 1.5]} camera={{ position: [1.6, .92, 2.05], fov: 39 }}
+      <Canvas shadows frameloop="demand" dpr={[1, 1.5]} camera={{ position: [1.6, .92, 2.05], fov: 39 }}
         gl={{ toneMapping: ACESFilmicToneMapping }} fallback={fallback}>
         <color attach="background" args={['#242c38']} />
-        <hemisphereLight args={['#f4f8ff', '#c1b3a5', 1.7]} />
-        <directionalLight position={[2, 4, 5]} intensity={2.4} />
-        <directionalLight position={[-3, 2, -3]} intensity={1.1} />
+        <ObjectPreviewLighting />
         <ObjectPreviewEnvironment>{ready =>
           <Suspense fallback={<Html center><div className="object-preview-status" role="status">
             {model.previewUrl && <img src={model.previewUrl} alt="" width={144} height={144} />}
             <span>Loading 3D preview…</span>
           </div></Html>}>
-            {url ? <ImportedPreview key={url} url={url} onGeometry={onGeometry} /> :
+            {url ? <ImportedPreview key={url} url={url} windowSills={isBundledWindow(model)} onGeometry={onGeometry} /> :
               <FitPreview key={`${model.id}:${modelAssetVersion}`} onThumbnail={ready ? onThumbnail : undefined} onGeometry={onGeometry}>
               <BuiltObjectPreview model={model} />
             </FitPreview>}

@@ -44,7 +44,7 @@ function Preview(){
     projectFileName="Handle preview" selectedModelId={selected} selectedModelIds={[]} selectedRoofId={null}
     selectedRoomSignature={null} selectedWallId={selectedWall} selectedWallIds={[]} wallHeight={2.4} wallKind="internal"
     onAddWall={wall=>setFloor(current=>({...current,walls:[...current.walls,{...wall,id:'drawn-wall',kind:'internal',thickness:0.15,height:2.4}]}))} onAddRoof={noop} onCancelModelPlacement={noop} onDeleteModel={noop} onDeleteRoof={noop}
-    onDeleteWall={noop} onExitAddWall={()=>setWallMode(false)} onViewportChange={noop} onSelectModel={setSelected} onSelectRoof={noop}
+    onDeleteWalls={noop} onExitAddWall={()=>setWallMode(false)} onViewportChange={noop} onSelectModel={setSelected} onSelectRoof={noop}
     onSelectRoom={noop} onSelectWall={setSelectedWall} onRoofPlacementPreviewChange={noop} onPlaceModel={noop}
     onUpdateModel={updateModel}
     onUpdateRoof={noop} onUpdateWall={(id,updates)=>setFloor(current=>({...current,walls:current.walls.map(w=>w.id===id?{...w,...updates}:w)}))} onUpdateWalls={changes=>setFloor(current=>({...current,

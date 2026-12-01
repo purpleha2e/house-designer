@@ -10,22 +10,24 @@ const browser = await lightingBrowser({onEvent: async event => {
   if (event.method === 'Fetch.requestPaused') await browser.call('Fetch.fulfillRequest', {
     requestId: event.params.requestId, responseCode: 200,
     responseHeaders: [{name:'Content-Type',value:'text/javascript'}],
-    body: Buffer.from('export function ThreeDView(){return null};export function StairContent(){return null};export function clearThreeDModelAssetCaches(){}').toString('base64'),
+    body: Buffer.from('export function ThreeDView(){return null};export { ThreeDView as StairContent, ThreeDView as WindowContent, ThreeDView as ParametricModelMaterials };export function clearThreeDModelAssetCaches(){}').toString('base64'),
   }).catch(error=>{if(!/navigated or closed|Invalid InterceptionId/.test(error.message))throw error})
 }})
 try {
   await browser.call('Fetch.enable',{patterns:[{urlPattern:'*/src/components/ThreeDView.tsx*',requestStage:'Request'}]})
-  await browser.call('Page.addScriptToEvaluateOnNewDocument',{source:`window.confirmations=[];window.confirm=message=>{confirmations.push(message);return false};window.alerts=[];window.alert=message=>alerts.push(message);`})
+  await browser.call('Page.addScriptToEvaluateOnNewDocument',{source:`performance.setResourceTimingBufferSize(4000);
+    window.editorModule=path=>import(performance.getEntriesByType('resource').find(entry=>new URL(entry.name).pathname===path)?.name??path);
+    window.confirmations=[];window.confirm=message=>{confirmations.push(message);return false};window.alerts=[];window.alert=message=>alerts.push(message);`})
   await browser.call('Page.navigate',{url:`http://127.0.0.1:${process.argv[2]??5187}/`})
   await browser.wait(`!!document.querySelector('[aria-label="Project menu"]')`)
   await browser.evaluate(`(async()=>{
-    const stairs=await import('/src/stairLibrary.ts'),design=await import('/src/stairDesign.ts');
+    const stairs=await editorModule('/src/stairLibrary.ts'),design=await editorModule('/src/stairDesign.ts');
     await stairs.saveStairToLibrary(stairs.stairDefinition('unused-personal-stair','Personal stairs',design.createStairDesign()));
     stairs.registerStairModels(await stairs.loadStairLibrary());
-    const recent=await import('/src/recentProjects.ts');
+    const recent=await editorModule('/src/recentProjects.ts');
     await recent.rememberRecentProject({fileName:'Recent.json',contents:JSON.stringify({activeFloorId:'replacement',wallKind:'external',floors:[{id:'replacement',name:'Replacement',elevation:0,roomHeight:2.4,slabThickness:.2,walls:[],models:[],rooms:[],roofs:[]}]})});
   })()`)
-  await browser.wait(`(async()=>{const m=await import('/src/models/modelLibrary.ts');return m.modelsById.has('unused-personal-stair')})()`)
+  await browser.wait(`(async()=>{const m=await editorModule('/src/models/modelLibrary.ts');return m.modelsById.has('unused-personal-stair')})()`)
   assert.deepEqual(await browser.evaluate(`[...document.querySelector('[aria-label="2D editing floor"]').options].map(o=>o.textContent)`), ['Floor 0'])
   // 2D zoom is navigation and must not dirty the new project either.
   await browser.evaluate(`document.querySelector('[aria-label="Zoom in"]').click()`)
@@ -45,6 +47,7 @@ try {
   const openFile = async (fileName = 'red_house_5.json') => {
     await browser.evaluate(`(()=>{const b=document.querySelector('[aria-label="Project menu"]');if(b.getAttribute('aria-expanded')!=='true')b.click()})()`)
     await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Load').click()`)
+    await browser.evaluate(`[...document.querySelectorAll('.project-load-feedback button')].find(b=>b.textContent==='Use standard file chooser').click()`)
     const {root}=await browser.call('DOM.getDocument')
     const {nodeId}=await browser.call('DOM.querySelector',{nodeId:root.nodeId,selector:'input[type=file]'})
     assert.ok(nodeId,'the input remains attached after its menu closes')

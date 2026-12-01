@@ -11,7 +11,7 @@ const b=await lightingBrowser(), output='tmp/navigation-performance'
 mkdirSync(output,{recursive:true})
 try {
   await b.call('Emulation.setDeviceMetricsOverride',{width:1500,height:1000,deviceScaleFactor:1,mobile:false})
-  await b.call('Page.addScriptToEvaluateOnNewDocument',{source:`(${installRenderLoopPreload.toString()})();window.confirm=()=>false;`})
+  await b.call('Page.addScriptToEvaluateOnNewDocument',{source:`(${installRenderLoopPreload.toString()})();window.confirm=()=>false;window.showOpenFilePicker=undefined;`})
   await b.call('Page.navigate',{url:'http://localhost:4173/?giSH=2'})
   await b.wait(`!!document.querySelector('[aria-label="Project menu"]')`,30000)
   await b.call('Page.setInterceptFileChooserDialog',{enabled:true})

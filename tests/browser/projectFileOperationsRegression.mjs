@@ -22,7 +22,7 @@ try {
       const handle=await(await navigator.storage.getDirectory()).getFileHandle('chosen-'+saveTest.pickers+'.house.json',{create:true});
       saveTest.files.push(handle);return handle;
     };
-    window.showSaveFilePicker=testPicker;
+    window.showSaveFilePicker=testPicker;window.showOpenFilePicker=undefined;
     window.readChosen=async()=>JSON.parse(await(await saveTest.files.at(-1).getFile()).text());
   `})
   await browser.call('Page.navigate',{url:`http://127.0.0.1:${process.argv[2]??4173}/`})
@@ -91,6 +91,31 @@ try {
   await action('Save');await browser.wait('saveTest.pickers===5',10000)
   await browser.wait(`document.querySelector('.project-load-feedback')?.textContent.includes('Saved chosen-5.house.json')`,15000)
   assert.equal((await browser.evaluate('readChosen()')).floors[0].ceilingMode,'horizontal')
+  // Open a writable file which has the same name as a model in a different folder.
+  // Save must follow the actual handle through both Load and Recent.
+  await browser.evaluate(`(async()=>{
+    const original=saveTest.files.at(-1), root=await navigator.storage.getDirectory();
+    const folder=await root.getDirectoryHandle('another-folder',{create:true});
+    window.openedFile=await folder.getFileHandle(original.name,{create:true});
+    const writer=await openedFile.createWritable();const data=await readChosen();
+    data.floors[0].id=data.activeFloorId='opened-from-folder';
+    await writer.write(JSON.stringify(data));await writer.close();
+    window.showOpenFilePicker=async()=>[openedFile];
+    window.readOpened=async()=>JSON.parse(await(await openedFile.getFile()).text());
+  })()`)
+  await action('Load')
+  await browser.wait(`document.querySelector('[aria-label="2D editing floor"]').value==='opened-from-folder'`)
+  await setCeiling('open');await action('Save')
+  await browser.wait(`(async()=>(await readOpened()).floors[0].ceilingMode==='open')()`)
+  assert.equal((await browser.evaluate('readChosen()')).floors[0].ceilingMode,'horizontal')
+  await browser.wait(`document.querySelector('.project-load-feedback')?.textContent.includes('Saved chosen-5.house.json')`)
+  await action('New')
+  await browser.wait(`document.querySelector('[aria-label="2D editing floor"]').value!=='opened-from-folder'`)
+  await action('chosen-5.house.json')
+  await browser.wait(`document.querySelector('[aria-label="2D editing floor"]').value==='opened-from-folder'`)
+  await setCeiling('horizontal');await action('Save')
+  await browser.wait(`(async()=>(await readOpened()).floors[0].ceilingMode==='horizontal')()`)
+  assert.equal(await browser.evaluate('saveTest.pickers'),5,'Load and Recent both retain the destination')
   assert.deepEqual(browser.errors,[])
   console.log('PASS chosen-file writes, overwrite, Save As, cancel, stalled-picker recovery, Download copy, New > Save and reopening downloaded JSON')
 } finally {browser.close()}

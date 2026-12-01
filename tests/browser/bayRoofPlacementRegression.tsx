@@ -44,7 +44,7 @@ function Preview() {
     selectedRoomSignature={null} selectedWallId={null} selectedWallIds={[]} wallHeight={2.4} wallKind="external"
     onAddWall={noop} onAddRoof={options=>{const {floorId,...roof}=options;void floorId;
       setFloor(current=>({...current,roofs:[...(current.roofs??[]),{...roof,id:leanTo?'created-lean-to':asymmetricCreate?'created-gable':'created-bay',position:roof.position!,depth:roof.depth!,rotation:roof.rotation!}]}))}}
-    onCancelModelPlacement={noop} onDeleteModel={noop} onDeleteRoof={noop} onDeleteWall={noop} onExitAddWall={noop}
+    onCancelModelPlacement={noop} onDeleteModel={noop} onDeleteRoof={noop} onDeleteWalls={noop} onExitAddWall={noop}
     onViewportChange={noop} onSelectModel={noop} onSelectRoof={setSelection} onSelectRoom={noop} onSelectWall={noop}
     onRoofPlacementPreviewChange={setPreview} onPlaceModel={noop} onUpdateModel={noop} onUpdateRoof={updateRoof}
     onUpdateWall={noop} onUpdateWalls={noop} viewportRestoreRevision={1} />

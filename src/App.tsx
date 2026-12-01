@@ -1,5 +1,5 @@
 import { replaceRoofMaterialAssignment, roofSurfaceTargetsMatch } from './roofMaterialAssignments'
-import { browserProjectSaveFile, writeProjectFile, type ProjectFileHandle } from './projectDeviceSave'
+import { browserProjectOpenFile, browserProjectSaveFile, writeProjectFile, type ProjectDeviceFile } from './projectDeviceSave'
 import { getSelectionContextFloor } from './surfaceSelection'
 import { mergeProjectModelDefinitions, retainProjectModels } from './models/projectModelCatalog'
 import { readRecentProject, rememberRecentProject, useRecentProjects, type LoadedProjectFile } from './recentProjects'
@@ -33,6 +33,7 @@ import {
 import { LeftToolRail, EditToolbar, type RailPanel } from './components/LeftToolRail'
 import { DesignAssistant } from './components/DesignAssistant'
 import { makeSceneSource } from './assistant/scene'
+import { isFloorPlanImportModel } from './assistant/floorPlanOpeningDefaults.ts'
 import { materializeProposalFloors, type DesignOption, type DesignProposal, type FloorEdits } from './assistant/proposal'
 import { ManufacturerPortal } from './components/ManufacturerPortal'
 import { MaterialEditor } from './components/MaterialEditor'
@@ -47,11 +48,12 @@ import { ModelSelector } from './components/ModelSelector'
 import { WindowBuilder } from './components/WindowBuilder'
 import { StairBuilder } from './components/StairBuilder'
 import { portalRequest, readPortalToken, setPortalToken } from './assetPortalClient'
-import { localModelIdPrefix, personalCatalogueKey, readObjectCatalogue, type ObjectBuilderType, type ObjectCatalogue,
+import { getModelBuilderType, localModelIdPrefix, personalCatalogueKey, readObjectCatalogue, type ObjectBuilderType, type ObjectCatalogue,
   type ObjectCatalogueEntry } from './models/objectCatalogue'
 import { PictureFrameBuilder } from './components/PictureFrameBuilder'
 import { KitchenUnitBuilder } from './components/KitchenUnitBuilder'
 import { DoorBuilder } from './components/DoorBuilder'
+import { GarageDoorBuilder } from './components/GarageDoorBuilder'
 import { validateDoorDesign } from './doorDesign'
 import { loadDoorLibrary, registerDoorModels, removeDoorsFromLibrary, saveDoorToLibrary } from './doorLibrary'
 import { validatePictureFrameDesign } from './pictureFrameDesign'
@@ -64,7 +66,8 @@ import { loadStairLibrary, registerStairModels, removeStairsFromLibrary, saveSta
 import { stairGeometryKey } from './stairGeometry'
 import { validateStairDesign } from './stairDesign'
 import { loadWindowLibrary, removeWindowsFromLibrary, saveWindowToLibrary } from './windowLibrary'
-import { validateWindowDesign } from './windowDesign'
+import { isFittedBayWindow, scaleWindowDesign, validateWindowDesign } from './windowDesign'
+import { clearFittedBayOpenings, fitBayWindowToWalls, getBaySillRange, linkSavedBayWindows, makeFittedBayParts, refitBayVariety } from './bayWindowPlacement'
 import { Toolbar } from './components/Toolbar'
 import { ThreeDView, clearThreeDModelAssetCaches } from './components/ThreeDView'
 import type {
@@ -104,6 +107,7 @@ import {
   getModelCatalogueFolder,
   type ModelLibraryRoot,
 } from './models/modelLibrarySections'
+import { addRecentObjectId, readRecentObjectIds, saveRecentObjectIds } from './models/objectBrowserPreferences'
 import { loadPortalCatalog, portalAssetToModel, type PortalCatalogAsset } from './portalCatalog'
 import { loadLocalModelLibrary, saveLocalModel } from './models/localModelLibrary'
 import { addGeneratedModelPreview, importPersonalModel } from './models/modelUpload'
@@ -150,6 +154,7 @@ import {
 } from './dormerPlacement'
 //import springfield12Project from '../springfield_14.json'
 //import springfield12Project from '../red_house_3.json'
+import { deleteProjectObjects, type ObjectDeletion } from './deleteObjects'
 import './App.css'
 
 const DEFAULT_THICKNESS = DEFAULT_EXTERNAL_WALL_THICKNESS_METERS
@@ -247,7 +252,7 @@ type SavedProject = {
   wallKind: WallKind
 }
 
-type ProjectSaveDestination = { kind: 'device'; handle?: ProjectFileHandle } | { kind: 'cloud'; assetId: string; name: string }
+type ProjectSaveDestination = { kind: 'device'; handle?: ProjectDeviceFile } | { kind: 'cloud'; assetId: string; name: string }
 
 type ProjectSnapshot = SavedProject & {
   threeDNavigationFloorId: string
@@ -264,11 +269,11 @@ type ProjectSnapshot = SavedProject & {
 type ClipboardItem =
   | {
       type: 'model'
-      model: PlacedModel
+      models: PlacedModel[]
     }
   | {
       type: 'wall'
-      wall: Wall
+      walls: Wall[]
     }
 
 type SelectedRoom = {
@@ -398,8 +403,6 @@ function downloadProjectCopy(fileName: string, contents: string) {
 }
 
 function readTextFromInputFile() {
-  // Use the standard file input even where showOpenFilePicker is available:
-  // affected desktop sessions leave that API pending after choosing a file.
   return new Promise<LoadedProjectFile | null>((resolve, reject) => {
     const input = document.createElement('input')
 
@@ -435,6 +438,24 @@ function readTextFromInputFile() {
   })
 }
 
+async function readProjectFromDevice(onNativePicker: () => void): Promise<LoadedProjectFile | null> {
+  let handles: ProjectDeviceFile[]
+  try {
+    const selection = browserProjectOpenFile()
+    if (!selection) return readTextFromInputFile()
+    onNativePicker()
+    handles = await selection
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') return null
+    if (error instanceof Error && error.name === 'SecurityError') return readTextFromInputFile()
+    throw error
+  }
+  const [handle] = handles
+  if (!handle) return null
+  const file = await handle.getFile()
+  return { contents: await file.text(), fileName: file.name, handle }
+}
+
 function cloneProjectSnapshot(snapshot: ProjectSnapshot): ProjectSnapshot {
   return structuredClone(snapshot)
 }
@@ -464,7 +485,8 @@ function getSavedProjectModelDefinitions(floors: FloorLevel[]) {
   const modelIds = new Set(
     floors.flatMap((floor) => (floor.models ?? []).map((model) => model.modelId)),
   )
-  modelLibrary.filter(model => model.windowDesign || model.doorDesign || model.stairDesign || model.pictureFrameDesign || model.kitchenUnitDesign)
+  modelLibrary.filter(model => !isFloorPlanImportModel(model.id) &&
+    (model.windowDesign || model.doorDesign || model.stairDesign || model.pictureFrameDesign || model.kitchenUnitDesign))
     .forEach(model => modelIds.add(model.id))
 
   return Array.from(modelIds)
@@ -540,7 +562,7 @@ function normalizeSavedProject(project: SavedProject) {
 }
 
 function normalizeLoadedFloor(input: FloorLevel): FloorLevel {
-  const floor = normalizeFloor(input, modelsById)
+  const floor = linkSavedBayWindows(normalizeFloor(input, modelsById), modelsById)
   const existingRooms = new Map((floor.rooms ?? []).map(room => [room.signature, room]))
   // Migrate derived topology before taking the clean snapshot, rather than
   // letting the room reconciliation effect make a freshly loaded house dirty.
@@ -637,7 +659,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const projectLoadRequest = useRef(0)
   const pendingLoadDecision = useRef<((discard: boolean) => void) | null>(null)
   const [loadConfirmation, setLoadConfirmation] = useState<{ fileName: string; onDecision: (discard: boolean) => void } | null>(null)
-  const [loadFeedback, setLoadFeedback] = useState<{ error: boolean; message: string } | null>(null)
+  const [loadFeedback, setLoadFeedback] = useState<{ error: boolean; message: string; offerFileInput?: boolean } | null>(null)
   const [floors, setFloors] = useState<FloorLevel[]>(initialProject.floors)
   const currentFloorsRef = useRef(floors)
   useLayoutEffect(() => { currentFloorsRef.current = floors }, [floors])
@@ -737,14 +759,17 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const [isResizingSplit, setIsResizingSplit] = useState(false)
   const [isModelSelectorOpen, setIsModelSelectorOpen] = useState(false)
   type BuilderRequest = { definition: ModelDefinition | null; folder?: string }
-  const [windowBuilder, setWindowBuilder] = useState<BuilderRequest | null>(null)
-  const [doorBuilder, setDoorBuilder] = useState<BuilderRequest | null>(null)
-  const [stairBuilder, setStairBuilder] = useState<BuilderRequest | null>(null)
+  const [windowBuilder, setWindowBuilder] = useState<(BuilderRequest & { fromPlacement?: true }) | null>(null)
+  const [doorBuilder, setDoorBuilder] = useState<(BuilderRequest & { garage?: boolean }) | null>(null)
+  const ActiveDoorBuilder = doorBuilder?.garage || doorBuilder?.definition?.doorDesign?.garage ? GarageDoorBuilder : DoorBuilder
+  const [stairBuilder, setStairBuilder] = useState<(BuilderRequest & { placement?: { floorId: string; model: PlacedModel } }) | null>(null)
   const [pictureFrameBuilder, setPictureFrameBuilder] = useState<BuilderRequest | null>(null)
   const [kitchenUnitBuilder, setKitchenUnitBuilder] = useState<BuilderRequest | null>(null)
-  type ModelSelectorOptions = { folder?: string; focusOpenings?: boolean; adminToken?: string }
+  type ModelSelectorOptions = { folder?: string; focusOpenings?: boolean }
   const [modelSelectorLocation, setModelSelectorLocation] =
-    useState<{ root: ModelLibraryRoot } & ModelSelectorOptions>({ root: 'public' })
+    useState<{ root?: ModelLibraryRoot } & ModelSelectorOptions>({})
+  const [recentObjectIds, setRecentObjectIds] = useState(readRecentObjectIds)
+  useEffect(() => saveRecentObjectIds(recentObjectIds), [recentObjectIds])
   const [publicCatalogue, setPublicCatalogue] = useState<ObjectCatalogue>({})
   const [materialCatalogue, setMaterialCatalogue] = useState(emptyMaterialCatalogue)
   const [personalCatalogue, setPersonalCatalogue] = useState<ObjectCatalogue>(() => {
@@ -758,8 +783,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const [materialEditorView, setMaterialEditorView] = useState<'personal' | { token: string } | null>(null)
   const { session: portalSession, checking: checkingPortal } = usePortalSession()
   const portalAdminToken = portalSession?.user.role === 'admin' ? portalSession.token : null
-  const objectBrowserVisible = isModelSelectorOpen && !portalView &&
-    (!modelSelectorLocation.adminToken || modelSelectorLocation.adminToken === portalAdminToken)
+  const objectBrowserVisible = isModelSelectorOpen && !portalView
   const publicMaterialsOpen = !!portalAdminToken && typeof materialEditorView === 'object' && materialEditorView?.token === portalAdminToken
   const isMaterialEditorOpen = materialEditorView === 'personal' || publicMaterialsOpen
   const [isAccountOpen, setIsAccountOpen] = useState(false)
@@ -772,13 +796,16 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const [historyVersion, setHistoryVersion] = useState(0)
   const [assistantOpen, setAssistantOpen] = useState(false)
   const [assistantPreview, setAssistantPreview] = useState<{ proposal: DesignProposal; previewFloors: FloorLevel[]; floors: FloorLevel[]; revision: string;
-    stair?: FloorEdits['stair']; overlays?: FloorEdits['overlays'] } | null>(null)
+    stair?: FloorEdits['stair']; overlays?: FloorEdits['overlays']; modelDefinitions?: ModelDefinition[] } | null>(null)
   const [modelAssetVersion, setModelAssetVersion] = useState(0)
   const [sceneRevision, setSceneRevision] = useState(0)
   const [availableMaterials, setAvailableMaterials] = useState(
     () => [...surfaceMaterialCatalog],
   )
+  const stillMaterials = useMemo(() => availableMaterials.filter(material => !material.videoClip), [availableMaterials])
   const [availableModels, setAvailableModels] = useState(() => [...modelLibrary])
+  const browsableModels = useMemo(() => availableModels.filter(model => !isFloorPlanImportModel(model.id) &&
+    !model.windowDesign?.rebatedSashes), [availableModels])
   const portalModelsRef = useRef<ModelDefinition[]>([])
   const [surfaceAssignments, setSurfaceAssignments] = useState<
     SurfaceMaterialAssignment[]
@@ -853,7 +880,11 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       // Definitions embedded in the opened house take precedence over the library.
       registerLocalSurfaceMaterials(materials.filter(material => !surfaceMaterialsById.has(material.id)))
       setAvailableMaterials([...surfaceMaterialCatalog])
-    }).catch(error => console.warn('Could not read My materials:', error))
+    }).catch(error => {
+      if (cancelled) return
+      console.warn('Could not read My materials:', error)
+      setLoadFeedback({ error: true, message: 'House Designer could not read My materials from browser storage. Open the Material browser to import your backup folder.' })
+    })
     return () => { cancelled = true }
   }, [])
 
@@ -1294,50 +1325,17 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     selectWall(result.joined.id)
   }
 
-  const deleteWall = (wallId: string) => {
-    if (!floors.some((floor) => floor.walls.some((wall) => wall.id === wallId))) {
-      return
-    }
-
+  const deleteObjects = (selection: ObjectDeletion) => {
+    const next = deleteProjectObjects(floors, surfaceAssignments, selection, modelsById)
+    if (!next) return
     recordHistory()
-    setFloors((currentFloors) =>
-      currentFloors
-        .map((floor) => ({
-          ...floor,
-          models: (floor.models ?? []).filter(
-            (model) => model.wallAttachment?.wallId !== wallId,
-          ),
-          walls: floor.walls.filter((wall) => wall.id !== wallId),
-        }))
-        .map((floor) => syncWallOpenings(floor, modelsById)),
-    )
-    setSelectedWallId((currentSelectedWallId) =>
-      currentSelectedWallId === wallId ? null : currentSelectedWallId,
-    )
-    setSelectedWallIds((currentSelectedWallIds) =>
-      currentSelectedWallIds.filter((selectedId) => selectedId !== wallId),
-    )
-    setSelectedRoomSignature(null)
-    setSelectedSurface((currentSelectedSurface) =>
-      (currentSelectedSurface?.type === 'wall-face' ||
-        currentSelectedSurface?.type === 'wall-surface-fragment') &&
-      currentSelectedSurface.wallId === wallId
-        ? null
-        : currentSelectedSurface,
-    )
-    setSurfaceAssignments((currentSurfaceAssignments) =>
-      currentSurfaceAssignments.filter(
-        (assignment) =>
-          !(
-            (assignment.target.type === 'wall-face' ||
-              assignment.target.type === 'wall-surface-fragment') &&
-            assignment.target.wallId === wallId
-          ),
-      ),
-    )
-    setSelectedModelId(null)
-    setSelectedModelIds([])
-    setSelectedRoofId(null)
+    setFloors(next.floors)
+    setSurfaceAssignments(next.assignments)
+    clearThreeDSelection()
+  }
+
+  const deleteModelSelection = (targetId: string) => {
+    deleteObjects({ modelIds: selectedModelIds.includes(targetId) ? selectedModelIds : [targetId] })
   }
 
   const addFloor = ({ copyExternalWalls }: { copyExternalWalls: boolean }) => {
@@ -1633,6 +1631,11 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     const definition = modelsById.get(modelId)
     const shownFloorId = selectedFloorViewId === ALL_FLOORS_VIEW_ID ? activeFloorId : selectedFloorViewId
     const activeFloorForPlacement = floors.find(floor => floor.id === (placement?.floorId ?? shownFloorId)) ?? floors[0]
+    const windowDesign = definition?.windowDesign
+    const fittedBay = isFittedBayWindow(windowDesign)
+    const fittedFaces = windowDesign && placement?.wallAttachment && fittedBay
+      ? fitBayWindowToWalls(windowDesign, activeFloorForPlacement.walls, placement.wallAttachment.wallId) : null
+    if (fittedBay && !fittedFaces) return
     const baseModel = createPlacedModel({
       id: createId(),
       modelId,
@@ -1655,28 +1658,29 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       : baseModel
     if (definition && ((definition.placement === 'wall-mounted' && !model.wallAttachment) ||
       !doorPlacementFits(definition, activeFloorForPlacement.walls, model.wallAttachment, model))) return
+    const bayFaces = definition && fittedFaces ? makeFittedBayParts(definition, fittedFaces, createId(), createId) : null
+    const placedModels = bayFaces?.map(face => face.instance) ?? [model]
     recordHistory()
+    if (bayFaces) {
+      registerWindowModels(bayFaces.map(face => face.definition))
+      setAvailableModels([...modelLibrary])
+    }
+    if (definition) setRecentObjectIds(ids => addRecentObjectId(ids, modelId))
     const targetFloorId = activeFloorForPlacement.id
 
     setFloors((currentFloors) =>
-      currentFloors.map((floor) =>
-        floor.id === targetFloorId
-          ? syncWallOpeningsForModelIfNeeded(
-              {
-                ...floor,
-                models: [...(floor.models ?? []), model],
-              },
-              model.modelId,
-            )
-          : floor,
-      ),
+      currentFloors.map((floor) => {
+        if (floor.id !== targetFloorId) return floor
+        const next = { ...floor, models: [...(floor.models ?? []), ...placedModels] }
+        return bayFaces ? syncWallOpenings(next, modelsById) : syncWallOpeningsForModelIfNeeded(next, model.modelId)
+      }),
     )
     setActiveFloorId(targetFloorId)
     setSelectedWallId(null)
     setSelectedWallIds([])
     setSelectedRoomSignature(null)
-    setSelectedModelId(model.id)
-    setSelectedModelIds([model.id])
+    setSelectedModelId(bayFaces?.find(face => face.face === 'centre')?.instance.id ?? model.id)
+    setSelectedModelIds(placedModels.map(placed => placed.id))
     setSelectedRoofId(null)
     setWallTool(null)
     setPendingModelId(null)
@@ -1687,7 +1691,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     const definition = modelsById.get(modelId)
     const dormer = activeFloor.models.find(model => model.id === selectedModelId &&
       modelsById.get(model.modelId)?.roofMount === 'dormer')
-    if (definition?.wallMount === 'window' && dormer) {
+    if (definition?.wallMount === 'window' && dormer && !isFittedBayWindow(definition.windowDesign)) {
       addWindowToDormer(dormer.id, modelId)
       return
     }
@@ -1703,7 +1707,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     addModel(modelId)
   }
 
-  const openObjectBrowser = (root: ModelLibraryRoot, options?: ModelSelectorOptions) => {
+  const openObjectBrowser = (root?: ModelLibraryRoot, options?: ModelSelectorOptions) => {
     setModelSelectorLocation({ root, ...options })
     setIsModelSelectorOpen(true)
   }
@@ -1712,8 +1716,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     setPortalView({ type: portalSession || checkingPortal ? 'assets' : 'account', assetKind })
   }
 
-  const reopenPortalSignIn = () => {
-    if (readPortalToken() === modelSelectorLocation.adminToken) setPortalToken(null)
+  const reopenPortalSignIn = (expiredToken: string) => {
+    if (readPortalToken() === expiredToken) setPortalToken(null)
     setIsModelSelectorOpen(false)
     setPortalView({ type: 'account' })
   }
@@ -1725,18 +1729,29 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       case 'stairs': setStairBuilder(request); break
       case 'windows': setWindowBuilder(request); break
       case 'doors': setDoorBuilder(request); break
+      case 'garage-door': setDoorBuilder({ ...request, garage: true }); break
       case 'picture-frame': setPictureFrameBuilder(request); break
       case 'kitchen-unit': setKitchenUnitBuilder(request); break
     }
   }
 
-  const editModelInBrowser = (definition: ModelDefinition) => {
-    const folder = getModelCatalogueFolder(definition, personalCatalogue[definition.id])
-    if (definition.windowDesign) openModelBuilder('windows', definition, folder)
-    else if (definition.doorDesign) openModelBuilder('doors', definition, folder)
-    else if (definition.stairDesign) openModelBuilder('stairs', definition, folder)
-    else if (definition.pictureFrameDesign) openModelBuilder('picture-frame', definition, folder)
-    else if (definition.kitchenUnitDesign) openModelBuilder('kitchen-unit', definition, folder)
+  const editModelVariety = (definition: ModelDefinition) => {
+    const type = getModelBuilderType(definition)
+    if (type) openModelBuilder(type, definition, getModelCatalogueFolder(definition, personalCatalogue[definition.id]))
+  }
+
+  const editPlacedModelVariety = (modelId: string) => {
+    const floor = floors.find(candidate => candidate.models.some(model => model.id === modelId))
+    const model = floor?.models.find(candidate => candidate.id === modelId)
+    const definition = model && modelsById.get(model.bayWindow?.varietyId ?? model.modelId)
+    if (!floor || !model || !definition) return
+    if (definition.stairDesign) {
+      setStairBuilder({ definition, placement: { floorId: floor.id, model } })
+    } else if (definition.windowDesign) {
+      setWindowBuilder({ definition, fromPlacement: true, folder: getModelCatalogueFolder(definition, personalCatalogue[definition.id]) })
+    } else {
+      editModelVariety(definition)
+    }
   }
 
   const updatePersonalCatalogue = (id: string, entry: ObjectCatalogueEntry) => {
@@ -1798,6 +1813,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       : createDormerWindow(floor, dormerId, modelId, createId(), modelsById)
     if (!window) return
     recordHistory()
+    setRecentObjectIds(ids => addRecentObjectId(ids, modelId))
     setFloors(current => current.map(candidate => candidate.id === floor.id
       ? syncDormerWindows({ ...candidate, models: [...candidate.models.filter(model => model.id !== window.id), window] }, modelsById) : candidate))
     setActiveFloorId(floor.id)
@@ -1840,52 +1856,6 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     )
   }
 
-  const deleteRoof = (roofId: string) => {
-    recordHistory()
-    const attachedModelIds = new Set(
-      floors.flatMap((floor) =>
-        (floor.models ?? [])
-          .filter((model) => model.roofAttachment?.roofId === roofId)
-          .map((model) => model.id),
-      ),
-    )
-    floors.flatMap(floor => floor.models).forEach(model => {
-      if (model.dormerAttachment && attachedModelIds.has(model.dormerAttachment.dormerId)) attachedModelIds.add(model.id)
-    })
-    setFloors((currentFloors) =>
-      currentFloors.map((floor) => ({
-        ...floor,
-        models: (floor.models ?? []).filter(
-          (model) => !attachedModelIds.has(model.id),
-        ),
-        roofs: (floor.roofs ?? []).filter((roof) => roof.id !== roofId),
-      })),
-    )
-    setSurfaceAssignments((currentAssignments) =>
-      currentAssignments.filter(
-        (assignment) =>
-          !(assignment.target.type === 'roof' && assignment.target.roofId === roofId),
-      ),
-    )
-    setSelectedRoofId((currentSelectedRoofId) =>
-      currentSelectedRoofId === roofId ? null : currentSelectedRoofId,
-    )
-    setSelectedModelId((currentSelectedModelId) =>
-      currentSelectedModelId && attachedModelIds.has(currentSelectedModelId)
-        ? null
-        : currentSelectedModelId,
-    )
-    setSelectedModelIds((currentSelectedModelIds) =>
-      currentSelectedModelIds.filter((modelId) => !attachedModelIds.has(modelId)),
-    )
-    setSelectedSurface((currentSelectedSurface) =>
-      currentSelectedSurface?.type === 'roof' &&
-      currentSelectedSurface.roofId === roofId
-        ? null
-        : currentSelectedSurface,
-    )
-  }
-
   const refreshModelAssets = () => {
     clearFloorplanModelAssetCaches()
     clearThreeDModelAssetCaches()
@@ -1895,6 +1865,24 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   }
 
   const updateModel = (modelId: string, updates: Partial<PlacedModel>) => {
+    const bayFloor = floors.find(floor => floor.models.some(model => model.id === modelId && model.bayWindow))
+    if (bayFloor) {
+      const part = bayFloor.models.find(model => model.id === modelId)!
+      const bayId = part.bayWindow!.id
+      const requested = updates.wallOpeningBottom
+      if (requested === undefined || !Number.isFinite(requested)) return
+      const range = getBaySillRange(bayId, bayFloor.models, bayFloor.walls, modelsById)
+      if (!range) return
+      const bottom = Math.max(range.min, Math.min(range.max, requested))
+      if (bottom === part.wallOpeningBottom) return
+      recordHistory()
+      modelTransformPreviewRef.current = { modelId, bayId, updates: { wallOpeningBottom: bottom }, committed: true }
+      setFloors(current => current.map(floor => floor.id === bayFloor.id
+        ? syncWallOpenings({ ...floor, models: floor.models.map(model => model.bayWindow?.id === bayId
+          ? { ...model, wallOpeningBottom: bottom, bayWindow: { ...model.bayWindow, customSillHeight: true } } : model) }, modelsById)
+        : floor))
+      return
+    }
     if (['position', 'wallAttachment', 'scale', 'widthScale', 'modelId'].some(key => key in updates)) {
       const floor = floors.find(candidate => candidate.models.some(model => model.id === modelId))
       const model = floor?.models.find(candidate => candidate.id === modelId)
@@ -1940,10 +1928,9 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
 
               const nextModel = { ...model, ...updates, id: model.id }
               const windowDesign = modelsById.get(model.modelId)?.windowDesign
-              if (windowDesign && validateWindowDesign({ ...windowDesign,
-                width: windowDesign.width * (nextModel.scale ?? 1) * (nextModel.widthScale ?? 1),
-                height: windowDesign.height * (nextModel.scale ?? 1),
-                depth: windowDesign.depth * (nextModel.scale ?? 1) * (nextModel.depthScale ?? 1) })) return model
+              const nextScale = nextModel.scale ?? 1
+              if (windowDesign && validateWindowDesign(scaleWindowDesign(windowDesign,
+                nextScale * (nextModel.widthScale ?? 1), nextScale, nextScale * (nextModel.depthScale ?? 1)))) return model
               if (model.dormerAttachment) return updateDormerWindow(floor, model, updates, modelsById)
               const definition = modelsById.get(model.modelId)
               if (definition && nextModel.wallAttachment && isWallMountedDecoration(definition, nextModel)) {
@@ -2058,9 +2045,10 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       wallId: string
       updates: Pick<Wall, 'end' | 'start'>
     }>,
+    { separateHistory = false }: { separateHistory?: boolean } = {},
   ) => {
     if (wallUpdates.length === 0) {
-      return
+      return false
     }
 
     const targetFloor =
@@ -2090,11 +2078,11 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         invalidWall,
         wallUpdates,
       })
-      return
+      return false
     }
 
     recordHistory(
-      wallUpdates.length === 1 ? `wall:${wallUpdates[0].wallId}` : undefined,
+      !separateHistory && wallUpdates.length === 1 ? `wall:${wallUpdates[0].wallId}` : undefined,
     )
     setFloors((currentFloors) =>
       currentFloors.map((floor) => {
@@ -2126,6 +2114,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         return preserveRoomMetadataAfterWallMove(floor, updatedFloor)
       }),
     )
+    return true
   }
 
   const assignRoomFloorMaterial = (
@@ -2432,49 +2421,6 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     })
   }
 
-  const deleteModel = (modelId: string) => {
-    recordHistory()
-    const modelToDelete = floors
-      .flatMap((floor) => floor.models ?? [])
-      .find((model) => model.id === modelId)
-    const modelCutsOpenings = Boolean(
-      modelToDelete && modelsById.get(modelToDelete.modelId)?.wallMount,
-    )
-
-    setFloors((currentFloors) =>
-      currentFloors.map((floor) => {
-        const nextFloor = {
-          ...floor,
-          models: (floor.models ?? []).filter((model) => model.id !== modelId && model.dormerAttachment?.dormerId !== modelId),
-        }
-
-        if (!modelCutsOpenings) {
-          return syncDormerWindows(nextFloor, modelsById)
-        }
-
-        return syncWallOpenings(
-          {
-            ...nextFloor,
-            walls: floor.walls.map((wall) => ({
-              ...wall,
-              openings: (wall.openings ?? []).filter(
-                (opening) =>
-                  opening.id !== modelId && !opening.id.startsWith(`${modelId}:`),
-              ),
-            })),
-          },
-          modelsById,
-        )
-      }),
-    )
-    setSelectedModelId((currentSelectedModelId) =>
-      currentSelectedModelId === modelId ? null : currentSelectedModelId,
-    )
-    setSelectedModelIds((currentSelectedModelIds) =>
-      currentSelectedModelIds.filter((selectedId) => selectedId !== modelId),
-    )
-  }
-
   const saveProject = async (destination: 'last' | 'device' | 'cloud' | 'download' = 'last') => {
     if (isSavingProject || (destination === 'last' && !saveDestination)) return false
     const savingGeneration = projectGeneration.current
@@ -2484,6 +2430,11 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       setLoadFeedback(null)
       const savingToDevice = destination === 'device' || (destination === 'last' && saveDestination?.kind === 'device')
       let deviceHandle = destination === 'last' && saveDestination?.kind === 'device' ? saveDestination.handle : undefined
+      if (deviceHandle?.requestPermission) {
+        const permission = await deviceHandle.requestPermission({ mode: 'readwrite' })
+        if (permission !== 'granted') throw new Error('Write access to this file was declined. Use Save to device to choose another file.')
+        if (projectGeneration.current !== savingGeneration) return false
+      }
       if (savingToDevice && !deviceHandle) {
         pickingDeviceFile = true
         deviceSavePickerRef.current = new AbortController()
@@ -2512,7 +2463,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           setSaveDestination({ kind: 'device', handle: deviceHandle })
           setProjectFileName(savedName)
         }
-        await rememberRecentProject({ fileName: savedName, contents })
+        await rememberRecentProject({ fileName: savedName, contents, handle: deviceHandle })
           .catch(error => console.warn('Could not update recent models after saving:', error))
       } else if (destination === 'cloud' || saveDestination?.kind === 'cloud') {
         const session = await workspaceClient.session()
@@ -2549,14 +2500,15 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     } finally { deviceSavePickerRef.current = null; setIsSavingProject(false) }
   }
 
-  const loadProject = async (readFile = readTextFromInputFile, recentId?: string) => {
+  const loadProject = async (readFile?: () => Promise<LoadedProjectFile | null>, recentId?: string) => {
     pendingLoadDecision.current?.(false)
     const request = ++projectLoadRequest.current
     setLoadFeedback({ error: false, message: 'Opening model…' })
     const selectedAt = editorPreparationTime()
     traceEditorPreparation('file-selection', projectGeneration.current + 1, { request })
     try {
-      const loadedFile = await readFile()
+      const loadedFile = await (readFile ? readFile() : readProjectFromDevice(() =>
+        setLoadFeedback({ error: false, message: 'Choose a model to open.', offerFileInput: true })))
 
       if (!loadedFile || request !== projectLoadRequest.current) {
         return
@@ -2667,7 +2619,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       setSelectedRoofId(null)
       setWallTool(null)
       setProjectFileName(loadedFile.fileName)
-      setSaveDestination({ kind: 'device' })
+      setSaveDestination({ kind: 'device', handle: loadedFile.handle })
       setSceneRevision((currentRevision) => currentRevision + 1)
       void rememberRecentProject(loadedFile, recentId).catch(error => console.warn('Could not save recent models:', error))
     } catch (error) {
@@ -2758,10 +2710,13 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           (candidateModel) => candidateModel.id === selectedModelId,
         )
         const definition = model ? modelsById.get(model.modelId) : null
+        const bayVariety = model?.bayWindow && modelsById.get(model.bayWindow.varietyId)
 
-        return model && definition ? { definition, model } : null
+        return model && definition ? { definition: bayVariety ? { ...definition, name: bayVariety.name } : definition, model } : null
       })()
     : null
+  const hasSelectedFittedBay = selectedModelIds.length > 0 && floors.some(floor => floor.models.some(model =>
+    model.bayWindow && selectedModelIds.includes(model.id)))
   const contextDetectedRooms = useMemo(
     () => buildWallTopology(contextFloor.walls, { floorFootprints: contextFloor.floorFootprints }).rooms,
     [contextFloor.walls, contextFloor.floorFootprints, WALL_TOPOLOGY_VERSION],
@@ -2913,7 +2868,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   )
   const canUndo = historyAvailability.canUndo
   const canRedo = historyAvailability.canRedo
-  const canCopy = Boolean(selectedModel || selectedWall)
+  const canCopy = Boolean((selectedModel && !selectedModel.model.bayWindow && !hasSelectedFittedBay) || selectedWall)
   const canPaste = Boolean(clipboardItem)
 
   const getModelPlanHorizontalBounds = (
@@ -2951,7 +2906,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   }
 
   const alignSelectedModels = (direction: ModelAlignDirection) => {
-    if (selectedModelIds.length < 2) {
+    if (selectedModelIds.length < 2 || hasSelectedFittedBay) {
       return
     }
 
@@ -3091,146 +3046,118 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   }
 
   const copySelection = () => {
-    if (selectedModel) {
-      setClipboardItem({
-        type: 'model',
-        model: structuredClone(selectedModel.model),
-      })
-      return
+    if (selectedModel && !hasSelectedFittedBay && !selectedModel.model.bayWindow) {
+      const ids = new Set([...selectedModelIds, selectedModel.model.id])
+      const models = floors.flatMap(floor => floor.models.filter(model => ids.has(model.id) ||
+        (model.dormerAttachment && ids.has(model.dormerAttachment.dormerId))))
+      setClipboardItem({ type: 'model', models: structuredClone(models) })
+      return { modelIds: [...ids] }
     }
-
     if (selectedWall) {
-      setClipboardItem({
-        type: 'wall',
-        wall: structuredClone({
-          ...selectedWall,
-          openings: undefined,
-        }),
-      })
+      const ids = new Set([...selectedWallIds, selectedWall.id])
+      const walls = floors.flatMap(floor => floor.walls.filter(wall => ids.has(wall.id)))
+      setClipboardItem({ type: 'wall', walls: structuredClone(walls.map(wall => ({ ...wall, openings: undefined }))) })
+      return { wallIds: [...ids] }
     }
   }
 
   const cutSelection = () => {
-    if (!selectedModel && !selectedWall) {
-      return
-    }
-
-    copySelection()
-
-    if (selectedModel) {
-      deleteModel(selectedModel.model.id)
-    } else if (selectedWall) {
-      deleteWall(selectedWall.id)
-    }
+    const copied = copySelection()
+    if (copied) deleteObjects(copied)
   }
 
-  const pasteClipboard = () => {
-    if (!clipboardItem) {
-      return
-    }
-
-    if (clipboardItem.type === 'wall') {
-      const id = createId()
-      const wallToPaste: Wall = {
-        ...clipboardItem.wall,
-        id,
-        start: {
-          x: clipboardItem.wall.start.x + 0.35,
-          y: clipboardItem.wall.start.y + 0.35,
-        },
-        end: {
-          x: clipboardItem.wall.end.x + 0.35,
-          y: clipboardItem.wall.end.y + 0.35,
-        },
-        openings: undefined,
-      }
-      if (wallEditCollapsesGeometry(activeFloor.walls, [...activeFloor.walls, wallToPaste])) return
-
-      recordHistory()
-      setFloors((currentFloors) =>
-        currentFloors.map((floor) =>
-          floor.id === activeFloorId
-            ? {
-                ...floor,
-                walls: [...floor.walls, wallToPaste],
-              }
-            : floor,
-        ),
-      )
-      setSelectedWallId(id)
-      setSelectedWallIds([id])
-      setSelectedModelId(null)
-      setSelectedModelIds([])
-      setSelectedRoofId(null)
-      setSelectedRoomSignature(null)
-      setWallTool(null)
-      return
-    }
-
-    const id = createId()
-    const definition = modelsById.get(clipboardItem.model.modelId)
+  const preparePastedModel = (source: PlacedModel, id: string, floor: FloorLevel) => {
+    const definition = modelsById.get(source.modelId)
     const pastedPosition = {
-      x: clipboardItem.model.position.x + 0.35,
-      y: clipboardItem.model.position.y + 0.35,
+      x: source.position.x + 0.35,
+      y: source.position.y + 0.35,
     }
-    const wallObject = definition && isWallMountedDecoration(definition, clipboardItem.model)
-    const originalAttachment = clipboardItem.model.wallAttachment
-    const originalWall = activeFloor.walls.find(wall => wall.id === originalAttachment?.wallId)
-    const proposedWallMount = wallObject ? getWallMountedObjectPlacement(definition, activeFloor.walls, pastedPosition, clipboardItem.model) ??
+    const wallObject = definition && isWallMountedDecoration(definition, source)
+    const originalAttachment = source.wallAttachment
+    const originalWall = floor.walls.find(wall => wall.id === originalAttachment?.wallId)
+    const proposedWallMount = wallObject ? getWallMountedObjectPlacement(definition, floor.walls, pastedPosition, source) ??
       (originalWall && originalAttachment ? fitWallMountedObject(definition, originalWall,
-        { ...originalAttachment, offset: originalAttachment.offset + 0.35 }, clipboardItem.model, activeFloor.walls) : null)
+        { ...originalAttachment, offset: originalAttachment.offset + 0.35 }, source, floor.walls) : null)
       : null
     const wallMount: Omit<ModelPlacement, 'floorId'> | null = wallObject
-      ? resolveWallCabinetPlacement(definition, activeFloor, modelsById, proposedWallMount, { ...clipboardItem.model, id }) ??
-        resolveWallCabinetPlacement(definition, activeFloor, modelsById, proposedWallMount, { ...clipboardItem.model, id },
+      ? resolveWallCabinetPlacement(definition, floor, modelsById, proposedWallMount, { ...source, id }) ??
+        resolveWallCabinetPlacement(definition, floor, modelsById, proposedWallMount, { ...source, id },
           { snap: 'horizontal', snapDistance: Infinity })
-      : definition?.wallMount ? getWallMountForPoint(pastedPosition, activeFloor.walls) : null
+      : definition?.wallMount ? getWallMountForPoint(pastedPosition, floor.walls) : null
     if (wallObject && !wallMount) return
     const dormerPlacement = definition?.roofMount === 'dormer'
       ? findDormerPlacement(
-          activeFloor.roofs ?? [],
+          floor.roofs ?? [],
           pastedPosition,
           definition.width,
           definition.depth,
         )?.placement ?? null
       : null
     const modelToPaste: PlacedModel = {
-      ...clipboardItem.model,
+      ...source,
       id,
-      height: wallMount?.height ?? clipboardItem.model.height,
+      height: wallMount?.height ?? source.height,
       position: dormerPlacement?.position ?? wallMount?.position ?? pastedPosition,
       roofAttachment: dormerPlacement?.roofAttachment,
       rotation:
-        dormerPlacement?.rotation ?? wallMount?.rotation ?? clipboardItem.model.rotation,
+        dormerPlacement?.rotation ?? wallMount?.rotation ?? source.rotation,
       wallAttachment: wallMount?.wallAttachment,
     }
-    if (definition && !doorPlacementFits(definition, activeFloor.walls, modelToPaste.wallAttachment, modelToPaste)) return
-    recordHistory()
-
-    setFloors((currentFloors) =>
-      currentFloors.map((floor) =>
-        floor.id === activeFloorId
-          ? syncWallOpeningsForModelIfNeeded(
-              {
-                ...floor,
-                models: [...(floor.models ?? []), modelToPaste],
-              },
-              modelToPaste.modelId,
-            )
-          : floor,
-      ),
-    )
-    setSelectedModelId(id)
-    setSelectedModelIds([id])
-    setSelectedRoofId(null)
-    setSelectedWallId(null)
-    setSelectedWallIds([])
-    setSelectedRoomSignature(null)
-    setSelectedSurface(null)
-    setWallTool(null)
+    if (definition && !doorPlacementFits(definition, floor.walls, modelToPaste.wallAttachment, modelToPaste)) return
+    return modelToPaste
   }
 
-  const selectModel = (modelId: string | null, additive = false) => {
+  const pasteClipboard = () => {
+    if (!clipboardItem) return
+    if (clipboardItem.type === 'wall') {
+      const copies = clipboardItem.walls.map(wall => ({
+        ...wall, id: createId(),
+        start: { x: wall.start.x + 0.35, y: wall.start.y + 0.35 },
+        end: { x: wall.end.x + 0.35, y: wall.end.y + 0.35 },
+      }))
+      const walls = [...activeFloor.walls, ...copies]
+      if (wallEditCollapsesGeometry(activeFloor.walls, walls)) return
+      recordHistory()
+      setFloors(current => current.map(floor => floor.id === activeFloor.id ? { ...floor, walls } : floor))
+      clearThreeDSelection()
+      setSelectedWallIds(copies.map(wall => wall.id))
+      setSelectedWallId(copies.at(-1)!.id)
+      return
+    }
+
+    const ids = new Map(clipboardItem.models.map(model => [model.id, createId()]))
+    const models = [...activeFloor.models]
+    for (const source of clipboardItem.models) {
+      const copy = preparePastedModel(source, ids.get(source.id)!, { ...activeFloor, models })
+      if (!copy) return
+      if (copy.dormerAttachment) {
+        const parent = copy.dormerAttachment.dormerId
+        if (!ids.has(parent) && !activeFloor.models.some(model => model.id === parent)) return
+        copy.dormerAttachment = { ...copy.dormerAttachment, dormerId: ids.get(parent) ?? parent }
+      }
+      models.push(copy)
+    }
+    const pastedFloor = { ...activeFloor, models }
+    const nextFloor = clipboardItem.models.some(model => modelsById.get(model.modelId)?.wallMount)
+      ? syncWallOpenings(pastedFloor, modelsById) : syncDormerWindows(pastedFloor, modelsById)
+    recordHistory()
+    setFloors(current => current.map(floor => floor.id === activeFloor.id ? nextFloor : floor))
+    clearThreeDSelection()
+    const pastedIds = [...ids.values()]
+    setSelectedModelIds(pastedIds)
+    setSelectedModelId(pastedIds.at(-1)!)
+  }
+
+  const getModelSelectionIds = (modelId: string) => {
+    const floor = floors.find(floor => floor.models.some(model => model.id === modelId))
+    const bay = floor?.models.find(model => model.id === modelId)?.bayWindow
+    if (!floor || !bay) return [modelId]
+    const models = floor.models.filter(model => model.bayWindow?.id === bay.id)
+    const centre = models.find(model => model.bayWindow?.face === 'centre')?.id ?? modelId
+    return [...models.filter(model => model.id !== centre).map(model => model.id), centre]
+  }
+
+  const selectModel = (modelId: string | null, additive = false, keepSelected = false) => {
     if (!modelId) {
       setSelectedModelId(null)
       setSelectedModelIds([])
@@ -3238,43 +3165,22 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       return
     }
 
-    if (additive) {
-      setSelectedModelIds((currentSelectedIds) => {
-        const nextSelectedIds = currentSelectedIds.includes(modelId)
-          ? currentSelectedIds.filter((selectedId) => selectedId !== modelId)
-          : [...currentSelectedIds, modelId]
-
-        setSelectedModelId(nextSelectedIds.at(-1) ?? null)
-        return nextSelectedIds
-      })
-    } else {
-      const shouldDeselect =
-        selectedModelId === modelId &&
-        selectedModelIds.length === 1 &&
-        selectedModelIds[0] === modelId
-
-      setSelectedModelId(shouldDeselect ? null : modelId)
-      setSelectedModelIds(shouldDeselect ? [] : [modelId])
-    }
-
-    setSelectedWallId(null)
-    setSelectedWallIds([])
-    setSelectedRoomSignature(null)
-    setSelectedSurface(null)
-    setSelectedRoofId(null)
-    setWallTool(null)
-  }
-
-  const selectModelFromThreeD = (modelId: string, _floorId: string, keepSelected = false) => {
-    // Canvas reconciliation can still be showing the preceding callback when
-    // a second click arrives. Toggle against the current selection queue, not
-    // the selection captured by that older rendered scene.
-    setSelectedModelIds(currentSelectedIds => {
-      if (keepSelected && currentSelectedIds.at(-1) === modelId) return currentSelectedIds
-      const shouldDeselect = !keepSelected && currentSelectedIds.length === 1 && currentSelectedIds[0] === modelId
-      setSelectedModelId(shouldDeselect ? null : modelId)
-      return shouldDeselect ? [] : [modelId]
+    const group = getModelSelectionIds(modelId)
+    const primary = group.at(-1)!
+    // A 3D pick can finish after the next selection has already been queued.
+    setSelectedModelIds(current => {
+      const alreadySelected = current.includes(primary)
+      if (keepSelected && alreadySelected) return current
+      let next = group
+      if (additive) {
+        next = alreadySelected ? current.filter(id => !group.includes(id)) : [...current, ...group]
+      } else if (alreadySelected && current.length === group.length) {
+        next = []
+      }
+      setSelectedModelId(next.at(-1) ?? null)
+      return next
     })
+
     setSelectedWallId(null)
     setSelectedWallIds([])
     setSelectedRoomSignature(null)
@@ -3282,6 +3188,9 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     setSelectedRoofId(null)
     setWallTool(null)
   }
+
+  const selectModelFromThreeD = (modelId: string, _floorId: string, keepSelected = false, additive = false) =>
+    selectModel(modelId, additive, keepSelected)
 
   const selectRoofFromThreeD = (roofId: string, floorId: string, keepSelected = false) => {
     const shouldDeselect = !keepSelected && selectedRoofId === roofId && selectedSurface?.type === 'roof' && !selectedSurface.part
@@ -3364,13 +3273,14 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     const nextFloors = materializeProposalFloors(floors, proposal.floorId, edits)
     if (!nextFloors) return
     const previewFloors = nextFloors.filter((floor, index) => floor !== floors[index])
-    setAssistantPreview({ proposal, previewFloors, floors, revision, stair: edits.stair, overlays: edits.overlays })
+    setAssistantPreview({ proposal, previewFloors, floors, revision, stair: edits.stair, overlays: edits.overlays,
+      modelDefinitions: edits.modelDefinitions })
     if (activeFloorId !== proposal.floorId) selectEditingFloor(proposal.floorId)
     if (isRoofMode) setIsRoofMode(false)
   }
 
   const applyAssistantLayout = (proposal: DesignProposal, edits: FloorEdits, sourceFloors: FloorLevel[]) => {
-    if (sourceFloors !== floors || currentFloorsRef.current !== floors || projectGeneration.current !== projectLoadRevision ||
+    if (!proposal.validation.passed || sourceFloors !== floors || currentFloorsRef.current !== floors || projectGeneration.current !== projectLoadRevision ||
       proposal.projectId !== assistantProjectId || proposal.sourceRevision !== assistantRevision) return false
     const nextFloors = materializeProposalFloors(floors, proposal.floorId, edits)
     if (!nextFloors) return false
@@ -3384,10 +3294,14 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     recordHistory()
     if (edits.stair) {
       registerStairModels([edits.stair.definition])
+    }
+    if (edits.modelDefinitions?.length) registerParametricModels(edits.modelDefinitions)
+    if (edits.stair || edits.modelDefinitions?.length) {
       setAvailableModels([...modelLibrary])
       setSceneRevision(value => value + 1)
     }
     setFloors(nextFloors)
+    if (proposal.method === 'plan-import') setShowImages(true)
     if (removedWalls.size || removedOpenings.size) setSurfaceAssignments(assignments => assignments.filter(({ target: surface }) =>
       !('wallId' in surface && removedWalls.has(surface.wallId)) &&
       !(surface.type === 'portal-floor' && removedOpenings.get(surface.floorId)?.has(surface.openingId))))
@@ -3480,6 +3394,21 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         return
       }
 
+      if (key === 'delete' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey &&
+          !pendingModelId && !wallTool && !isModelSelectorOpen && !currentAssistantPreview &&
+          !document.querySelector('dialog[open], [role="dialog"], .canvas-context-menu') &&
+          (event.target === document.body || event.target instanceof Element && event.target.closest('.editor-pane'))) {
+        const modelIds = selectedModelIds.length ? selectedModelIds : selectedModelId ? [selectedModelId] : []
+        const wallIds = !selectedSurface ? selectedWallIds : []
+        const roofIds = selectedRoofId && (!selectedSurface || selectedSurface.type === 'roof' && !selectedSurface.part)
+          ? [selectedRoofId] : []
+        if (modelIds.length || wallIds.length || roofIds.length) {
+          event.preventDefault()
+          deleteObjects({ modelIds, wallIds, roofIds })
+        }
+        return
+      }
+
       if (!(event.ctrlKey || event.metaKey)) {
         return
       }
@@ -3538,6 +3467,12 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           selectedModelId,
           selectedModelIds,
           pendingModelId,
+          wallTool,
+          isModelSelectorOpen,
+          currentAssistantPreview,
+          selectedRoofId,
+          selectedSurface,
+          surfaceAssignments,
           selectedRoomSignature,
           selectedWall,
           selectedWallId,
@@ -3551,6 +3486,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       {loadConfirmation && <ProjectLoadConfirmation {...loadConfirmation} />}
       {loadFeedback && <div className="project-load-feedback" role={loadFeedback.error ? 'alert' : 'status'}>
         <span>{loadFeedback.message}</span>
+        {loadFeedback.offerFileInput && <button type="button" onClick={() => { void loadProject(readTextFromInputFile) }}>Use standard file chooser</button>}
         {isSavingProject && deviceSavePickerRef.current && <button type="button" onClick={() => deviceSavePickerRef.current?.abort()}>Cancel save</button>}
         <button type="button" onClick={() => setLoadFeedback(null)}>Dismiss</button>
       </div>}
@@ -3574,6 +3510,10 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         }} /> :
       materialEditorView === 'personal' ? <MaterialEditor key="personal" materials={availableMaterials}
         onClose={() => setMaterialEditorView(null)}
+        onImported={materials => {
+          registerLocalSurfaceMaterials(materials.filter(material => !surfaceMaterialsById.has(material.id)))
+          setAvailableMaterials([...surfaceMaterialCatalog])
+        }}
         onSave={async material => {
           let storageError: unknown
           try { await saveLocalMaterial(material) } catch (error) { storageError = error }
@@ -3611,12 +3551,12 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         isAddingWall={isAddingWall}
         isSplittingWall={isSplittingWall}
         isRoofMode={isRoofMode}
-        materials={availableMaterials}
+        materials={stillMaterials}
         openPanel={isAddingWall && railPanel === 'wall' ? null : railPanel}
         onOpenMaterialEditor={() => setMaterialEditorView('personal')}
         onPanelChange={setRailPanel}
         selectedSurface={selectedSurface}
-        selectedModelCount={selectedModelIds.length}
+        selectedModelCount={hasSelectedFittedBay ? 1 : selectedModelIds.length}
         selectedWallHeight={selectedSurfaceWall?.height ?? null}
         wallCount={totalWallCount}
         wallHeight={Math.min(newWallHeight, MAX_WALL_HEIGHT_METERS)}
@@ -3628,7 +3568,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         onAlignModels={alignSelectedModels}
         onApplyMaterial={applyMaterialToSelectedSurface}
         onDeleteFloor={deleteActiveFloor}
-        onOpenModelSelector={section => openObjectBrowser('public', { focusOpenings: section === 'openings' })}
+        onOpenModelSelector={section => openObjectBrowser(undefined, { focusOpenings: section === 'openings' })}
         onRoofModeChange={(nextIsRoofMode) => {
           setIsRoofMode(nextIsRoofMode)
 
@@ -3669,7 +3609,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         <FloorplanCanvas
           assistantPreview={currentAssistantPreview}
           assistantPanel={<DesignAssistant key={projectLoadRevision} open={assistantOpen} onClose={() => setAssistantOpen(false)}
-            floors={floors} revision={assistantRevision} captureSource={captureAssistantSource}
+            floors={floors} activeFloorId={activeFloor.id} revision={assistantRevision} captureSource={captureAssistantSource}
             onPreview={previewAssistantLayout} onApply={applyAssistantLayout} />}
           showImages={showImages}
           onShowImagesChange={setShowImages}
@@ -3687,8 +3627,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
               onOpenManufacturerPortal={() => openAssets('material')}
               onOpenMaterialEditor={() => setMaterialEditorView('personal')}
               onOpenPublicMaterials={portalAdminToken ? () => setMaterialEditorView({ token: portalAdminToken }) : undefined}
-              onOpenObjectBrowser={() => openObjectBrowser('public')}
-              onOpenPublicObjects={portalAdminToken ? () => openObjectBrowser('public', { adminToken: portalAdminToken }) : undefined}
+              onOpenObjectBrowser={() => openObjectBrowser()}
               onOpenPortalAccount={() => setPortalView({ type: 'account' })}
               isPortalSignedIn={!!portalSession}
               onOpenAccount={() => setIsAccountOpen(true)}
@@ -3731,9 +3670,10 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           onJoinWalls={joinWalls}
           onAddRoof={addRoof}
           onCancelModelPlacement={() => setPendingModelId(null)}
-          onDeleteModel={deleteModel}
-          onDeleteRoof={deleteRoof}
-          onDeleteWall={deleteWall}
+          onDeleteModel={deleteModelSelection}
+          onEditModelVariety={editPlacedModelVariety}
+          onDeleteRoof={id => deleteObjects({ roofIds: [id] })}
+          onDeleteWalls={wallIds => deleteObjects({ wallIds })}
           onExitAddWall={exitWallTool}
           onStopAddingWalls={stopAddingWalls}
           onStartMeasuring={() => setIsRoofMode(false)}
@@ -3778,7 +3718,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
                 surfaceAssignments={surfaceAssignments}
                 surfaceMaterials={availableMaterials}
                 onClose={() => setIsPropertiesOpen(false)}
-                onDeleteModel={deleteModel}
+                onDeleteModel={deleteModelSelection}
                 onAddDormerWindow={addWindowToDormer}
                 onSelectDormerWindow={modelId => {
                   setSelectedModelId(modelId)
@@ -3877,9 +3817,11 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           isEngineConsoleOpen={isEngineConsoleOpen}
           lightDirection={sunPosition}
           modelAssetVersion={modelAssetVersion}
-          placementModel={pendingModel}
+          placementModel={isFittedBayWindow(pendingModel?.windowDesign) ? null : pendingModel}
           roofPlacementPreview={roofPlacementPreview}
           onClearSelection={clearThreeDSelection}
+          onDeleteModel={deleteModelSelection}
+          onEditModelVariety={editPlacedModelVariety}
           onCameraViewStateChange={updateThreeDViewCameraState}
           onEngineConsoleOpenChange={setIsEngineConsoleOpen}
           onSelectFloor={(floorId) => {
@@ -3901,6 +3843,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
             if (pendingModelId) addModel(pendingModelId, placement)
           }}
           onUpdateModel={updateModel}
+          selectedModelIds={selectedModelIds}
           selectedModelId={selectedModelId}
           selectedRoofId={selectedRoofId}
           selectedSurface={selectedSurface}
@@ -3913,20 +3856,20 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       </section>
       {objectBrowserVisible ? (
         <ModelSelector
-          key={modelSelectorLocation.adminToken ? 'public-objects' : 'object-browser'}
           initialRoot={modelSelectorLocation.root}
           initialFolder={modelSelectorLocation.folder}
           focusOpenings={modelSelectorLocation.focusOpenings}
-          adminToken={modelSelectorLocation.adminToken}
+          adminToken={portalAdminToken ?? undefined}
           modelAssetVersion={modelAssetVersion}
-          models={availableModels}
+          models={browsableModels}
+          recentObjectIds={recentObjectIds}
           publicCatalogue={publicCatalogue}
           personalCatalogue={personalCatalogue}
           onClose={() => setIsModelSelectorOpen(false)}
           onRefreshModels={refreshModelAssets}
           onSelectModel={chooseModel}
           onBuild={(type, folder) => openModelBuilder(type, null, folder)}
-          onEdit={editModelInBrowser}
+          onEdit={editModelVariety}
           onUploadPublicModel={uploadPublicModel}
           onImportPersonalModel={saveImportedPersonalModel}
           onSignIn={reopenPortalSignIn}
@@ -3937,14 +3880,11 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       {!windowBuilder && !doorBuilder && !stairBuilder && !pictureFrameBuilder && !kitchenUnitBuilder && selectedModelId && (() => {
         const instance = floors.flatMap(floor => floor.models ?? []).find(model => model.id === selectedModelId)
         const definition = instance && modelsById.get(instance.modelId)
-        if (definition?.doorDesign) return <button type="button" className="window-variety-edit"
-          onClick={() => setDoorBuilder({ definition })}>Edit door</button>
-        return definition?.stairDesign ? <button type="button" className="window-variety-edit"
-          onClick={() => setStairBuilder({ definition })}>Edit stair variety</button> : definition?.windowDesign ? <button type="button" className="window-variety-edit"
-          onClick={() => setWindowBuilder({ definition })}>Edit window variety</button> : definition?.pictureFrameDesign
-          ? <button type="button" className="window-variety-edit" onClick={() => setPictureFrameBuilder({ definition })}>Edit picture frame</button>
-          : definition?.kitchenUnitDesign
-            ? <button type="button" className="window-variety-edit" onClick={() => setKitchenUnitBuilder({ definition })}>Edit kitchen unit</button> : null
+        const type = getModelBuilderType(definition)
+        if (!type) return null
+        const labels = { stairs: 'Edit stair variety', windows: definition?.windowDesign?.bifold ? 'Edit bifold door' : 'Edit window variety',
+          doors: 'Edit door', 'garage-door': 'Edit garage door', 'picture-frame': 'Edit picture frame', 'kitchen-unit': 'Edit kitchen unit' }
+        return <button type="button" className="window-variety-edit" onClick={() => editPlacedModelVariety(selectedModelId)}>{instance?.bayWindow ? 'Edit bay variety' : labels[type]}</button>
       })()}
       {pictureFrameBuilder && <PictureFrameBuilder definition={pictureFrameBuilder.definition}
         onClose={() => setPictureFrameBuilder(null)} onSave={async (definition, place) => {
@@ -3970,7 +3910,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           setPictureFrameBuilder(null)
           finishObjectSave(definition, place, pictureFrameBuilder.folder)
         }} />}
-      {kitchenUnitBuilder && <KitchenUnitBuilder definition={kitchenUnitBuilder.definition} materials={availableMaterials} models={availableModels}
+      {kitchenUnitBuilder && <KitchenUnitBuilder definition={kitchenUnitBuilder.definition} materials={stillMaterials} models={availableModels}
         onClose={() => setKitchenUnitBuilder(null)} onSave={async (definition, place) => {
           const refitUnit = (floor: FloorLevel, model: PlacedModel) => {
             if (model.modelId !== definition.id || !model.wallAttachment) return undefined
@@ -3999,14 +3939,14 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           setKitchenUnitBuilder(null)
           finishObjectSave(definition, place, kitchenUnitBuilder.folder)
         }} />}
-      {stairBuilder ? <StairBuilder definition={stairBuilder.definition}
+      {stairBuilder ? <StairBuilder definition={stairBuilder.definition} placement={stairBuilder.placement?.model}
         instanceCount={floors.flatMap(floor => floor.models ?? []).filter(model => model.modelId === stairBuilder.definition?.id).length}
         floorRise={(() => {
-          const floor = floors.find(floor => floor.id === activeFloorId) ?? floors[0]
+          const floor = floors.find(floor => floor.id === (stairBuilder.placement?.floorId ?? activeFloorId)) ?? floors[0]
           const above = floors.filter(candidate => candidate.elevation > floor.elevation).sort((a, b) => a.elevation - b.elevation)[0]
           return above ? above.elevation - floor.elevation : floor.roomHeight + floor.slabThickness
         })()}
-        materials={availableMaterials} onClose={() => setStairBuilder(null)}
+        materials={stillMaterials} onClose={() => setStairBuilder(null)}
         onSave={async (definition, place) => {
           await saveStairToLibrary(definition)
           recordHistory()
@@ -4018,9 +3958,11 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
             ? { ...floor, models: [...floor.models] } : floor))
           if (geometryChanged) setSceneRevision(revision => revision + 1)
           setStairBuilder(null)
-          finishObjectSave(definition, place, stairBuilder.folder)
+          if (!stairBuilder.placement || place || definition.id !== stairBuilder.definition?.id) {
+            finishObjectSave(definition, place, stairBuilder.folder)
+          }
         }} /> : null}
-      {doorBuilder && <DoorBuilder definition={doorBuilder.definition} materials={availableMaterials}
+      {doorBuilder && <ActiveDoorBuilder definition={doorBuilder.definition} materials={stillMaterials}
         onClose={() => setDoorBuilder(null)} onSave={async (definition, place) => {
           for (const floor of floors) for (const model of floor.models) {
             if (model.modelId === definition.id && !doorPlacementFits(definition, floor.walls, model.wallAttachment, model)) {
@@ -4038,28 +3980,37 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           setDoorBuilder(null)
           finishObjectSave(definition, place, doorBuilder.folder)
         }} />}
-      {windowBuilder ? <WindowBuilder definition={windowBuilder.definition}
-        instanceCount={floors.flatMap(floor => floor.models ?? []).filter(model => model.modelId === windowBuilder.definition?.id).length}
+      {windowBuilder ? <WindowBuilder definition={windowBuilder.definition} materials={stillMaterials}
+        instanceCount={floors.flatMap(floor => floor.models ?? []).filter(model => model.modelId === windowBuilder.definition?.id ||
+          (model.bayWindow?.face === 'centre' && model.bayWindow.varietyId === windowBuilder.definition?.id)).length}
         onClose={() => setWindowBuilder(null)}
         onSave={async (definition, place) => {
           // Persist successfully before changing the house, so a storage failure leaves the editor open.
           for (const floor of floors) for (const instance of floor.models ?? []) {
             if (instance.modelId !== definition.id || !definition.windowDesign) continue
             const design = definition.windowDesign
-            const error = validateWindowDesign({ ...design,
-              width: design.width * (instance.scale ?? 1) * (instance.widthScale ?? 1),
-              height: design.height * (instance.scale ?? 1),
-              depth: design.depth * (instance.scale ?? 1) * (instance.depthScale ?? 1) })
+            if (isFittedBayWindow(design)) throw new Error('Save as a new variety to fit this bay into three walls.')
+            const scale = instance.scale ?? 1
+            const error = validateWindowDesign(scaleWindowDesign(design,
+              scale * (instance.widthScale ?? 1), scale, scale * (instance.depthScale ?? 1)))
             if (error) throw new Error(`A resized instance on ${floor.name} would be too small for this layout. ${error}`)
           }
+          const bays = floors.flatMap(floor => refitBayVariety(floor, definition, createId))
+          const replacements = new Map(bays.map(({ instance }) => [instance.id, instance]))
           await saveWindowToLibrary(definition)
           recordHistory()
-          registerWindowModels([definition])
+          registerWindowModels([definition, ...bays.map(part => part.definition)])
           setAvailableModels([...modelLibrary])
-          setFloors(current => current.map(floor => syncWallOpenings(floor, modelsById)))
+          setFloors(current => current.map(floor => {
+            const movedIds = new Set(floor.models.filter(model => replacements.has(model.id)).map(model => model.id))
+            return syncWallOpenings(movedIds.size ? { ...floor, walls: clearFittedBayOpenings(floor.walls, movedIds),
+              models: floor.models.map(model => replacements.get(model.id) ?? model) } : floor, modelsById)
+          }))
           setSceneRevision(revision => revision + 1)
           setWindowBuilder(null)
-          finishObjectSave(definition, place, windowBuilder.folder)
+          if (!windowBuilder.fromPlacement || place || definition.id !== windowBuilder.definition?.id) {
+            finishObjectSave(definition, place, windowBuilder.folder)
+          }
         }} /> : null}
     </main></MaterialCatalogueContext.Provider>
   )

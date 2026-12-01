@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { BackSide, BoxGeometry, DoubleSide, FrontSide, Group, HemisphereLight, InstancedMesh, Light, Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera, Scene, Texture, WebGLRenderTarget } from 'three'
+import { BackSide, BoxGeometry, DoubleSide, FrontSide, Group, HemisphereLight, InstancedMesh, Light, Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera, Scene, SRGBColorSpace, Texture, VideoTexture, WebGLRenderTarget } from 'three'
 import { getShaderWarmupResourceRevision, prepareShaderWarmupResourceRevision, compileShaderWarmup, drainShaderWarmupPrograms, createShaderWarmupSnapshot, getShaderWarmupSceneRevision, prepareShaderWarmupSceneRevision, prepareShaderWarmupResources, prepareShaderWarmupPipelines, recordViewportGeometryUpload, registerShaderFadeSource, shaderWarmupRevisionIsCovered } from '../src/shaderWarmup.ts'
 import type { WebGLRenderer } from 'three'
 import { roofSurfaceHighlightMaterialParameters, roofSurfaceHighlightRoles } from '../src/roofSelection.ts'
@@ -190,6 +190,30 @@ test('light uniforms reuse resource readiness while edited buffers and texture p
     geometry.setAttribute('normal', geometry.attributes.normal.clone())
     assert.notEqual(getShaderWarmupResourceRevision(scene), pixels)
   } finally { geometry.dispose(); texture.dispose(); material.dispose() }
+})
+
+test('video frames keep shader resources ready while swapping a screen texture is detected', async () => {
+  const scene = new Scene(), geometry = new BoxGeometry(), still = new Texture()
+  const first = new VideoTexture({} as HTMLVideoElement), second = new VideoTexture({} as HTMLVideoElement)
+  for (const texture of [still, first, second]) texture.colorSpace = SRGBColorSpace
+  const material = new MeshBasicMaterial({ map: still })
+  scene.add(new Mesh(geometry, material))
+  try {
+    const stillPrograms = getShaderWarmupSceneRevision(scene)
+    material.map = first
+    const videoPrograms = getShaderWarmupSceneRevision(scene)
+    assert.notEqual(videoPrograms, stillPrograms, 'a video map can use a different shader from a still image')
+    const resources = getShaderWarmupResourceRevision(scene)
+    const scan = prepareShaderWarmupResourceRevision(scene, () => false)
+    first.needsUpdate = true
+    assert.equal(await scan, resources)
+    first.needsUpdate = true
+    assert.equal(getShaderWarmupResourceRevision(scene), resources)
+    assert.equal(getShaderWarmupSceneRevision(scene), videoPrograms)
+    material.map = second
+    assert.notEqual(getShaderWarmupResourceRevision(scene), resources)
+    assert.equal(getShaderWarmupSceneRevision(scene), videoPrograms)
+  } finally { geometry.dispose(); material.dispose(); [still, first, second].forEach(texture => texture.dispose()) }
 })
 
 test('lighting reuses displayed buffers but prepares edits, replacements, disposed buffers and new renderer contexts', async () => {

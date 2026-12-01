@@ -1,0 +1,17 @@
+{
+  "id": "house-designer-grey-granite",
+  "manufacturer": "House Designer",
+  "productName": "Grey granite",
+  "category": "worktop",
+  "materialType": "stone",
+  "finish": "matt",
+  "tags": ["stone", "granite", "sill"],
+  "pbr": {
+    "baseColor": "#ffffff",
+    "baseColorTextureUrl": "../textures/grey-granite.webp",
+    "roughness": 0.88,
+    "metalness": 0,
+    "realWorldWidthMeters": 0.5,
+    "realWorldHeightMeters": 0.5
+  }
+}

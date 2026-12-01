@@ -1,3 +1,4 @@
+import { ObjectPreviewLighting } from './ObjectPreviewLighting'
 import { useState } from 'react'
 import { Canvas, useThree } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
@@ -151,15 +152,14 @@ export function KitchenUnitBuilder({ definition, materials, models, onClose, onS
       </fieldset>
       <div className="object-builder-preview">
         <div className="object-builder-viewport" aria-label="Kitchen unit 3D preview">
-          {!validation && <Canvas camera={{ position: [.8, .63, 1.45], fov: 43 }} frameloop="demand">
+          <Canvas shadows camera={{ position: [.8, .63, 1.45], fov: 43 }} frameloop="demand">
             <color attach="background" args={['#eff3f5']} />
-            <ambientLight intensity={1.3} />
-            <directionalLight position={[2, 4, 5]} intensity={2.3} />
+            <ObjectPreviewLighting />
             <PbrEnvironmentProvider intensity={.48}>
-              <KitchenUnitPreview design={design} />
+              {!validation && <KitchenUnitPreview design={design} />}
             </PbrEnvironmentProvider>
             <OrbitControls makeDefault enablePan={false} />
-          </Canvas>}
+          </Canvas>
         </div>
         {!validation && <p>Overall {mm(size.width)} × {mm(size.depth)} × {mm(size.height)} mm</p>}
       </div>

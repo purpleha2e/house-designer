@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { SurfaceMaterialPbr, SurfaceMaterialProduct } from '../types'
-import { isLocalMaterial, localMaterialPrefix, materialMapSlots, saveMaterialToDevice, validateLocalMaterial, withLocalTextureHashes, type MaterialMapKey } from '../materials/localMaterials'
+import { chooseMaterialSaveFile, importLocalMaterialFolder, isLocalMaterial, localMaterialPrefix, materialMapSlots, saveMaterialToDevice, validateLocalMaterial, withLocalTextureHashes, type MaterialMapKey } from '../materials/localMaterials'
 import { normalizeMaterialFolder } from '../materials/materialFolderPath'
 import { createMaterialFolder, useMaterialFolders } from '../materials/useMaterialFolders'
 import { MaterialLibraryTree } from './MaterialLibraryTree'
@@ -12,6 +12,7 @@ import { MaterialCatalogueContext } from '../materials/materialCatalogueContext'
 import { getCatalogueFolderPaths, getMaterialCatalogueFolder, type MaterialCatalogueChange } from '../materials/materialCatalogueLayout'
 import { materialCategoryLabel } from '../materials/materialCatalogueMetadata'
 import { createPublicMaterialUpload, embedCatalogueMaterial, getPublicMaterialChoices, getPublicMaterialDetails, matchPublicMaterialDetails } from '../materials/materialTransfer'
+import { prepareMaterialVideo, VIDEO_MATERIAL_MAX_MIB } from '../materials/videoMaterial'
 import './MaterialEditor.css'
 
 function newMaterial(folder = ''): SurfaceMaterialProduct {
@@ -28,6 +29,7 @@ type MaterialEditorProps = {
 } & ({
   publicCatalogue?: undefined
   onSave: (material: SurfaceMaterialProduct) => Promise<void>
+  onImported: (materials: SurfaceMaterialProduct[]) => void
 } | {
   publicCatalogue: {
     token: string
@@ -36,9 +38,10 @@ type MaterialEditorProps = {
     onUpdate: (change: MaterialCatalogueChange, token: string) => Promise<void>
   }
   onSave?: undefined
+  onImported?: undefined
 })
 
-export function MaterialEditor({ materials, onSave, publicCatalogue, onClose }: MaterialEditorProps) {
+export function MaterialEditor({ materials, onSave, onImported, publicCatalogue, onClose }: MaterialEditorProps) {
   const [draft, setDraft] = useState(() => newMaterial())
   const [catalogueSource, setCatalogueSource] = useState<SurfaceMaterialProduct | null>(null)
   const [publishing, setPublishing] = useState(false)
@@ -71,6 +74,7 @@ export function MaterialEditor({ materials, onSave, publicCatalogue, onClose }: 
   const jobs = useRef(new Map<number, MaterialMapKey>())
   const latest = useRef<Partial<Record<MaterialMapKey, number>>>({})
   const importInput = useRef<HTMLInputElement>(null)
+  const folderInput = useRef<HTMLInputElement>(null)
   const publishOnImport = useRef(false)
   const library = useRef<HTMLElement>(null)
   const dialog = useRef<HTMLElement>(null)
@@ -137,12 +141,41 @@ export function MaterialEditor({ materials, onSave, publicCatalogue, onClose }: 
     publishOnImport.current = publish
     importInput.current?.click()
   }
+  const importFolder = async (files: File[]) => {
+    if (!files.length || busy || !onImported) return
+    setBusy(true)
+    setMessage('Reading material files…')
+    try {
+      const { imported, existing, skippedFiles, storageError } = await importLocalMaterialFolder(files, local.map(material => material.id))
+      if (imported.length) onImported(imported)
+      const summary = [`Imported ${imported.length} new material${imported.length === 1 ? '' : 's'}.`]
+      if (existing) summary.push(`Skipped ${existing} existing material${existing === 1 ? '' : 's'}.`)
+      if (storageError) summary.push(`Import stopped while saving to browser storage. ${storageError}`)
+      if (skippedFiles.length) summary.push(`Skipped ${skippedFiles.length} unreadable or non-material JSON file${skippedFiles.length === 1 ? '' : 's'} (${skippedFiles.slice(0, 3).join(', ')}${skippedFiles.length > 3 ? ', …' : ''}).`)
+      setMessage(summary.join(' '))
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not import the material folder.')
+    } finally { setBusy(false) }
+  }
   const chooseImage = (key: MaterialMapKey, file?: File) => {
     if (busy || readOnly || !file || !worker.current) return
     if (!/\.(png|jpe?g|webp)$/i.test(file.name)) { setMessage('Choose a PNG, JPEG or WebP image.'); return }
     const id = ++sequence.current
     jobs.current.set(id, key); latest.current[key] = id; setProcessing({ ...latest.current })
     setDirty(true); setMessage('Preparing image...'); worker.current.postMessage({ id, file })
+  }
+  const chooseVideo = async (file?: File) => {
+    if (busy || pending || readOnly || isPublicBrowser || !file) return
+    setBusy(true)
+    setMessage('Preparing video…')
+    try {
+      const videoClip = await prepareMaterialVideo(file)
+      setDraft(value => ({ ...value, videoClip }))
+      setDirty(true)
+      setMessage('Video ready. Save the material and assign it to an Image slot.')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not open the video.')
+    } finally { setBusy(false) }
   }
   const save = async (event: FormEvent) => {
     event.preventDefault(); if (pending || busy) return
@@ -164,21 +197,23 @@ export function MaterialEditor({ materials, onSave, publicCatalogue, onClose }: 
       return
     }
     if (!onSave) return
-    const device = !catalogueSource && (event.nativeEvent as SubmitEvent).submitter?.getAttribute('data-destination') !== 'browser'
     setBusy(true)
+    setMessage('')
     let fileResult: 'saved' | 'downloaded' | undefined
     try {
       const named = { ...draft, productName: draft.productName.trim(), folder: normalizeMaterialFolder(draft.folder ?? '') }
+      if (!catalogueSource) validateLocalMaterial(named)
+      const handle = await chooseMaterialSaveFile(named.productName)
       if (catalogueSource) setMessage('Preparing the texture maps for your copy…')
       const material = catalogueSource ? await embedCatalogueMaterial(named, catalogueSource) : named
-      validateLocalMaterial(material)
-      if (device) fileResult = await saveMaterialToDevice(material)
+      fileResult = await saveMaterialToDevice(material, handle)
       await onSave(material); setDraft(material); setCatalogueSource(null); setDirty(false)
-      setMessage(catalogueSource ? 'Copy saved in My materials.' : fileResult ? `${fileResult === 'saved' ? 'Material file saved.' : 'Material file download started.'} Working copy kept in My materials.`
-        : 'Working copy saved in this browser. Use Save to device to keep a file backup.')
+      setMessage(fileResult === 'saved' ? 'Saved in My materials and in the file you chose.'
+        : 'Saved in My materials. Your material file download has started.')
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return
-      setMessage(`${fileResult ? 'Your material file was saved, but the browser copy could not be stored. ' : ''}${error instanceof Error ? error.message : 'Could not save the material.'}`)
+      const fileStatus = fileResult === 'saved' ? 'Your file was saved. ' : fileResult === 'downloaded' ? 'Your file download has started. ' : ''
+      setMessage(`${fileStatus}${fileResult ? 'Could not save to My materials. ' : ''}${error instanceof Error ? error.message : 'Could not save the material.'}`)
     }
     finally { setBusy(false) }
   }
@@ -263,6 +298,15 @@ export function MaterialEditor({ materials, onSave, publicCatalogue, onClose }: 
         {publicCatalogue && !publishing && <div className="material-folder-location"><strong>Selected folder</strong><span>{catalogueLocation}</span></div>}
         <button type="button" disabled={busy} onClick={() => switchDraft(newMaterial(publicCatalogue ? '' : selectedFolder))}>+ New material</button>
         <button type="button" disabled={busy} onClick={() => openImport()}>Import material file</button>
+        {!publicCatalogue && <>
+          <button type="button" disabled={busy || pending} onClick={() => folderInput.current?.click()}>Import material folder</button>
+          <input ref={folderInput} hidden type="file" multiple {...{ webkitdirectory: '' }} aria-label="Choose material folder"
+            onChange={event => {
+              const files = Array.from(event.currentTarget.files ?? [])
+              event.currentTarget.value = ''
+              void importFolder(files)
+            }} />
+        </>}
         <input ref={importInput} hidden type="file" accept=".json" aria-label="Import material file" onChange={async event => {
           const file = event.target.files?.[0], publish = publishOnImport.current
           event.target.value = ''; publishOnImport.current = false
@@ -309,24 +353,27 @@ export function MaterialEditor({ materials, onSave, publicCatalogue, onClose }: 
       </aside>
       <form className="material-editor-form" onSubmit={save}>
         <div className="material-editor-preview-column">
-          <div className="material-preview-tools" role="group" aria-label="Preview shape">
+          {!draft.videoClip && <div className="material-preview-tools" role="group" aria-label="Preview shape">
             {(['sphere', 'tile', 'corner'] as const).map(value => <button key={value} type="button" aria-pressed={shape === value} onClick={() => setShape(value)}>{value === 'sphere' ? 'Sphere' : value === 'tile' ? 'Tile' : 'Room corner'}</button>)}
+          </div>}
+          <div className="material-preview" aria-label="Live material preview">
+            {draft.videoClip ? <video className="material-video-preview" aria-label="Video material preview" src={draft.videoClip.dataUrl}
+              controls autoPlay muted loop playsInline onError={() => setMessage('This browser could not play the video clip.')} />
+              : <MaterialPreview material={draft} shape={shape} lighting={lighting} />}
           </div>
-          <div className="material-preview" aria-label="Live material preview"><MaterialPreview material={draft} shape={shape} lighting={lighting} /></div>
-          <div className="material-preview-caption"><span>Drag to orbit · Scroll to zoom</span>
+          {!draft.videoClip && <div className="material-preview-caption"><span>Drag to orbit · Scroll to zoom</span>
             <label>Preview lighting<select value={lighting} onChange={event => setLighting(event.target.value as MaterialPreviewLighting)}>
               <option value="studio">Studio</option><option value="daylight">Daylight</option><option value="grazing">Grazing light</option>
-            </select></label></div>
+            </select></label></div>}
           <div className="material-editor-actions">
             {publicCatalogue ? (!publishing && <button className="material-save" type="submit"
               disabled={busy || pending || !draft.productName.trim() || (!!catalogueSource && !dirty)}>{catalogueSource ? 'Save changes' : 'Publish to catalogue'}</button>)
-              : catalogueSource ? <button className="material-save" type="submit" data-destination="browser" disabled={busy || pending}>Save as my copy</button>
-              : <>
-                <button className="material-save" type="submit" data-destination="device" disabled={busy || pending}>{busy && !publishing ? 'Saving...' : 'Save to device'}</button>
-                <button type="submit" data-destination="browser" disabled={busy || pending}>Keep in browser</button>
-              </>}
+              : <button className="material-save" type="submit" disabled={busy || pending}>{busy ? 'Saving...' : 'Save'}</button>}
             <span>{dirty ? 'Unsaved changes' : readOnly ? 'Public material preview' : catalogueSource ? 'Public material' : publicCatalogue ? 'New public material' : 'Local material'}</span>
           </div>
+          {!publicCatalogue && <small>Save writes a file to your device and keeps the material in My materials for new models.
+            Each saved model includes the local materials it uses. On a new computer or after clearing House Designer site data,
+            open a saved model to restore its materials, or use Import material folder to restore your library from backup files.</small>}
           <p className="material-editor-status" role="status">{message}</p>
         </div>
         <div className="material-editor-inspector"><fieldset disabled={readOnly || busy || publishing} aria-label="Material settings">
@@ -345,6 +392,14 @@ export function MaterialEditor({ materials, onSave, publicCatalogue, onClose }: 
           </dl>}
           <div className="material-folder-location"><strong>{catalogueSource && !publicCatalogue ? 'Copy destination' : 'Folder'}</strong><span>{publicCatalogue ? 'Catalogue' : 'My materials'}
             {inspectorFolder?.split('/').filter(Boolean).map(part => ` / ${part}`).join('')}</span></div>
+          {!isPublicBrowser && !readOnly && <>
+            <label>Video clip<input type="file" accept=".mp4,.webm,video/mp4,video/webm" disabled={pending}
+              onChange={event => { void chooseVideo(event.target.files?.[0]); event.target.value = '' }} /></label>
+            <p>MP4 or WebM up to {VIDEO_MATERIAL_MAX_MIB} MB. Loops muted in an object’s Image slot.</p>
+            {draft.videoClip && <><p>{draft.videoClip.name}</p>
+              <button type="button" onClick={() => update({ videoClip: undefined })}>Remove video</button></>}
+          </>}
+          {!draft.videoClip && <>
           <label>Base colour<input type="color" value={draft.pbr.baseColor ?? '#ffffff'} onChange={event => updatePbr({ baseColor: event.target.value })} /></label>
           {([
             ['roughness', 'Roughness', 0, 1, .01, .7],
@@ -377,6 +432,7 @@ export function MaterialEditor({ materials, onSave, publicCatalogue, onClose }: 
               </div>
             </div>)}
           </div>
+          </>}
         </fieldset></div>
       </form>
     </div>

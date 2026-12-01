@@ -1,3 +1,4 @@
+import { ObjectPreviewLighting } from './ObjectPreviewLighting'
 import { useState } from 'react'
 import { Canvas, useThree } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
@@ -68,7 +69,8 @@ export function DoorBuilder({ definition, materials, onClose, onSave }: {
     if (validation || !name.trim()) return
     setBusy(true)
     setError('')
-    try { await onSave(doorDefinition(definition?.id ?? `custom-door-${crypto.randomUUID()}`, name, design), place) }
+    const mount = definition?.wallMount === 'window' ? undefined : definition?.wallMount
+    try { await onSave(doorDefinition(definition?.id ?? `custom-door-${crypto.randomUUID()}`, name, design, mount), place) }
     catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not save the door.')
       setBusy(false)
@@ -192,13 +194,12 @@ export function DoorBuilder({ definition, materials, onClose, onSave }: {
       </fieldset>
       <div className="object-builder-preview door-builder-preview">
         <div className="object-builder-viewport" aria-label="Door 3D preview">
-          {!validation && <Canvas camera={{ position: [.32, .17, 1.43], fov: 42 }} frameloop="demand">
+          <Canvas shadows camera={{ position: [.32, .17, 1.43], fov: 42 }} frameloop="demand">
             <color attach="background" args={['#edf2f5']} />
-            <ambientLight intensity={1.05} />
-            <directionalLight position={[2, 4, 4]} intensity={2.15} />
-            <PbrEnvironmentProvider intensity={.48}><DoorPreview design={design} wall={wall} open={open} /></PbrEnvironmentProvider>
+            <ObjectPreviewLighting />
+            <PbrEnvironmentProvider intensity={.48}>{!validation && <DoorPreview design={design} wall={wall} open={open} />}</PbrEnvironmentProvider>
             <OrbitControls makeDefault enablePan={false} />
-          </Canvas>}
+          </Canvas>
         </div>
         <div className="door-preview-controls">
           <button type="button" aria-pressed={open} onClick={() => setOpen(current => !current)}>{open ? 'Preview closed' : 'Preview open'}</button>

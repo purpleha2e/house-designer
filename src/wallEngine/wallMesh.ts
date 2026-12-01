@@ -1,8 +1,9 @@
 import { ShapeUtils, Vector2 } from 'three'
-import type { Point, Wall } from '../types.ts'
+import type { Point, Wall, WallOpening } from '../types.ts'
 import { WALL_MOUNT_FRAME_DEPTH_METERS } from '../wallMountedReveal.ts'
 import {
   buildWallBodyPerimeters,
+  getWallBodyFaceRange,
   subtractWallBodyPerimeters,
   type WallBodyPerimeter,
   type WallBodyRing,
@@ -73,6 +74,7 @@ type WallOpeningRect = {
   modelId: string
   right: number
   top: number
+  junctions?: WallOpening['junctions']
 }
 
 type WallOpeningBoundarySegment =
@@ -276,7 +278,7 @@ function getWallOpeningRects(wall: Wall) {
   const length = wallLength(wall)
 
   return (wall.openings ?? [])
-    .map((opening) => {
+    .map((opening): WallOpeningRect | null => {
       const left = Math.max(0, opening.center - opening.width / 2)
       const right = Math.min(length, opening.center + opening.width / 2)
       const bottom = Math.max(0, Math.min(wall.height, opening.bottom))
@@ -293,6 +295,7 @@ function getWallOpeningRects(wall: Wall) {
             modelId: opening.modelId,
             right,
             top,
+            junctions: opening.junctions,
           }
         : null
     })
@@ -1041,10 +1044,12 @@ function addOpeningRevealFaces({
   faces,
   options,
   wall,
+  walls,
 }: {
   faces: WallMeshFace[]
   options: WallMeshBuildOptions
   wall: Wall
+  walls?: Wall[]
 }) {
   const firstReveal = faces.length
   const addRevealFace = ({
@@ -1127,6 +1132,20 @@ function addOpeningRevealFaces({
   )
 
   revealSegments.forEach((segment) => {
+    const opening = segment.openingId && openingRectangles.find(candidate => candidate.id === segment.openingId)
+    const junctions = opening ? opening.junctions : undefined
+    const revealPoint = (offset: number, side: WallSide) => {
+      if (walls && opening && junctions) {
+        const end = junctions.start && Math.abs(offset - opening.left) < .0001 ? 'start'
+          : junctions.end && Math.abs(offset - opening.right) < .0001 ? 'end' : undefined
+        if (end) {
+          const negative = getWallBodyFaceRange(walls, wall, -1)[end]
+          const positive = getWallBodyFaceRange(walls, wall, 1)[end]
+          offset = negative + (positive - negative) * (side + 1) / 2
+        }
+      }
+      return getWallSidePointAtDistance(wall, offset, side)
+    }
     const faceIdPrefix = segment.openingId
       ? `${wall.id}:opening:${segment.openingId}:${segment.edge}`
       : `${wall.id}:opening-boundary:${segment.id}`
@@ -1134,6 +1153,7 @@ function addOpeningRevealFaces({
     const splitSide = splitOffset * 2 / wall.thickness as WallSide
 
     if (segment.edge === 'left' || segment.edge === 'right') {
+      if (junctions?.[segment.edge === 'left' ? 'start' : 'end']) return
       const pointNegative = getWallSidePointAtDistance(wall, segment.x, -1)
       const pointSplit = getWallSidePointAtDistance(wall, segment.x, splitSide)
       const pointPositive = getWallSidePointAtDistance(wall, segment.x, 1)
@@ -1172,12 +1192,12 @@ function addOpeningRevealFaces({
     }
 
     if (segment.edge === 'top') {
-      const leftNegative = getWallSidePointAtDistance(wall, segment.left, -1)
-      const leftSplit = getWallSidePointAtDistance(wall, segment.left, splitSide)
-      const leftPositive = getWallSidePointAtDistance(wall, segment.left, 1)
-      const rightNegative = getWallSidePointAtDistance(wall, segment.right, -1)
-      const rightSplit = getWallSidePointAtDistance(wall, segment.right, splitSide)
-      const rightPositive = getWallSidePointAtDistance(wall, segment.right, 1)
+      const leftNegative = revealPoint(segment.left, -1)
+      const leftSplit = revealPoint(segment.left, splitSide)
+      const leftPositive = revealPoint(segment.left, 1)
+      const rightNegative = revealPoint(segment.right, -1)
+      const rightSplit = revealPoint(segment.right, splitSide)
+      const rightPositive = revealPoint(segment.right, 1)
       const openingWidth = segment.right - segment.left
       const normal: [number, number, number] = [0, -1, 0]
       const negativeSource = { side: -1 as const, wallId: wall.id }
@@ -1219,12 +1239,12 @@ function addOpeningRevealFaces({
     }
 
     if (segment.edge === 'bottom') {
-      const leftNegative = getWallSidePointAtDistance(wall, segment.left, -1)
-      const leftSplit = getWallSidePointAtDistance(wall, segment.left, splitSide)
-      const leftPositive = getWallSidePointAtDistance(wall, segment.left, 1)
-      const rightNegative = getWallSidePointAtDistance(wall, segment.right, -1)
-      const rightSplit = getWallSidePointAtDistance(wall, segment.right, splitSide)
-      const rightPositive = getWallSidePointAtDistance(wall, segment.right, 1)
+      const leftNegative = revealPoint(segment.left, -1)
+      const leftSplit = revealPoint(segment.left, splitSide)
+      const leftPositive = revealPoint(segment.left, 1)
+      const rightNegative = revealPoint(segment.right, -1)
+      const rightSplit = revealPoint(segment.right, splitSide)
+      const rightPositive = revealPoint(segment.right, 1)
       const openingWidth = segment.right - segment.left
       const normal: [number, number, number] = [0, 1, 0]
       const negativeSource = { side: -1 as const, wallId: wall.id }
@@ -1666,8 +1686,9 @@ function getOpeningRectsForPerimeterEdge(
       }
 
       getWallOpeningRects(wall).forEach((opening) => {
-        const openingLeftPoint = getWallSidePointAtDistance(wall, opening.left, side)
-        const openingRightPoint = getWallSidePointAtDistance(wall, opening.right, side)
+        const range = opening.junctions ? getWallBodyFaceRange(walls, wall, side) : undefined
+        const openingLeftPoint = getWallSidePointAtDistance(wall, opening.junctions?.start && range ? range.start : opening.left, side)
+        const openingRightPoint = getWallSidePointAtDistance(wall, opening.junctions?.end && range ? range.end : opening.right, side)
         const projectedLeft = getDistanceAlongLine(start, end, openingLeftPoint)
         const projectedRight = getDistanceAlongLine(start, end, openingRightPoint)
         const left = Math.max(0, Math.min(projectedLeft, projectedRight))
@@ -2326,6 +2347,7 @@ function buildWallFaces(
     faces,
     options,
     wall,
+    walls: wall.openings?.some(opening => opening.junctions) ? [...wallsById.values()] : undefined,
   })
 
   return faces
@@ -2446,7 +2468,7 @@ export function buildWallBodyPerimeterMeshFaces(
     })
     perimeterWalls
       .filter((wall) => (wall.openings ?? []).length > 0)
-      .forEach((wall) => addOpeningRevealFaces({ faces, options, wall }))
+      .forEach((wall) => addOpeningRevealFaces({ faces, options, wall, walls: perimeterWalls }))
   })
 
   return faces

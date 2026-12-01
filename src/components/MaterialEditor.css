@@ -26,6 +26,7 @@
 .material-preview-tools button[aria-pressed="true"] { background: #26364e; color: white; border-color: #26364e; }
 .material-preview { flex: 1; min-height: 260px; overflow: hidden; border: 1px solid #cbd5e1; border-radius: 12px; background: #242c38; }
 .material-preview canvas { touch-action: none; }
+.material-video-preview { display: block; width: 100%; height: 100%; min-height: 260px; object-fit: contain; }
 .material-preview-caption { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; color: #64748b; font-size: 11px; }
 .material-preview-caption label { display: flex; gap: 8px; align-items: center; }
 .material-editor-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }

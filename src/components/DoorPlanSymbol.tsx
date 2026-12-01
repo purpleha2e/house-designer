@@ -1,6 +1,7 @@
 import { Group, Line, Rect, Shape } from 'react-konva'
 
-export function DoorPlanSymbol({ width, wallThickness, leafCount, selected = false, angles, hingeSide = -1, swingDirection = -1 }: {
+export function DoorPlanSymbol({ width, wallThickness, leafCount, selected = false, angles, hingeSide = -1, swingDirection = -1,
+  garage = false, bifold = false }: {
   width: number
   wallThickness: number
   leafCount: 1 | 2
@@ -8,8 +9,15 @@ export function DoorPlanSymbol({ width, wallThickness, leafCount, selected = fal
   angles?: [number, number]
   hingeSide?: -1 | 1
   swingDirection?: -1 | 1
+  garage?: boolean
+  bifold?: boolean
 }) {
   const stroke = selected ? '#2563eb' : '#334155'
+  if (garage || bifold) return <Group name={garage ? 'garage-door-plan-symbol' : 'bifold-door-plan-symbol'}>
+    <Rect x={-width / 2} y={-wallThickness / 2} width={width} height={wallThickness} fill="#f8fafc" />
+    <Line points={[-width / 2, 0, width / 2, 0]} stroke={stroke} strokeWidth={selected ? 3 : 2}
+      strokeScaleEnabled={false} listening={false} />
+  </Group>
   const jambWidth = Math.min(2, width / 12, wallThickness / 3)
   const clearWidth = width - 2 * jambWidth
   const radius = clearWidth / leafCount

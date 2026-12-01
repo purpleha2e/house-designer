@@ -6,6 +6,8 @@ import { validateLocalMaterial } from '../src/materials/localMaterials.ts'
 import { createOpenAiAssistant, validAssistantInput, type ServerAssistantProvider } from './design-assistant.ts'
 import { parseAgentRequest } from './design-agent-input.ts'
 import { agentSettingsFromEnvironment, streamDesignAgent, type AgentSettings } from './design-agent-service.ts'
+import { createFloorPlanTracer, validatedFloorPlanImage, type FloorPlanTracer } from './floor-plan-trace.ts'
+import { floorPlanTraceTiming } from '../src/assistant/floorPlanTrace.ts'
 
 const prefix = '/api/workspace'
 const cookieName = 'hd_workspace_session'
@@ -72,12 +74,13 @@ function validateUpload(url: URL, contents: Buffer) {
 /** Loopback-only development service. Hosted sign-in will use a managed
  * identity provider; local development accounts are never production users. */
 export async function createWorkspaceService({ directory, quotaBytes, maxUploadBytes = 100 * 1024 * 1024,
-  allowedOrigins = defaultOrigins, now = Date.now, sessionMilliseconds, objects, store: suppliedStore, assistant, agent = {},
-}: Parameters<typeof createWorkspaceStore>[0] & { maxUploadBytes?: number; allowedOrigins?: string[]; store?: WorkspaceStore; assistant?: ServerAssistantProvider; agent?: AgentSettings }) {
+  allowedOrigins = defaultOrigins, now = Date.now, sessionMilliseconds, objects, store: suppliedStore, assistant, agent = {}, floorPlanModel, floorPlanTracer,
+}: Parameters<typeof createWorkspaceStore>[0] & { maxUploadBytes?: number; allowedOrigins?: string[]; store?: WorkspaceStore; assistant?: ServerAssistantProvider; agent?: AgentSettings; floorPlanModel?: string; floorPlanTracer?: FloorPlanTracer }) {
   if (!Number.isSafeInteger(maxUploadBytes) || maxUploadBytes <= 0 || maxUploadBytes > 250 * 1024 * 1024) throw Error('Invalid upload limit')
   const store = suppliedStore ?? await createWorkspaceStore({ directory, quotaBytes, now, sessionMilliseconds, objects })
   const attempts = new Map<string, { count: number; reset: number }>()
   let assistantRequests = 0
+  const traceFloorPlan = floorPlanTracer ?? (agent.credentials && createFloorPlanTracer(agent.credentials.apiKey, floorPlanModel))
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store')
     response.setHeader('X-Content-Type-Options', 'nosniff')
@@ -92,6 +95,48 @@ export async function createWorkspaceService({ directory, quotaBytes, maxUploadB
       }
       if (method === 'GET' && path === `${prefix}/health`) {
         json(response, 200, { ok: true, mode: 'local-development' }); return
+      }
+      if (method === 'POST' && path === `${prefix}/assistant/floor-plan`) {
+        if (!request.headers.origin || !allowedOrigins.includes(request.headers.origin) ||
+            !request.headers['content-type']?.toLowerCase().startsWith('application/json')) {
+          throw new WorkspaceError(403, 'Use the editor to import a floor plan.')
+        }
+        if (!traceFloorPlan) throw new WorkspaceError(503, 'Connect Live AI to trace a floor plan.')
+        if (assistantRequests >= 2) throw new WorkspaceError(429, 'The assistant is busy. Try again shortly.')
+        assistantRequests++
+        const controller = new AbortController()
+        const disconnect = () => controller.abort()
+        response.once('close', disconnect)
+        let heartbeat: ReturnType<typeof setInterval> | undefined
+        try {
+          const image = await validatedFloorPlanImage(parseJson(await body(request, 3_000_000)))
+          if (!image) throw new WorkspaceError(400, 'Choose a valid floor plan image.')
+          if (controller.signal.aborted) return
+          if (request.headers.accept?.includes('application/x-ndjson')) {
+            response.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'X-Accel-Buffering': 'no' })
+            response.write('{"type":"heartbeat"}\n')
+            heartbeat = setInterval(() => {
+              if (!response.destroyed && !response.writableNeedDrain) response.write('{"type":"heartbeat"}\n')
+            }, floorPlanTraceTiming.heartbeat)
+          }
+          const trace = await traceFloorPlan(image, controller.signal)
+          if (controller.signal.aborted) return
+          if (response.headersSent) response.end(`${JSON.stringify({ type: 'result', trace })}\n`)
+          else json(response, 200, trace)
+        } catch (error) {
+          if (controller.signal.aborted) return
+          const timedOut = error instanceof Error && error.name === 'TimeoutError'
+          const message = timedOut ? 'OpenAI reached the floor plan tracing time limit. Try tracing the plan again.' :
+            error instanceof Error && error.name !== 'SyntaxError' ? error.message : 'The live assistant could not trace this plan.'
+          if (response.headersSent) response.end(`${JSON.stringify({ type: 'error', message })}\n`)
+          else if (error instanceof WorkspaceError) throw error
+          else throw new WorkspaceError(timedOut ? 504 : 502, message)
+        } finally {
+          clearInterval(heartbeat)
+          response.removeListener('close', disconnect)
+          assistantRequests--
+        }
+        return
       }
       if (path === `${prefix}/assistant/agent`) {
         if (method === 'GET') { json(response, 200, { demo: true, live: !!agent.credentials }); return }
@@ -200,6 +245,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     assistant: process.env.OPENAI_API_KEY && process.env.HOUSE_DESIGNER_OPENAI_MODEL
       ? createOpenAiAssistant(process.env.OPENAI_API_KEY, process.env.HOUSE_DESIGNER_OPENAI_MODEL) : undefined,
     agent: agentSettingsFromEnvironment(process.env),
+    floorPlanModel: process.env.HOUSE_DESIGNER_FLOOR_PLAN_MODEL?.trim() || undefined,
   })
   service.server.listen(port, '127.0.0.1', () => console.log(`Local account/workspace service: http://127.0.0.1:${port}\nDevelopment accounts and private files stay in ${resolve(process.env.WORKSPACE_DATA_DIR ?? '.workspace-data')}`))
   service.server.once('error', error => { console.error(error.message); service.store.close(); process.exitCode = 1 })

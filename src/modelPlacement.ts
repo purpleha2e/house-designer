@@ -418,9 +418,11 @@ export function ceilingMountFits(point: Point, area: CeilingMountArea | undefine
     !area.stairOpenings.some(opening => pointInPolygon(point, opening))
 }
 
-function openingBelongsToModel(opening: WallOpening, modelIds: Set<string>) {
-  const [ownerId] = opening.id.split(':')
-  return modelIds.has(ownerId)
+export function openingBelongsToModel(opening: WallOpening, modelIds: ReadonlySet<string>, wallId: string) {
+  if (opening.unfitted) return false
+  const suffix = `:wall:${wallId}`
+  const id = opening.id.endsWith(suffix) ? opening.id.slice(0, -suffix.length) : opening.id
+  return modelIds.has(opening.id) || modelIds.has(id) || modelIds.has(id.replace(/:(doors|left-side-light|right-side-light)$/, ''))
 }
 
 function getModelOffsetOnWall(model: PlacedModel, wall: Wall) {
@@ -482,19 +484,22 @@ function wallsAreCollinear(firstWall: Wall, secondWall: Wall) {
   )
 }
 
-type OpeningDimensions = Pick<PlacedModel, 'id' | 'modelId' | 'scale' | 'widthScale' | 'wallOpeningBottom'>
+type OpeningDimensions = Pick<PlacedModel, 'id' | 'modelId' | 'scale' | 'widthScale' | 'wallOpeningBottom' | 'wallOpeningFit'>
+type OpeningDefinition = Pick<ModelDefinition, 'id' | 'height' | 'width' | 'openingWidth' | 'openingCenterOffset' | 'wallMount' | 'doorDesign'>
 
 function getRawModelOpenings(
   model: OpeningDimensions,
   wall: Wall,
-  definition: ModelDefinition,
+  definition: OpeningDefinition,
   modelOffset: number,
 ): WallOpening[] {
   const scale = model.scale ?? 1
   const widthScale = model.widthScale ?? 1
   const wallLength = getWallLength(wall)
+  const fit = definition.wallMount === 'window' && Number.isFinite(model.wallOpeningFit?.width) &&
+    Number.isFinite(model.wallOpeningFit?.centerOffset) ? model.wallOpeningFit : undefined
   const width = Math.max(
-    (definition.openingWidth ?? definition.width) * scale * widthScale,
+    (fit?.width ?? definition.openingWidth ?? definition.width) * scale * widthScale,
     0.3,
   )
   const requestedBottom =
@@ -511,7 +516,7 @@ function getRawModelOpenings(
     Math.max(wall.height - bottom, 0.3),
   )
   const openingCenter =
-    modelOffset + (definition.openingCenterOffset ?? 0) * scale * widthScale
+    modelOffset + (fit?.centerOffset ?? definition.openingCenterOffset ?? 0) * scale * widthScale
   const opening: WallOpening = {
     id: model.id,
     modelId: model.modelId,
@@ -519,6 +524,7 @@ function getRawModelOpenings(
     width,
     bottom,
     height,
+    ...(fit?.junctions && { junctions: fit.junctions }),
   }
 
   if (!model.modelId.includes('side-lights')) {
@@ -601,7 +607,7 @@ function getDoorJunctionInterval(wall: Wall, other: Wall, direction: Point, leng
 }
 
 export function getDoorWallOffset(
-  wall: Wall, walls: readonly Wall[], definition: ModelDefinition, offset: number,
+  wall: Wall, walls: readonly Wall[], definition: OpeningDefinition, offset: number,
   { model, fromOffset }: { model?: OpeningDimensions; fromOffset?: number } = {},
 ) {
   const length = getWallLength(wall)
@@ -712,8 +718,10 @@ function clipOpeningToWall(
     return null
   }
 
+  const { junctions, ...geometry } = opening
   return {
-    ...opening,
+    ...geometry,
+    ...(targetWall.id === sourceWall.id && junctions && { junctions }),
     id:
       targetWall.id === sourceWall.id
         ? opening.id
@@ -887,9 +895,25 @@ export function syncWallOpenings(
   return {
     ...floor,
     walls: floor.walls.map((wall) => {
-      const modelOpenings = modelOpeningsByWallId.get(wall.id) ?? []
+      const modelOpenings = (modelOpeningsByWallId.get(wall.id) ?? []).map(opening => {
+        if (!opening.junctions) return opening
+        const { junctions, ...geometry } = opening
+        const matches = (end: 'start' | 'end') => {
+          const other = floor.walls.find(candidate => candidate.id === junctions[end])
+          if (!other || !openingReachesWallEnd(wall, opening, end)) return false
+          return (['start', 'end'] as const).some(otherEnd => distance(wall[end], other[otherEnd]) < .06 &&
+            modelOpeningsByWallId.get(other.id)?.some(candidate => candidate.junctions?.[otherEnd] === wall.id &&
+              openingReachesWallEnd(other, candidate, otherEnd) && Math.abs(candidate.bottom - opening.bottom) < .001 &&
+              Math.abs(candidate.height - opening.height) < .001))
+        }
+        const start = junctions.start && matches('start') ? junctions.start : undefined
+        const end = junctions.end && matches('end') ? junctions.end : undefined
+        return start || end ? { ...geometry, junctions: { start, end } } : geometry
+      })
       const manualOpenings = (wall.openings ?? []).filter((opening) =>
-        !openingBelongsToModel(opening, modelIds),
+        !openingBelongsToModel(opening, modelIds, wall.id) && (!opening.unfitted || !modelOpenings.some(fitted =>
+          (opening.bottom > .05) === (fitted.bottom > .05) &&
+          Math.abs(fitted.center - opening.center) < Math.min(opening.width, fitted.width) / 2)),
       )
       const openings = [...manualOpenings, ...modelOpenings].sort(
         (firstOpening, secondOpening) => firstOpening.center - secondOpening.center,
@@ -900,6 +924,11 @@ export function syncWallOpenings(
         : { ...wall, openings: undefined }
     }),
   }
+}
+
+function openingReachesWallEnd(wall: Wall, opening: WallOpening, end: 'start' | 'end') {
+  return end === 'start' ? opening.center - opening.width / 2 <= .001
+    : opening.center + opening.width / 2 >= getWallLength(wall) - .001
 }
 
 export function normalizeFloor(

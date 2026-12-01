@@ -49,7 +49,7 @@ export async function portalRequest<T>(path: string, { body, method = 'GET', tok
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
     if (response.status === 404 && path === '/api/portal/models/publish') {
-      throw new PortalRequestError('Restart the asset portal to publish from Public Objects.', response.status)
+      throw new PortalRequestError('Restart the asset portal to publish from the Object Browser.', response.status)
     }
     if (response.status === 404 && (path === '/api/portal/material-catalogue' || path === '/api/portal/materials/publish' ||
       (method === 'PATCH' && path.startsWith('/api/portal/materials/') && (data.error === 'Not found' || !data.error)))) {

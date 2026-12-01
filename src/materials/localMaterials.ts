@@ -1,6 +1,8 @@
 import type { SurfaceMaterialProduct } from '../types.ts'
+import { writeProjectFile, type ProjectFileHandle } from '../projectDeviceSave.ts'
 import { normalizeMaterialFolder } from './materialFolderPath.ts'
 import { surfaceCategoryLabels } from './materialCatalogueMetadata.ts'
+import { validateMaterialVideoClip } from './videoMaterial.ts'
 
 export const localMaterialPrefix = 'local-material-'
 export const materialMapSlots = [
@@ -18,7 +20,7 @@ export function isLocalMaterial(material: SurfaceMaterialProduct) {
 }
 
 export function materialMapCount(material: SurfaceMaterialProduct) {
-  return materialMapSlots.filter(({ key }) => material.pbr[key]).length
+  return materialMapSlots.filter(({ key }) => material.pbr[key]).length + (material.videoClip ? 1 : 0)
 }
 
 // Registering and then saving a portable material validates the same bytes
@@ -40,6 +42,7 @@ export function validateLocalMaterial(value: unknown): asserts value is SurfaceM
     if (typeof material.folder !== 'string') throw new Error('Invalid material folder.')
     normalizeMaterialFolder(material.folder)
   }
+  if (material.videoClip !== undefined) validateMaterialVideoClip(material.videoClip)
   for (const { key } of materialMapSlots) {
     const url = material.pbr[key]
     if (url === undefined) delete validatedImages.get(material.pbr)?.[key]
@@ -66,24 +69,28 @@ export function validateLocalMaterial(value: unknown): asserts value is SurfaceM
   if (material.pbr.baseColor !== undefined && !/^#[\da-f]{6}$/i.test(material.pbr.baseColor)) throw new Error('Choose a valid base colour.')
 }
 
-/** A real device file is the portable master; IndexedDB is only a working library. */
-export async function saveMaterialToDevice(material: SurfaceMaterialProduct): Promise<'saved' | 'downloaded'> {
-  validateLocalMaterial(material)
-  const name = `${material.productName.replace(/[^a-z0-9_-]+/gi, '-') || 'material'}.material.json`
-  const contents = JSON.stringify(material, null, 2)
+function materialFileName(productName: string) {
+  return `${productName.replace(/[^a-z0-9_-]+/gi, '-') || 'material'}.material.json`
+}
+
+/** Open the picker during the Save gesture, before fetching any catalogue textures. */
+export function chooseMaterialSaveFile(productName: string) {
   const pickerWindow = window as typeof window & { showSaveFilePicker?: (options: {
     suggestedName: string; types: { description: string; accept: Record<string, string[]> }[]
-  }) => Promise<{ createWritable: () => Promise<{ write: (value: string) => Promise<void>; close: () => Promise<void>; abort?: () => Promise<void> }> }> }
-  if (pickerWindow.showSaveFilePicker) {
-    const handle = await pickerWindow.showSaveFilePicker({ suggestedName: name,
-      types: [{ description: 'House Designer material', accept: { 'application/json': ['.json'] } }] })
-    const stream = await handle.createWritable()
-    try { await stream.write(contents); await stream.close() }
-    catch (error) { await stream.abort?.().catch(() => undefined); throw error }
+  }) => Promise<ProjectFileHandle> }
+  return pickerWindow.showSaveFilePicker?.({ suggestedName: materialFileName(productName),
+    types: [{ description: 'House Designer material', accept: { 'application/json': ['.json'] } }] })
+}
+
+export async function saveMaterialToDevice(material: SurfaceMaterialProduct, handle: ProjectFileHandle | undefined): Promise<'saved' | 'downloaded'> {
+  validateLocalMaterial(material)
+  const contents = JSON.stringify(material, null, 2)
+  if (handle) {
+    await writeProjectFile(handle, contents)
     return 'saved'
   }
   const url = URL.createObjectURL(new Blob([contents], { type: 'application/json' }))
-  const link = document.createElement('a'); link.href = url; link.download = name; link.click()
+  const link = document.createElement('a'); link.href = url; link.download = materialFileName(material.productName); link.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
   return 'downloaded'
 }
@@ -122,16 +129,74 @@ function openLibrary(): Promise<IDBDatabase> {
   })
 }
 
-export async function loadLocalMaterials(): Promise<SurfaceMaterialProduct[]> {
+let loadingMaterials: Promise<SurfaceMaterialProduct[]> | undefined
+export function loadLocalMaterials() {
+  loadingMaterials ??= readLocalMaterials().finally(() => { loadingMaterials = undefined })
+  return loadingMaterials
+}
+
+async function readLocalMaterials(): Promise<SurfaceMaterialProduct[]> {
   const db = await openLibrary()
   try {
-    const records = await new Promise<SurfaceMaterialProduct[]>((resolve, reject) => {
-      const request = db.transaction('materials').objectStore('materials').getAll()
-      request.onsuccess = () => resolve(request.result)
-      request.onerror = () => reject(request.error)
+    // Each record can carry several full-resolution maps. Read one record at
+    // a time so the browser never has to deliver the entire library in one result.
+    return await new Promise<SurfaceMaterialProduct[]>((resolve, reject) => {
+      const records: SurfaceMaterialProduct[] = []
+      const tx = db.transaction('materials')
+      const request = tx.objectStore('materials').openCursor()
+      request.onsuccess = () => {
+        const cursor = request.result
+        if (!cursor) return
+        const record: unknown = cursor.value
+        try { validateLocalMaterial(record); records.push(record) }
+        catch (error) { console.warn('Could not read local material', cursor.key, error) }
+        cursor.continue()
+      }
+      tx.oncomplete = () => resolve(records)
+      tx.onabort = () => reject(tx.error ?? new Error('Could not read the material library.'))
     })
-    return records.filter(record => { try { validateLocalMaterial(record); return true } catch { return false } })
   } finally { db.close() }
+}
+
+/** Restore portable files by material ID. Keep the folder recorded in each file. */
+export async function importLocalMaterialFolder(files: File[], libraryIds: Iterable<string>) {
+  const known = new Set(libraryIds)
+  const imported: SurfaceMaterialProduct[] = []
+  const skippedFiles: string[] = []
+  let existing = 0
+  let storageError: string | undefined
+  const db = await openLibrary()
+  try {
+    for (const file of files) {
+      if (!file.name.toLowerCase().endsWith('.json')) continue
+      let material: SurfaceMaterialProduct
+      try {
+        const parsed: unknown = JSON.parse(await file.text())
+        validateLocalMaterial(parsed)
+        if (known.has(parsed.id)) { existing++; continue }
+        material = await withLocalTextureHashes(parsed)
+      } catch {
+        skippedFiles.push(file.webkitRelativePath || file.name)
+        continue
+      }
+      const added = await new Promise<boolean>((resolve, reject) => {
+        const tx = db.transaction('materials', 'readwrite')
+        const store = tx.objectStore('materials')
+        const check = store.getKey(material.id)
+        check.onsuccess = () => { if (check.result === undefined) store.add(material) }
+        tx.oncomplete = () => resolve(check.result === undefined)
+        tx.onabort = () => reject(tx.error ?? new Error('Could not store the imported materials.'))
+      }).catch(error => {
+        storageError = error instanceof Error ? error.message : 'Browser storage is unavailable.'
+        return undefined
+      })
+      if (added === undefined) break
+      known.add(material.id)
+      if (added) imported.push(material)
+      else existing++
+    }
+  } finally { db.close() }
+  return { imported, existing, skippedFiles, storageError }
 }
 
 export async function saveLocalMaterial(material: SurfaceMaterialProduct) {

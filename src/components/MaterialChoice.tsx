@@ -31,11 +31,12 @@ const textureFields = [
 ] as const
 
 /** Show the effective finish even when it comes from the authored model. */
-export function MaterialChoice({ label, value, materials, original, onChange, textureTransform, onTextureChange }: {
+export function MaterialChoice({ label, value, materials, original, onChange, textureTransform, onTextureChange, scaleOnly = false }: {
   label: string; value: string; materials: SurfaceMaterialProduct[]
   original?: { materialId?: string; color?: string; label?: string; textureScale?: number }
   onChange: (id: string) => void
   textureTransform?: MaterialTextureTransform
+  scaleOnly?: boolean
   onTextureChange?: (field: keyof MaterialTextureTransform, value: number) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -55,6 +56,7 @@ export function MaterialChoice({ label, value, materials, original, onChange, te
     {textured && onTextureChange && <div className="context-material-mapping" role="group" aria-label={`${label} texture mapping`}>
       {textureFields.map(({ field, title, name, fallback }) => {
         const scale = field === 'textureScale'
+        if (scaleOnly && !scale) return null
         const current = textureTransform?.[field] ?? (scale ? original?.textureScale : undefined) ?? fallback
         return <label key={field}>
           <span>{title}</span>

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Box3, Mesh, Raycaster, Vector3, type MeshStandardMaterial } from 'three'
-import { createDoorDesign, DEFAULT_DOOR_GROOVE_COLOR, DOOR_CASING_WIDTH, doorDefinition, doorFrameProfiles, doorPresetPanels, doorStyles, getDoorMaterialIds,
+import { createDoorDesign, createGarageDoorDesign, DEFAULT_DOOR_GROOVE_COLOR, DOOR_CASING_WIDTH, doorDefinition, doorFrameProfiles, doorPresetPanels, doorStyles, getDoorMaterialIds,
   getDoorOpeningSize, getDoorPanelTextureValue, normalizeDoorAngles, spaceDoorPanels, validateDoorDesign, type DoorDesign,
   type DoorFrameProfile } from '../src/doorDesign.ts'
 import { createDoorGeometry, setDoorLeafAngles } from '../src/doorGeometry.ts'
@@ -10,6 +10,24 @@ import { getModelLibraryRoot } from '../src/models/modelLibrarySections.ts'
 import type { FloorLevel } from '../src/types.ts'
 
 const near = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-6)
+
+test('sectional garage doors use their opening dimensions, finish and panel count', () => {
+  const base = createGarageDoorDesign(4.8, 2.1)
+  const door = doorDefinition('garage', 'Garage door', { ...base, garage: { style: 'ribbed', finish: '#384552', sections: 5 } })
+  assert.equal(door.wallMount, 'exterior-door')
+  assert.equal(getModelLibraryRoot(door), 'mine')
+  assert.deepEqual(getDoorOpeningSize(door.doorDesign!), { width: 4.8, height: 2.1 })
+  assert.equal(validateDoorDesign({ ...base, width: 1 }), 'Opening width must be between 1800 and 6500 mm.')
+  const group = createDoorGeometry(door.doorDesign!, .3)
+  const bounds = new Box3().setFromObject(group)
+  near(bounds.min.x, -2.4)
+  near(bounds.min.y, 0)
+  near(bounds.max.x, 2.4)
+  near(bounds.max.y, 2.1)
+  assert.equal(group.children.filter(mesh => /^Garage door section \d/.test(mesh.name)).length, 5)
+  assert.equal(group.children.filter(mesh => mesh.name === 'Garage door rib').length, 15)
+  assert.equal(((group.getObjectByName('Garage door section 1') as Mesh).material as MeshStandardMaterial).color.getHexString(), '384552')
+})
 
 test('oak door presets validate across the supplied leaf widths', () => {
   const initial = createDoorDesign()

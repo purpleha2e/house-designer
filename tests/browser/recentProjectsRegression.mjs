@@ -33,7 +33,7 @@ try {
       :originalFetch(input,options);
     window.alerts=[];window.alert=message=>alerts.push(message);
     window.confirmations=[];window.allowDiscard=true;window.confirm=message=>{confirmations.push(message);return allowDiscard};
-    window.showOpenFilePicker=()=>new Promise(()=>{});
+    window.showOpenFilePicker=undefined;
     window.handleFor=async(name,contents)=>{const root=await navigator.storage.getDirectory();
       const handle=await root.getFileHandle(name,{create:true});const writer=await handle.createWritable();
       await writer.write(contents);await writer.close();return handle};
@@ -165,6 +165,13 @@ try {
   await browser.wait(`document.querySelector('.viewport-caption')?.textContent.includes('Portable')`)
   await openFloorTools()
   await browser.wait(`(${ceilingSelect})?.value==='open'`, 10000)
+  await browser.evaluate(`window.showSaveFilePicker=async()=>{throw Error('Unexpected filename prompt')};
+    const select=${ceilingSelect};select.value='horizontal';select.dispatchEvent(new Event('change',{bubbles:true}))`)
+  await openMenu()
+  await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Save').click()`)
+  await browser.wait(`document.querySelector('.project-load-feedback')?.textContent.includes('Saved Portable.json')`, 15000)
+  assert.equal(await browser.evaluate(`(async()=>{const file=await(await navigator.storage.getDirectory()).getFileHandle('Portable.json');
+    return JSON.parse(await(await file.getFile()).text()).floors[0].ceilingMode})()`), 'horizontal')
 
   const screenshot = await browser.call('Page.captureScreenshot', { format: 'png' })
   writeFileSync(`${output}/menu.png`, Buffer.from(screenshot.data, 'base64'))

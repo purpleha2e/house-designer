@@ -19,6 +19,7 @@ import { MAX_WALL_HEIGHT_METERS } from '../wallGeometry'
 import { roofSurfaceTargetsMatch } from '../roofMaterialAssignments'
 import { updateModelTransformField } from '../modelTransformFields'
 import { MaterialChoice } from './MaterialChoice'
+import { StoneLedgeFields } from './StoneLedgeFields'
 import { getModelMaterialTextureTransform } from '../modelMaterialOverrides'
 import { canMountObjectOnWall, fitWallMountedObject, getWallMountedObjectPlacement, isWallMountedDecoration, resolveWallCabinetPlacement } from '../modelPlacement'
 import { getStairFinish, stairParts } from '../stairDesign'
@@ -237,7 +238,7 @@ export function ContextPanel({
     selectedModel?.definition.objectType === 'stairs'
   const selectedModelIsDormer = selectedModel?.definition.roofMount === 'dormer'
   const selectedModelIsDormerWindow = Boolean(selectedModel?.model.dormerAttachment)
-  const selectedModelIsWindow = selectedModel?.definition.wallMount === 'window'
+  const selectedModelIsWindow = selectedModel?.definition.wallMount === 'window' && !selectedModel.model.bayWindow
   const attachedDormerWindow = selectedModelIsDormer && selectedModel
     ? floors.flatMap(floor => floor.models).find(model => model.dormerAttachment?.dormerId === selectedModel.model.id) : undefined
   const dormerAssembly = selectedModelIsDormer && selectedModel ? createDormerStructuralAssembly({
@@ -387,7 +388,8 @@ export function ContextPanel({
     const { model } = selectedModel
     const transform = getModelMaterialTextureTransform(model.materialTextureTransforms, regionId)
     return <MaterialChoice key={`${model.id}:${regionId}`} label={label} value={model.materialOverrides?.[regionId] ?? ''}
-      materials={surfaceMaterials} original={original} textureTransform={transform}
+      materials={regionId === 'hd_image' ? surfaceMaterials : surfaceMaterials.filter(material => !material.videoClip)}
+      original={original} textureTransform={transform}
       onChange={id => updateModelMaterialOverride(regionId, id)}
       onTextureChange={(field, value) => onUpdateModel(model.id, {
         materialTextureTransforms: { ...model.materialTextureTransforms, [regionId]: { ...transform, [field]: value } },
@@ -519,6 +521,12 @@ export function ContextPanel({
             </dd>
           </div>
         ) : null}
+        {selectedModel && ((selectedModelIsWindow && !selectedModel.definition.windowDesign) ||
+          (selectedModelIsDormer && selectedModel.model.dormerWindowOpenings === undefined && !attachedDormerWindow)) &&
+          <div className="context-field context-model-material"><dt>Stone ledge</dt><dd className="context-stone-ledge">
+            <StoneLedgeFields ledge={selectedModel.model.stoneLedge} materials={surfaceMaterials}
+              onChange={stoneLedge => onUpdateModel(selectedModel.model.id, { stoneLedge })} />
+          </dd></div>}
         {selectedModel?.definition.materialRegions?.map(region => {
           const part = stairParts.find(part => region.id === `stairs_${part}`)
           const kitchen = selectedModel.definition.kitchenUnitDesign
@@ -605,8 +613,18 @@ export function ContextPanel({
             <dd>{selectedRoom.detectedRoom.area.toFixed(2)} m2</dd>
           </div>
         ) : null}
+        {selectedModel?.model.bayWindow && <div className="context-field">
+          <dt>Cill above floor</dt>
+          <dd><input key={`${selectedModel.model.id}:${selectedModel.model.wallOpeningBottom}`} aria-label="Bay cill above floor"
+            type="number" step=".01" defaultValue={selectedModel.model.wallOpeningBottom ?? .9}
+            onBlur={event => {
+              const bottom = event.currentTarget.valueAsNumber
+              event.currentTarget.value = String(selectedModel.model.wallOpeningBottom ?? .9)
+              if (Number.isFinite(bottom)) onUpdateModel(selectedModel.model.id, { wallOpeningBottom: bottom })
+            }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /><span>m</span></dd>
+        </div>}
         <div className={selectedModelIsDormer ? 'context-field' : undefined}>
-          <dt>{selectedModelIsDormer ? 'Width' : 'Length'}</dt>
+          <dt>{selectedModel?.model.bayWindow ? 'Front width' : selectedModelIsDormer ? 'Width' : 'Length'}</dt>
           <dd>
             {selectedModelIsDormer ? <>
               <input aria-label="Dormer width" type="text" inputMode="decimal"
@@ -969,7 +987,7 @@ export function ContextPanel({
                   className="context-danger-action"
                   onClick={() => onDeleteModel(selectedModel.model.id)}
                 >
-                  Delete
+                  Delete object(s)
                 </button>
               </dd>
             </div>

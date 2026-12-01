@@ -29,6 +29,19 @@ test('local material files reject session URLs and external resources that canno
   assert.throws(() => validateLocalMaterial({ ...material('test'), pbr: { normalStrength: NaN } }), /setting/)
 })
 
+test('a movie assigned to an Image slot travels in the saved house with its material', () => {
+  const video = { ...material('screen'), videoClip: {
+    name: 'loop.webm', dataUrl: 'data:video/webm;base64,YWJj', sha256: 'a'.repeat(64),
+  } }
+  const project = { floors: [{ models: [{ materialOverrides: { hd_image: video.id } }] }] }
+  const restored = JSON.parse(JSON.stringify(collectLocalMaterialDefinitions(project, [material('unused'), video])))
+  restored.forEach(validateLocalMaterial)
+  assert.deepEqual(restored, [video])
+  for (const dataUrl of ['blob:http://localhost/clip', 'https://example.invalid/clip.mp4', 'data:video/mpeg;base64,YWJj']) {
+    assert.throws(() => validateLocalMaterial({ ...video, videoClip: { ...video.videoClip, dataUrl } }), /embedded MP4 or WebM/)
+  }
+})
+
 test('reusing a validated image never bypasses changed image bytes, hashes or material settings', () => {
   const value = material('cached')
   validateLocalMaterial(value); validateLocalMaterial(value)

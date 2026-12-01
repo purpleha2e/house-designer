@@ -687,8 +687,8 @@ export function LeftToolRail({
               <button type="button" onClick={onAddEmptyFloor}>
                 Add empty floor
               </button>
-              <button type="button" disabled={floors.length <= 1} onClick={onDeleteFloor}>
-                Delete current floor
+              <button type="button" title="Delete the current floor" disabled={floors.length <= 1} onClick={onDeleteFloor}>
+                Delete object(s)
               </button>
             </>
           ) : null}

@@ -8,6 +8,9 @@ import type { SceneSnapshot, SceneSource } from '../assistant/scene.ts'
 import type { FloorLevel } from '../types.ts'
 import { bounds, transformedFrame } from '../assistant/planGeometry.ts'
 import { extensionDesignSteps, readDimensionedExtension, requestsExtensionLayout, requestsSecondStorey } from '../assistant/extensionBrief.ts'
+import { FloorPlanImport } from './FloorPlanImport.tsx'
+import { buildImportedOpeningFit } from '../assistant/floorPlanImport.ts'
+import { modelsById } from '../models/modelLibrary.ts'
 import './DesignAssistant.css'
 
 type ProposalSet = { options: DesignOption[]; floors: FloorLevel[]; revision: string; floorChoice: 'current' | 'upstairs'; extensionBrief?: string }
@@ -19,6 +22,7 @@ type Props = {
   open: boolean
   onClose: () => void
   floors: FloorLevel[]
+  activeFloorId: string
   revision: string
   captureSource: () => SceneSource
   onPreview: Preview
@@ -67,6 +71,8 @@ export function DesignAssistant(props: Props) {
   const [usage, setUsage] = useState<AgentTokenUsage | null>(null)
   const [report, setReport] = useState<AgentReport | null>(null)
   const [retryRequest, setRetryRequest] = useState<RetryRequest | null>(null)
+  const [importOpen, setImportOpen] = useState(false)
+  const [openingFit, setOpeningFit] = useState<{ option: DesignOption; floors: FloorLevel[]; revision: string } | null>(null)
   const pending = useRef<AbortController | null>(null)
   const latest = useRef(props)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -98,7 +104,7 @@ export function DesignAssistant(props: Props) {
   useEffect(() => {
     const element = transcript.current
     if (element) element.scrollTop = element.scrollHeight
-  }, [history, open, busy])
+  }, [history, open, busy, importOpen, openingFit])
 
   const append = (text: string) => setHistory(turns => [...turns.slice(-23), { role: 'assistant', text }])
   const choose = (group: ProposalSet, index: number) => {
@@ -284,11 +290,68 @@ export function DesignAssistant(props: Props) {
   }
 
   if (!open) return null
+  const activeFloor = floors.find(floor => floor.id === props.activeFloorId)
+  const closeOpeningFit = () => {
+    setOpeningFit(null)
+    props.onPreview(null, floors, revision)
+  }
+  if (openingFit) {
+    const { option, floors: basis } = openingFit
+    const count = option.edits.models.length
+    const fitted = `${count} ${count === 1 ? 'opening' : 'openings'}`
+    const currentFit = basis === floors && revision === openingFit.revision && option.proposal.floorId === activeFloor?.id
+    return <aside className="design-assistant" aria-label="Fit imported openings">
+      <header className="design-assistant-header">
+        <div><h2>Fit imported openings</h2><p>{option.proposal.floorName}</p></div>
+        <button type="button" className="design-assistant-close" onClick={closeOpeningFit} aria-label="Discard opening preview">×</button>
+      </header>
+      <section className="design-assistant-proposal">
+        <p>{currentFit ? `${fitted} fitted in the 2D preview.` : 'The floor changed. Open a new preview to fit its current cutouts.'}</p>
+        {currentFit && option.proposal.warnings.map(warning => <p key={warning} className="design-assistant-warnings">{warning}</p>)}
+        <div className="design-assistant-actions">
+          <button type="button" onClick={closeOpeningFit}>Discard</button>
+          <button type="button" className="design-assistant-primary" disabled={!currentFit} onClick={() => {
+            if (!props.onApply(option.proposal, option.edits, basis)) {
+              closeOpeningFit()
+              append('The floor changed before the openings could be applied.')
+              return
+            }
+            setOpeningFit(null)
+            append(`I fitted ${fitted} on ${option.proposal.floorName}. Undo reverses the changes in one step.`)
+          }}>Apply openings</button>
+        </div>
+      </section>
+    </aside>
+  }
+  if (importOpen && activeFloor) return <FloorPlanImport floor={activeFloor} floors={floors} revision={revision} live={modes.live}
+    captureSource={props.captureSource} onApply={props.onApply} onPreview={props.onPreview}
+    onClose={() => setImportOpen(false)} onImported={() => {
+      setImportOpen(false)
+      append(`I imported the floor plan into ${activeFloor.name}. Undo removes the import in one step.`)
+    }} />
   return <aside className="design-assistant" aria-label="AI Design Assistant">
     <header className="design-assistant-header">
       <div><h2>AI Design Assistant</h2><p>{floors.find(floor => floor.id === current?.floorId)?.name ?? (mode === 'live' ? 'House design' : 'Upstairs layout')}</p></div>
       <button type="button" className="design-assistant-close" onClick={props.onClose} aria-label="Collapse AI Design Assistant">×</button>
     </header>
+    <div className="design-assistant-import-action">
+      <button type="button" disabled={!!busy || !activeFloor} onClick={() => {
+        setProposals(null)
+        setRetryRequest(null)
+        props.onPreview(null, floors, revision)
+        setImportOpen(true)
+      }}>Import floor plan</button>
+      {activeFloor?.walls.some(wall => wall.openings?.some(opening => opening.unfitted)) &&
+        <button type="button" disabled={!!busy} onClick={() => {
+          const { projectId } = props.captureSource()
+          const result = buildImportedOpeningFit({ floor: activeFloor, models: modelsById, projectId, revision, id: `opening-fit-${crypto.randomUUID()}` })
+          if (!result.option) { append(result.issue); return }
+          setProposals(null)
+          setRetryRequest(null)
+          setOpeningFit({ option: result.option, floors, revision })
+          props.onPreview(result.option, floors, revision)
+        }}>Fit imported openings</button>}
+    </div>
     <div className="design-assistant-scroll">
       <div className="design-assistant-messages" ref={transcript} aria-label="Conversation" aria-live="polite">
         {!history.length && <div className="design-assistant-message assistant">

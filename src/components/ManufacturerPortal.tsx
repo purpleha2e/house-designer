@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { materialVariationMetadataDefaults } from '../materials/proceduralVariation'
 import { PortalRequestError, portalRequest, readPortalToken, setPortalToken, type PortalSession } from '../assetPortalClient'
-import { addGeneratedModelPreview, getModelUploadChoices } from '../models/modelUpload'
+import { addGeneratedModelPreview } from '../models/modelUpload'
+import { materialLabelChoices as catalogueLabelChoices } from '../materials/materialCatalogueMetadata'
 import { ModelUploadFields } from './ModelUploadFields'
 
 type PortalManufacturer = {
@@ -230,8 +231,8 @@ export function ManufacturerPortal({
     () => allAssets.filter((asset) => asset.assetKind === assetListKind),
     [allAssets, assetListKind],
   )
-  const modelUploadChoices = useMemo(() => getModelUploadChoices(allAssets.filter(asset => asset.assetKind === 'model')
-    .map(asset => ({ category: asset.category || asset.metadata.category, brand: asset.metadata.brand }))), [allAssets])
+  const modelBrands = useMemo(() => catalogueLabelChoices(allAssets.filter(asset => asset.assetKind === 'model')
+    .map(asset => asset.metadata.brand)), [allAssets])
 
   const requestAssets = useCallback(() =>
     portalRequest<{ manufacturers: PortalAssetGroup[] }>('/api/portal/assets', { token }), [token])
@@ -534,7 +535,7 @@ export function ManufacturerPortal({
             </header>
 
             {assetKind === 'model' ? <ModelUploadFields key={editingAsset?.id ?? modelFormVersion} metadata={metadata}
-              setMetadata={setMetadata} choices={modelUploadChoices} editing={!!editingAsset} /> : <>
+              setMetadata={setMetadata} brands={modelBrands} editing={!!editingAsset} /> : <>
             <div className="portal-form-grid">
               <label>
                 Product name
@@ -867,10 +868,10 @@ export function ManufacturerPortal({
                         <dt>SKU</dt>
                         <dd>{metadataValue(asset, 'sku')}</dd>
                       </div>
-                      <div>
+                      {asset.assetKind === 'material' && <div>
                         <dt>Category</dt>
                         <dd>{asset.category || metadataValue(asset, 'category')}</dd>
-                      </div>
+                      </div>}
                       {asset.assetKind === 'model' ? (
                         <>
                           {asset.metadata.brand?.trim() && <div><dt>Brand</dt><dd>{asset.metadata.brand}</dd></div>}

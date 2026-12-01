@@ -1,5 +1,5 @@
 import type { LayoutPriority, Requirements, RoomFunction } from './intent.ts'
-import type { FloorLevel, Point, Room, Wall, PlacedModel } from '../types.ts'
+import type { FloorLevel, GroundImage, Point, Room, Wall, PlacedModel } from '../types.ts'
 import type { ModelDefinition } from '../models/modelLibrary.ts'
 import type { ToolArguments } from './architecturalTools.ts'
 
@@ -38,7 +38,7 @@ export type WindowExclusion = NonNullable<FloorLevel['assistantWindowExclusion']
 
 export type DesignProposal = {
   version: 1; id: string; projectId: string; sourceRevision: string; floorId: string; floorName: string;
-  method?: 'agent' | 'room-redesign' | 'stair-placement' | 'extension' | 'coordinated' | 'model-variants';
+  method?: 'agent' | 'room-redesign' | 'stair-placement' | 'extension' | 'coordinated' | 'model-variants' | 'plan-import' | 'opening-fit';
   coordinated?: ToolArguments<'compose_two_storey_layout'>;
   extensionBasis?: ExtensionBasis;
   redesign?: RoomRedesign;
@@ -46,7 +46,7 @@ export type DesignProposal = {
   narrative?: { title: string; explanation: string; advantages: string[]; compromises: string[] };
   workspaceSignature: string; stairId: string; requirements: Requirements; priority: LayoutPriority;
   assumptions: string[]; rooms: ProposedRoom[]; operations: DesignOperation[];
-  validation: { passed: true; checks: string[] }; warnings: string[]; tradeoff: string;
+  validation: { passed: boolean; checks: string[] }; warnings: string[]; tradeoff: string;
   preserved: { wallIds: string[]; openingIds: string[]; stairId: string; stairOpenings: Point[][] };
   metrics: { smallestBedroom: number; bedroomArea: number; bathroomArea: number; landingArea: number;
     circulationWidth: number; daylitBedrooms: number; landingDaylight: boolean; usableArea: number };
@@ -56,8 +56,9 @@ export type DesignProposal = {
 
 export type PlanningResult = { proposals: DesignProposal[]; message: string }
 export type FloorChanges = { walls: Wall[]; models: PlacedModel[]; rooms: Room[]; removedWallIds?: string[]; removedModelIds?: string[];
-  windowExclusion?: WindowExclusion; floorFootprints?: Point[][]; modelVariants?: ModelVariantChange[] }
+  windowExclusion?: WindowExclusion; floorFootprints?: Point[][]; modelVariants?: ModelVariantChange[]; groundImage?: GroundImage }
 export type FloorEdits = FloorChanges & {
+  modelDefinitions?: ModelDefinition[]
   stair?: { definition: ModelDefinition; upperFloorId: string; openings: Point[][] }
   overlays?: Record<string, Pick<DesignProposal, 'operations' | 'rooms' | 'preserved'>>
   additionalFloors?: Array<{ floorId: string; edits: FloorChanges }>
@@ -93,6 +94,7 @@ export function materializeFloorEdits(floor: FloorLevel, edits: FloorChanges): F
     .concat(edits.walls.filter(wall => !existingWallIds.has(wall.id)))
   return { ...floor, walls, rooms: edits.rooms, assistantWindowExclusion: edits.windowExclusion ?? floor.assistantWindowExclusion,
     ...(edits.floorFootprints && { floorFootprints: edits.floorFootprints }),
+    ...(edits.groundImage && { groundImage: edits.groundImage }),
     models: [...floor.models.filter(model => !removedModels.has(model.id)), ...edits.models] }
 }
 

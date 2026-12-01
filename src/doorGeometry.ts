@@ -5,6 +5,8 @@ import { DEFAULT_DOOR_GROOVE_COLOR, DOOR_CASING_WIDTH, DOOR_LEAF_FLOOR_GAP, getD
   type DoorAngles, type DoorDesign, type DoorFrameProfile } from './doorDesign.ts'
 import { kitchenHandleFinishes } from './kitchenUnitDesign.ts'
 import type { MaterialTextureTransform } from './types.ts'
+import { mapGrain } from './timberGrain.ts'
+import { createGarageDoorGeometry } from './garageDoorGeometry.ts'
 
 let oakTexture: DataTexture | undefined
 function getOakTexture() {
@@ -63,24 +65,6 @@ function plankRecess(panel: Rect, leaf: Rect, margin: number): Rect {
   const right = Math.min(leaf.x + leaf.w - edge, panel.x + panel.w + margin)
   const top = Math.min(leaf.y + leaf.h - edge, panel.y + panel.h + margin)
   return { x, y, w: right - x, h: top - y }
-}
-
-function mapGrain(geometry: BufferGeometry, horizontal: boolean, phase: number, mapping?: MaterialTextureTransform) {
-  const positions = geometry.getAttribute('position'), normals = geometry.getAttribute('normal'), uvs = geometry.getAttribute('uv')
-  const rotation = ((mapping?.textureRotation ?? 0) % 360) * Math.PI / 180
-  const cos = Math.cos(rotation), sin = Math.sin(rotation)
-  const scale = mapping?.textureScale ?? 1
-  for (let index = 0; index < positions.count; index++) {
-    const x = positions.getX(index), y = positions.getY(index), z = positions.getZ(index)
-    const across = horizontal ? y : x, along = horizontal ? x : y
-    const normalAcross = horizontal ? normals.getY(index) : normals.getX(index)
-    const normalAlong = horizontal ? normals.getX(index) : normals.getY(index)
-    const endGrain = Math.abs(-normalAcross * sin + normalAlong * cos) > .8
-    const narrow = across * cos + along * sin + (endGrain ? 0 : z)
-    const length = endGrain ? z : -across * sin + along * cos
-    uvs.setXY(index, narrow / (.43 * scale) + phase * .137, length / (1.8 * scale) + phase * .063)
-  }
-  return geometry
 }
 
 function frameFace(style: DoorFrameProfile, jambWidth: number, innerDepth: number, wallFace: number, projection: number) {
@@ -209,6 +193,7 @@ function detailedRaisedPanel(width: number, height: number, thickness: number) {
 }
 
 export function setDoorLeafAngles(group: Group, design: DoorDesign, angles: DoorAngles) {
+  if (design.garage) return
   for (let index = 0; index < design.leafCount; index++) {
     const leaf = group.getObjectByName(`door-leaf-${index}`)
     if (leaf) leaf.rotation.y = getDoorSwingSign(design, index) * angles[index] * Math.PI / 180
@@ -216,6 +201,7 @@ export function setDoorLeafAngles(group: Group, design: DoorDesign, angles: Door
 }
 
 export function createDoorGeometry(design: DoorDesign, wallThickness = .1, instanceDepthScale = 1) {
+  if (design.garage) return createGarageDoorGeometry(design, instanceDepthScale)
   const group = new Group()
   const wood = new MeshStandardMaterial({ name: 'hd_oak', map: getOakTexture(), color: '#ffffff', roughness: .51 })
   const frame = wood.clone()

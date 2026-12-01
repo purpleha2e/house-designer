@@ -11,6 +11,8 @@ export type DoorPanelDetail = keyof typeof doorPanelDetails
 export const DEFAULT_DOOR_GROOVE_COLOR = '#80613f'
 export type DoorPanel = { left: number; bottom: number; width: number; height: number } & MaterialTextureTransform
 export type DoorAngles = [number, number]
+export type GarageDoorStyle = 'smooth' | 'ribbed'
+export type GarageDoorOptions = { style: GarageDoorStyle; sections: number; finish: string }
 export type DoorDesign = {
   width: number
   height: number
@@ -31,6 +33,7 @@ export type DoorDesign = {
   frameMaterialId?: string | null
   handleFinish: keyof typeof kitchenHandleFinishes
   handleHeight?: number
+  garage?: GarageDoorOptions
 }
 
 export const doorDimensionFields = [
@@ -103,6 +106,20 @@ export function createDoorDesign(): DoorDesign {
     panels: doorPresetPanels('vertical'), handleFinish: 'brushed-silver', handleHeight: 1 }
 }
 
+export const garageDoorDimensions = [
+  { key: 'width', label: 'Opening width', min: 1.8, max: 6.5 },
+  { key: 'height', label: 'Opening height', min: 1.8, max: 3.3 },
+] as const
+export const garageDoorMaterialRegions = [
+  { id: 'hd_panel', label: 'Door panels', sourceMaterialNames: ['hd_panel'] },
+  { id: 'hd_frame', label: 'Surround', sourceMaterialNames: ['hd_frame'] },
+]
+
+export function createGarageDoorDesign(width = 2.4, height = 2.1): DoorDesign {
+  return { ...createDoorDesign(), width, height, thickness: .045, jambWidth: .065, panels: [],
+    garage: { style: 'smooth', sections: 4, finish: '#505762' } }
+}
+
 export const DOOR_CASING_WIDTH = .036
 export const DOOR_MAX_ANGLE = 110
 export const DOOR_LEAF_FLOOR_GAP = .009
@@ -135,6 +152,7 @@ function validDoorTexture(transform: MaterialTextureTransform | undefined) {
 }
 
 export function getDoorOpeningSize(design: DoorDesign) {
+  if (design.garage) return { width: design.width, height: design.height }
   return { width: design.width * design.leafCount + 2 * design.jambWidth + .006 + (design.leafCount - 1) * .004,
     height: design.height + design.jambWidth + .012 }
 }
@@ -165,6 +183,20 @@ export function getDoorSwingSign(design: DoorDesign, index: number) {
 export function validateDoorDesign(value: unknown) {
   if (!value || typeof value !== 'object') return 'A door design is required.'
   const design = value as DoorDesign
+  if (design.garage !== undefined) {
+    const options = design.garage
+    if (!options || !['smooth', 'ribbed'].includes(options.style) ||
+      !Number.isInteger(options.sections) || options.sections < 3 || options.sections > 8 ||
+      !/^#[0-9a-f]{6}$/i.test(options.finish)) return 'Choose a valid garage door style, section count and finish.'
+    for (const { key, label, min, max } of [...garageDoorDimensions,
+      { key: 'thickness', label: 'Panel depth', min: .03, max: .08 } as const,
+      { key: 'jambWidth', label: 'Surround width', min: .035, max: .15 } as const]) {
+      if (!Number.isFinite(design[key]) || design[key] < min || design[key] > max) {
+        return `${label} must be between ${Math.round(min * 1000)} and ${Math.round(max * 1000)} mm.`
+      }
+    }
+    return null
+  }
   for (const { key, label, min, max } of doorDimensionFields) {
     if (!Number.isFinite(design[key]) || design[key] < min || design[key] > max) {
       return `${label} must be between ${Math.round(min * 1000)} and ${Math.round(max * 1000)} mm.`
@@ -200,14 +232,23 @@ export function validateDoorDesign(value: unknown) {
   return null
 }
 
-export function doorDefinition(id: string, name: string, design: DoorDesign): ModelDefinition {
+export function doorDefinition(id: string, name: string, design: DoorDesign,
+  mount: 'interior-door' | 'exterior-door' | 'patio-door' = 'interior-door'): ModelDefinition {
   const error = validateDoorDesign(design)
   if (error) throw new Error(error)
   const opening = getDoorOpeningSize(design)
+  if (design.garage) {
+    const depth = design.thickness
+    return { id, name: name.trim() || 'Garage door', category: 'My doors', objectType: 'exterior-door', wallMount: 'exterior-door',
+      shape: 'box', color: design.garage.finish, width: opening.width, depth, height: opening.height,
+      openingWidth: opening.width, doorLeafCount: 1, doorDesign: structuredClone(design),
+      localBounds: { minX: -opening.width / 2, maxX: opening.width / 2, minZ: -depth / 2, maxZ: depth / 2 },
+      tags: ['garage', 'sectional', design.garage.style], materialRegions: garageDoorMaterialRegions }
+  }
   const width = opening.width + DOOR_CASING_WIDTH * 2
   const depth = .1 + design.frameProjection * 2
-  return { id, name: name.trim() || 'Oak door', category: 'My doors', objectType: 'interior-door',
-    wallMount: 'interior-door', shape: 'box', color: '#c99e68', width, depth, height: opening.height,
+  return { id, name: name.trim() || 'Oak door', category: 'My doors', objectType: mount,
+    wallMount: mount, shape: 'box', color: '#c99e68', width, depth, height: opening.height,
     openingWidth: opening.width, doorLeafCount: design.leafCount, doorDesign: structuredClone(design),
     localBounds: { minX: -width / 2, maxX: width / 2, minZ: -depth / 2, maxZ: depth / 2 },
     tags: ['oak', doorStyles[design.style].toLowerCase()], materialRegions: doorMaterialRegions,

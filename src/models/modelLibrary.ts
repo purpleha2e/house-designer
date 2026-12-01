@@ -1,5 +1,5 @@
 import type { WindowDesign } from '../windowDesign'
-import { doorMaterialRegions, type DoorDesign } from '../doorDesign'
+import { doorMaterialRegions, garageDoorMaterialRegions, type DoorDesign } from '../doorDesign'
 import { getPictureFrameMaterialRegions, type PictureFrameDesign } from '../pictureFrameDesign'
 import { getKitchenUnitBounds, getKitchenUnitMaterialRegions, type KitchenUnitDesign } from '../kitchenUnitDesign'
 import { parametricStairMaterialRegions, type StairDesign } from '../stairDesign'
@@ -313,6 +313,9 @@ const discoveredModels: ModelDefinition[] = Object.entries(discoveredModelFiles)
   },
 )
 
+const bundledWindowIds = new Set(discoveredModels.filter(model => model.wallMount === 'window').map(model => model.id))
+export const isBundledWindow = (model: ModelDefinition) => bundledWindowIds.has(model.id)
+
 const builtInModels: ModelDefinition[] = [
   {
     id: 'dormer-window',
@@ -442,7 +445,8 @@ export function registerRuntimeModels(models: ModelDefinition[]) {
       ...(model.kitchenUnitDesign && { localBounds: getKitchenUnitBounds(model.kitchenUnitDesign) }),
       materialRegions:
         model.stairDesign ? parametricStairMaterialRegions : model.pictureFrameDesign ? getPictureFrameMaterialRegions(model.pictureFrameDesign) :
-        model.kitchenUnitDesign ? getKitchenUnitMaterialRegions(model.kitchenUnitDesign) : model.doorDesign ? doorMaterialRegions :
+        model.kitchenUnitDesign ? getKitchenUnitMaterialRegions(model.kitchenUnitDesign) :
+        model.doorDesign ? (model.doorDesign.garage ? garageDoorMaterialRegions : doorMaterialRegions) :
         normalizeArtworkMaterialRegions(model.materialRegions ?? existingModel?.materialRegions ??
           (model.objectType === 'stairs' ? stairMaterialRegions : undefined), model.objectType ?? existingModel?.objectType),
     }

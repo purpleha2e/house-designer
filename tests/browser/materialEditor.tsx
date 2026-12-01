@@ -17,7 +17,7 @@ declare global {
 window.materialPreviewState = () => [..._roots.values()][0]?.store.getState()
 function Harness() {
   const [materials, setMaterials] = useState(initial)
-  return <MaterialEditor materials={materials} onClose={() => {}} onSave={async material => {
+  return <MaterialEditor materials={materials} onClose={() => {}} onImported={added => setMaterials(current => [...current, ...added])} onSave={async material => {
     await saveLocalMaterial(material)
     setMaterials(values => [...values.filter(value => value.id !== material.id), material])
     window.materialEditorSaved = material

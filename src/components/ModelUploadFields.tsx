@@ -1,5 +1,5 @@
 import type { Dispatch, InputHTMLAttributes, SetStateAction } from 'react'
-import { openingObjectTypes, type getModelUploadChoices } from '../models/modelUpload'
+import { openingObjectTypes } from '../models/modelUpload'
 import { CatalogueSelect } from './CatalogueSelect'
 
 const objectTypes = [
@@ -9,10 +9,10 @@ const objectTypes = [
   ['structural', 'Structural'], ['other', 'Other'],
 ] as const
 
-export function ModelUploadFields({ metadata, setMetadata, choices, editing, personal }: {
+export function ModelUploadFields({ metadata, setMetadata, brands, editing, personal }: {
   metadata: Record<string, string>
   setMetadata: Dispatch<SetStateAction<Record<string, string>>>
-  choices: ReturnType<typeof getModelUploadChoices>
+  brands: string[]
   editing?: boolean
   personal?: boolean
 }) {
@@ -26,9 +26,7 @@ export function ModelUploadFields({ metadata, setMetadata, choices, editing, per
     <div className="portal-form-grid">
       {textField('productName', 'Product name', { required: true })}
       {textField('sku', 'SKU')}
-      <CatalogueSelect label="Category" name="category" emptyLabel="No category" options={choices.category}
-        value={metadata.category ?? ''} onChange={value => setField('category', value)} />
-      <CatalogueSelect label="Brand" name="brand" emptyLabel="No brand" options={choices.brand}
+      <CatalogueSelect label="Brand" name="brand" emptyLabel="No brand" options={brands}
         value={metadata.brand ?? ''} onChange={value => setField('brand', value)} />
       <label>Object type
         <select name="objectType" value={metadata.objectType ?? ''} onChange={event => {

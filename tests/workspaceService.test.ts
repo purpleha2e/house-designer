@@ -6,12 +6,104 @@ import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createWorkspaceService } from '../server/workspace-service.ts'
 import { createLocalWorkspaceObjects } from '../server/workspace-store.ts'
+import sharp from 'sharp'
+import { createFloorPlanTracer } from '../server/floor-plan-trace.ts'
+import { requestFloorPlanTrace } from '../src/assistant/assistantClient.ts'
 
 const origin = 'http://editor.example.test'
 const password = 'correct horse battery staple'
 const project = JSON.stringify({ floors: [{ id: 'ground', walls: [] }] })
 const material = JSON.stringify({ id: 'local-material-test', manufacturer: 'My materials',
   category: 'wall-covering', productName: 'Private brick', pbr: { baseColor: '#a53c25', roughness: .7 } })
+
+test('floor plan tracing validates the image and sends it in a single structured request', async () => {
+  const trace = { walls: [{ start: { x: .1, y: .1 }, end: { x: .9, y: .1 }, kind: 'external' }],
+    openings: [{ wallIndex: 0, kind: 'door', doorLeaves: 2, start: .2, end: .4 }],
+    labels: [{ point: { x: .55, y: .65 }, name: 'Lounge' }] }
+  const modelTrace = { walls: [[100, 100, 900, 100, 1]],
+    openings: [[0, 200, 400, 2]], labels: [{ x: 550, y: 650, name: 'Lounge' }] }
+  let calls = 0
+  const provider = createFloorPlanTracer('test-key', 'gpt-6.2-sol', async (url, init) => {
+    calls++
+    assert.equal(url, 'https://api.openai.com/v1/responses')
+    const request = JSON.parse(String(init?.body))
+    assert.equal(request.model, 'gpt-6.2-sol')
+    assert.equal(request.store, false)
+    assert.equal(request.reasoning.effort, 'low')
+    assert.equal(request.text.format.strict, true)
+    assert.deepEqual(request.text.format.schema.properties.openings.items.items, { type: 'integer' })
+    assert.equal(request.input.length, 1)
+    const image = request.input[0].content.find((item: { type: string }) => item.type === 'input_image')
+    assert.match(image.image_url, /^data:image\/jpeg;base64,/)
+    return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(modelTrace) }] }] })
+  })
+  const f = await fixture({ floorPlanTracer: provider })
+  try {
+    const bytes = await sharp({ create: { width: 400, height: 300, channels: 3, background: '#fff' } }).jpeg().toBuffer()
+    const submit = (image: string, accept = 'application/json') => f.api('/assistant/floor-plan', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: accept }, body: JSON.stringify({ image }) })
+    assert.equal((await submit('data:image/jpeg;base64,abc=')).status, 400)
+    assert.equal(calls, 0)
+    const response = await submit(`data:image/jpeg;base64,${bytes.toString('base64')}`)
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), trace)
+    assert.equal(calls, 1)
+    const stream = await submit(`data:image/jpeg;base64,${bytes.toString('base64')}`, 'application/x-ndjson')
+    assert.match(stream.headers.get('content-type') ?? '', /application\/x-ndjson/)
+    const events = (await stream.text()).trim().split('\n').map(line => JSON.parse(line))
+    assert.deepEqual(events, [{ type: 'heartbeat' }, { type: 'result', trace }])
+    assert.equal(calls, 2)
+  } finally { await f.cleanup() }
+})
+
+test('floor plan imports use a separate lower-cost model by default and accept an explicit override', async t => {
+  const realFetch = globalThis.fetch
+  const models: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    if (url !== 'https://api.openai.com/v1/responses') return realFetch(url, init)
+    models.push(JSON.parse(String(init?.body)).model)
+    return Response.json({ status: 'completed', output: [{ type: 'message', content: [
+      { type: 'output_text', text: '{"walls":[],"openings":[],"labels":[]}' },
+    ] }] })
+  })
+  const bytes = await sharp({ create: { width: 32, height: 32, channels: 3, background: '#fff' } }).jpeg().toBuffer()
+  const body = JSON.stringify({ image: `data:image/jpeg;base64,${bytes.toString('base64')}` })
+  for (const floorPlanModel of [undefined, 'gpt-6-luna']) {
+    const f = await fixture({ agent: { credentials: { apiKey: 'test-key', model: 'gpt-6.2-sol' } }, floorPlanModel })
+    try {
+      const response = await f.api('/assistant/floor-plan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body })
+      assert.equal(response.status, 200)
+      assert.deepEqual(await response.json(), { walls: [], openings: [], labels: [] })
+    } finally { await f.cleanup() }
+  }
+  assert.deepEqual(models, ['gpt-6.1-terra', 'gpt-6-luna'])
+})
+
+test('floor plan streaming forwards provider timeouts and honours cancellation while reading the provider body', async t => {
+  const bodyRead = Promise.withResolvers<void>()
+  const tracer = createFloorPlanTracer('test-key', 'test-model', async () =>
+    new Response(new ReadableStream({ pull() { bodyRead.resolve() } }, { highWaterMark: 0 })))
+  const controller = new AbortController()
+  const stalled = tracer('data:image/jpeg;base64,YQ==', controller.signal)
+  await bodyRead.promise
+  controller.abort(new DOMException('Cancelled', 'AbortError'))
+  await assert.rejects(stalled, { name: 'AbortError' })
+
+  const f = await fixture({ floorPlanTracer: async () => { throw new DOMException('Timed out', 'TimeoutError') } })
+  try {
+    const bytes = await sharp({ create: { width: 32, height: 32, channels: 3, background: '#fff' } }).jpeg().toBuffer()
+    const image = `data:image/jpeg;base64,${bytes.toString('base64')}`
+    const original = globalThis.fetch
+    const request = t.mock.method(globalThis, 'fetch', original)
+    request.mock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/workspace/assistant/floor-plan') return f.api('/assistant/floor-plan', init)
+      return original(url, init)
+    })
+    try {
+      await assert.rejects(requestFloorPlanTrace(image, new AbortController().signal), /OpenAI reached the floor plan tracing time limit/)
+    } finally { request.mock.restore() }
+  } finally { await f.cleanup() }
+})
 
 test('saving a cloud design overwrites its stable ID without duplicate storage and preserves ownership', async () => {
   const f = await fixture({ quotaBytes: Buffer.byteLength(project) + 20 })

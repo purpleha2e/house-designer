@@ -1175,17 +1175,10 @@ function cleanFloorPolygon(points: Point[]) {
   })
 }
 
-export function buildRoomSurfaceFloorPolygons(options: {
-  renderedWalls: RenderedWall[]
-  rooms: DetectedRoom[]
-}) {
+// The topology polygons retain stable room identities but can contain old
+// square corner caps. Match rooms to the enclosed spaces in the rendered plan.
+export function matchRoomBoundaryPolygons(rooms: DetectedRoom[], holes: Point[][]) {
   const polygonsByRoomSignature = new Map<string, Point[]>()
-  // Floors must meet the rendered wall skin, including concave miters. The
-  // topology polygons retain stable room identities but can contain old corner
-  // caps, so match them to the enclosed spaces in the actual wall body.
-  const holes = buildWallBodyPerimeters(
-    options.renderedWalls.map(({ wall }) => wall),
-  ).perimeters.flatMap((perimeter) => perimeter.holes)
   const toPolygon = (points: Point[]): Polygon => [
     [...points, points[0]].map(({ x, y }) => [x, y]),
   ]
@@ -1196,7 +1189,7 @@ export function buildRoomSurfaceFloorPolygons(options: {
   const candidates = holes.flatMap((hole, holeIndex) => {
     const polygon = toPolygon(hole)
     const area = ringArea(polygon[0])
-    return options.rooms.flatMap((room) => {
+    return rooms.flatMap((room) => {
       const roomPolygon = toPolygon(room.polygon)
       const overlap = intersectPolygons(polygon, roomPolygon).reduce(
         (sum, [outline, ...voids]) =>
@@ -1214,6 +1207,17 @@ export function buildRoomSurfaceFloorPolygons(options: {
     polygonsByRoomSignature.set(room.signature, [...hole].reverse())
     matchedHoles.add(holeIndex)
   }
+  return polygonsByRoomSignature
+}
+
+export function buildRoomSurfaceFloorPolygons(options: {
+  renderedWalls: RenderedWall[]
+  rooms: DetectedRoom[]
+}) {
+  const holes = buildWallBodyPerimeters(
+    options.renderedWalls.map(({ wall }) => wall),
+  ).perimeters.flatMap((perimeter) => perimeter.holes)
+  const polygonsByRoomSignature = matchRoomBoundaryPolygons(options.rooms, holes)
   const unmatchedRooms = options.rooms.filter((room) => !polygonsByRoomSignature.has(room.signature))
   if (unmatchedRooms.length === 0) return polygonsByRoomSignature
 

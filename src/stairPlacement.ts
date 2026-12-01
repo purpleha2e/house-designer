@@ -1,4 +1,5 @@
 import { getStairOpeningPolygon } from './stairSlabOpenings.ts'
+import { MIN_WALL_JOIN_ANGLE_RADIANS } from './wallJoinConstraints.ts'
 import type { ModelHorizontalBounds } from './models/modelLibrary.ts'
 import type { Point, Wall } from './types.ts'
 
@@ -24,13 +25,54 @@ export type StairWallSnap = {
   wallId: string
 }
 
+type WallSnapCandidate = {
+  wall: Wall
+  direction: Point
+  normal: Point
+  length: number
+  minAlong: number
+  maxAlong: number
+  delta: number
+}
+
+const SNAP_EPSILON = 0.000001
+const CORNER_JOIN_TOLERANCE_METERS = 0.03
 const dot = (point: Point, origin: Point, axis: Point) =>
   (point.x - origin.x) * axis.x + (point.y - origin.y) * axis.y
+const cross = (first: Point, second: Point) => first.x * second.y - first.y * second.x
+
+function getCornerTranslation(first: WallSnapCandidate, second: WallSnapCandidate, tolerance: number) {
+  const determinant = cross(first.direction, second.direction)
+  const sine = Math.abs(determinant)
+  if (sine < Math.sin(MIN_WALL_JOIN_ANGLE_RADIANS) - SNAP_EPSILON) return null
+
+  // Confirm the finite wall bodies meet, including a wall that ends at the other's face.
+  const offset = { x: second.wall.start.x - first.wall.start.x, y: second.wall.start.y - first.wall.start.y }
+  const firstJoin = cross(offset, second.direction) / determinant
+  const secondJoin = cross(offset, first.direction) / determinant
+  const firstReach = second.wall.thickness / (2 * sine) + CORNER_JOIN_TOLERANCE_METERS
+  const secondReach = first.wall.thickness / (2 * sine) + CORNER_JOIN_TOLERANCE_METERS
+  if (firstJoin < -firstReach || firstJoin > first.length + firstReach ||
+      secondJoin < -secondReach || secondJoin > second.length + secondReach) return null
+
+  // Solve for one translation that satisfies both wall-face offsets.
+  const translation = {
+    x: (first.delta * second.normal.y - second.delta * first.normal.y) / determinant,
+    y: (second.delta * first.normal.x - first.delta * second.normal.x) / determinant,
+  }
+  const distance = Math.hypot(translation.x, translation.y)
+  if (distance > tolerance * Math.SQRT2 + SNAP_EPSILON) return null
+
+  for (const { direction, minAlong, maxAlong, length } of [first, second]) {
+    const along = translation.x * direction.x + translation.y * direction.y
+    if (maxAlong + along <= SNAP_EPSILON || minAlong + along >= length - SNAP_EPSILON) return null
+  }
+  return { translation, distance }
+}
 
 /**
- * Aligns the nearest supporting edge of a stair aperture with a wall face.
- * Existing wall overlap is always corrected; clear apertures only snap within
- * the configured tolerance.
+ * Aligns a stair aperture with a nearby corner or the nearest wall face.
+ * A single wall can still push an overlapping aperture clear beyond the snap tolerance.
  */
 export function snapStairApertureToWalls({
   depth,
@@ -57,13 +99,14 @@ export function snapStairApertureToWalls({
     mirrored,
   )
   let bestSnap: StairWallSnap | null = null
+  const cornerCandidates: WallSnapCandidate[] = []
 
   for (const wall of walls) {
     const dx = wall.end.x - wall.start.x
     const dy = wall.end.y - wall.start.y
     const length = Math.hypot(dx, dy)
 
-    if (length <= 0.000001) {
+    if (length <= SNAP_EPSILON) {
       continue
     }
 
@@ -101,6 +144,10 @@ export function snapStairApertureToWalls({
 
     const distance = Math.abs(delta)
 
+    if (distance <= tolerance + SNAP_EPSILON) {
+      cornerCandidates.push({ wall, direction, normal, length, minAlong, maxAlong, delta })
+    }
+
     if (bestSnap && distance >= bestSnap.distance) {
       continue
     }
@@ -115,5 +162,20 @@ export function snapStairApertureToWalls({
     }
   }
 
-  return bestSnap
+  let bestCorner: StairWallSnap | null = null
+  for (const [index, first] of cornerCandidates.entries()) {
+    for (let otherIndex = index + 1; otherIndex < cornerCandidates.length; otherIndex += 1) {
+      const second = cornerCandidates[otherIndex]
+      const corner = getCornerTranslation(first, second, tolerance)
+      if (!corner || (bestCorner && corner.distance >= bestCorner.distance)) continue
+
+      bestCorner = {
+        distance: corner.distance,
+        position: { x: position.x + corner.translation.x, y: position.y + corner.translation.y },
+        wallId: Math.abs(first.delta) <= Math.abs(second.delta) ? first.wall.id : second.wall.id,
+      }
+    }
+  }
+
+  return bestCorner ?? bestSnap
 }

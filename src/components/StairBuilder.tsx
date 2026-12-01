@@ -1,21 +1,38 @@
+import { ObjectPreviewLighting } from './ObjectPreviewLighting'
 import { useEffect, useRef, useState } from 'react'
-import { Canvas } from '@react-three/fiber'
-import { Bounds, OrbitControls } from '@react-three/drei'
+import { Canvas, useThree } from '@react-three/fiber'
+import { Bounds, OrbitControls, useBounds } from '@react-three/drei'
 import type { Object3D } from 'three'
 import type { ModelDefinition } from '../models/modelLibrary'
 import type { SurfaceMaterialProduct } from '../types'
 import { createStairDesign, getStairFinish, getStairLayout, stairGuardrailFullLength, stairGuardrailMaxSetback,
   stairGuardrailMinLength, stairGuardrailMinSetback, stairParts, stairPartLabels, stairTurnSteps, validateStairDesign,
   type StairDesign, type StairGuardrail, type StairPart } from '../stairDesign'
-import { stairGeometryKey } from '../stairGeometry'
 import { downloadStairGlb, stairDefinition } from '../stairLibrary'
 import { getStairGuardrailOpening, getStairGuardrailPaths } from '../stairGuardrails'
 import { StairContent } from './ThreeDView'
+import { getModelMaterialTextureTransform } from '../modelMaterialOverrides'
+import type { PlacedModel } from '../types'
 import { PbrEnvironmentProvider } from './PbrEnvironment'
 import './WindowBuilder.css'
 import './StairBuilder.css'
 
-export function StairBuilder({ definition, instanceCount, floorRise, materials, onClose, onSave }: {
+function FitStairPreviewOnOpen() {
+  const bounds = useBounds()
+  const controls = useThree(state => state.controls)
+  const fitted = useRef(false)
+
+  useEffect(() => {
+    if (!controls || fitted.current) return
+    fitted.current = true
+    bounds.refresh().fit().clip()
+  }, [bounds, controls])
+
+  return null
+}
+
+export function StairBuilder({ definition, placement, instanceCount, floorRise, materials, onClose, onSave }: {
+  placement?: Pick<PlacedModel, 'materialOverrides' | 'materialTextureTransforms'>
   definition: ModelDefinition | null; instanceCount: number; floorRise: number; materials: SurfaceMaterialProduct[];
   onClose: () => void; onSave: (definition: ModelDefinition, place: boolean) => Promise<void>
 }) {
@@ -40,6 +57,14 @@ export function StairBuilder({ definition, instanceCount, floorRise, materials, 
   const planMinX = Math.min(b.minX, ...guardrailPoints.map(p => p.x)), planMaxX = Math.max(b.maxX, ...guardrailPoints.map(p => p.x))
   const planMinZ = Math.min(b.minZ, ...guardrailPoints.map(p => p.z)), planMaxZ = Math.max(b.maxZ, ...guardrailPoints.map(p => p.z))
   const actualRise = design.totalRise / design.riserCount, finish = getStairFinish(design, part)
+  const regionId = `stairs_${part}`
+  const appliedMaterialId = placement?.materialOverrides?.[regionId]
+  const appliedTexture = getModelMaterialTextureTransform(placement?.materialTextureTransforms, regionId)
+  const visibleMaterialId = appliedMaterialId ?? finish.materialId
+  const visibleTextureScale = appliedTexture.textureScale ?? finish.textureScale ?? 1
+  const previewTread = getStairFinish(preview, 'treads')
+  const treadMaterialId = placement?.materialOverrides?.stairs_treads ?? previewTread.materialId
+  const previewTreadColor = materials.find(material => material.id === treadMaterialId)?.pbr.baseColor ?? previewTread.color
   const turnSteps = stairTurnSteps(design), secondFlight = design.riserCount - design.stepsBeforeTurn - turnSteps
   const update = (patch: Partial<StairDesign>) => {
     const next = { ...design, ...patch }
@@ -167,15 +192,20 @@ export function StairBuilder({ definition, instanceCount, floorRise, materials, 
           <nav aria-label="Stair preview"><button type="button" aria-pressed={view === '3d'} onClick={() => setView('3d')}>3D preview</button>
             <button type="button" aria-pressed={view === '2d'} onClick={() => setView('2d')}>2D plan</button></nav>
           <div className="window-builder-preview">
-            {view === '3d' ? <Canvas frameloop="demand" camera={{ position: [5, 4, -6], fov: 40 }}>
-              <color attach="background" args={['#e8eef3']} /><hemisphereLight intensity={1.5} /><directionalLight position={[3, 6, -2]} intensity={2.5} />
+            <Canvas shadows style={{ display: view === '3d' ? 'block' : 'none' }} frameloop="demand" camera={{ position: [5, 4, -6], fov: 40 }}>
+              <color attach="background" args={['#e8eef3']} /><ObjectPreviewLighting fromBehind />
               <PbrEnvironmentProvider intensity={.45}>
-                <Bounds fit clip observe margin={1.8} key={stairGeometryKey(preview)}><StairContent design={preview}
-                  onObject={object => { previewObject.current = object; return () => { previewObject.current = null } }} /></Bounds>
+                <Bounds margin={1.8}>
+                  <StairContent design={preview}
+                    materialOverrides={placement?.materialOverrides} materialTextureTransforms={placement?.materialTextureTransforms}
+                    onObject={object => { previewObject.current = object; return () => { previewObject.current = null } }} />
+                  <FitStairPreviewOnOpen />
+                </Bounds>
               </PbrEnvironmentProvider><OrbitControls makeDefault />
-            </Canvas> : <svg aria-label="Stair plan, arrow points upstairs" viewBox={`${planMinX - .25} ${-planMaxZ - .25} ${planMaxX - planMinX + .5} ${planMaxZ - planMinZ + .5}`}>
+            </Canvas>
+            {view === '2d' && <svg aria-label="Stair plan, arrow points upstairs" viewBox={`${planMinX - .25} ${-planMaxZ - .25} ${planMaxX - planMinX + .5} ${planMaxZ - planMinZ + .5}`}>
               <defs><marker id="stair-up-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#176f9d" /></marker></defs>
-              {layout.surfaces.map((s, i) => <polygon key={i} points={s.polygon.map(p => `${p.x},${-p.z}`).join(' ')} fill={preview.finishes.treads.color} stroke="#586d7f" strokeWidth={.012} />)}
+              {layout.surfaces.map((s, i) => <polygon key={i} points={s.polygon.map(p => `${p.x},${-p.z}`).join(' ')} fill={previewTreadColor} stroke="#586d7f" strokeWidth={.012} />)}
               {planOpening && <polygon aria-label="Floor opening" points={planOpening.polygon.map(p => `${p.x},${-p.z}`).join(' ')}
                 fill="none" stroke="#586d7f" strokeWidth={.012} strokeDasharray=".045 .025" />}
               {layout.flights.map((f, i) => {
@@ -222,12 +252,19 @@ export function StairBuilder({ definition, instanceCount, floorRise, materials, 
             {number('Handrail width', 'handrailWidth', 25, 150, 1)}</div>
           <h3>Individual finishes</h3>
           <label>Stair part<select value={part} onChange={e => setPart(e.target.value as StairPart)}>{stairParts.map(p => <option value={p} key={p}>{stairPartLabels[p]}</option>)}</select></label>
-          <label>Material<select value={finish.materialId ?? ''} onChange={e => setFinish({ materialId: e.target.value || undefined })}>
-            <option value="">Custom colour & finish</option>{materials.map(m => <option key={m.id} value={m.id}>{m.manufacturer} · {m.productName}</option>)}</select></label>
-          <label>Texture scale<input type="number" min={.01} max={100} step={.1} value={finish.textureScale ?? 1}
+          <label>Material<select value={visibleMaterialId ?? ''} disabled={!!appliedMaterialId}
+            onChange={e => setFinish({ materialId: e.target.value || undefined })}>
+            <option value="">Custom colour & finish</option>
+            {visibleMaterialId && !materials.some(m => m.id === visibleMaterialId) && <option value={visibleMaterialId}>Material unavailable</option>}
+            {materials.map(m => <option key={m.id} value={m.id}>{m.manufacturer} · {m.productName}</option>)}
+          </select></label>
+          <label>Texture scale<input type="number" min={.01} max={100} step={.1} value={visibleTextureScale}
+            disabled={appliedTexture.textureScale !== undefined}
             onChange={e => setFinish({ textureScale: Number(e.target.value) })} /></label>
+          {(appliedMaterialId || appliedTexture.textureScale !== undefined || appliedTexture.textureRotation !== undefined) &&
+            <p className="window-builder-help">This staircase has finish settings applied in Properties.</p>}
           <p className="window-builder-help">1 uses the material's normal size. 2 makes its pattern twice as large. Each stair part has its own scale.</p>
-          {!finish.materialId && <>
+          {!visibleMaterialId && <>
             <div className="stair-builder-layouts">{[{ name: 'Oak', color: '#a87948', roughness: .6, metalness: 0 },
               { name: 'Paint', color: '#eeeae1', roughness: .55, metalness: 0 }, { name: 'Metal', color: '#303941', roughness: .35, metalness: .85 }].map(({ name, ...f }) =>
               <button key={name} type="button" onClick={() => setFinish(f)}>{name}</button>)}</div>
@@ -244,7 +281,7 @@ export function StairBuilder({ definition, instanceCount, floorRise, materials, 
           try {
             const object = previewObject.current
             if (!object) throw new Error('The 3D preview is still preparing. Try again in a moment.')
-            await downloadStairGlb(design, name, object)
+            await downloadStairGlb(design, name, object, placement?.materialOverrides)
           } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
           finally { setBusy(false); setExporting(false) }
         }}>Download GLB</button>

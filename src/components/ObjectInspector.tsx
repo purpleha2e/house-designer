@@ -58,7 +58,6 @@ export function ObjectInspector({ model, folder, modelAssetVersion, onThumbnail,
         {model.doorLeafCount !== undefined && <><dt>Door leaves</dt><dd>{model.doorLeafCount}</dd></>}
         <dt>Materials</dt><dd>{geometry ? number.format(geometry.materials) : pending}</dd>
         <dt>Faces (triangles)</dt><dd>{geometry ? number.format(geometry.triangles) : pending}</dd>
-        {model.category && model.category !== type && <><dt>Category</dt><dd>{model.category}</dd></>}
         {details?.manufacturer && <><dt>Manufacturer</dt><dd>{details.manufacturer}</dd></>}
         {details?.brand && <><dt>Brand</dt><dd>{details.brand}</dd></>}
         {details?.sku && <><dt>SKU</dt><dd>{details.sku}</dd></>}

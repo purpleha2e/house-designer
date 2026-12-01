@@ -80,6 +80,39 @@
 .design-assistant button.design-assistant-primary { background: #235da5; color: white; border-color: #235da5; }
 .design-assistant button.design-assistant-primary:enabled:hover { background: #184678; }
 
+.design-assistant-import-action { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 10px 0; }
+.design-assistant.floor-plan-import { width: min(370px, calc(100% - 56px)); }
+.design-assistant.floor-plan-import-setup { width: min(650px, calc(100% - 56px)); }
+.design-assistant.floor-plan-import-calibrating {
+  box-sizing: border-box;
+  width: min(980px, calc(100% - 56px));
+  height: min(820px, calc(100% - 61px));
+}
+.floor-plan-import-body { display: grid; align-content: start; gap: 8px; padding: 10px; }
+.floor-plan-import-calibrating .floor-plan-import-body { display: flex; flex: 1; flex-direction: column; }
+.floor-plan-import-calibrating .floor-plan-import-body > * { flex-shrink: 0; }
+.floor-plan-import-field { display: grid; gap: 3px; font-weight: 600; min-width: 0; }
+.floor-plan-import input, .floor-plan-import select { min-width: 0; max-width: 100%; font: inherit; }
+.floor-plan-import-name { overflow-wrap: anywhere; font-weight: 600; }
+.floor-plan-calibration { display: flex; flex: 1; flex-direction: column; min-height: 180px; gap: 6px; }
+.floor-plan-calibration-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.floor-plan-calibration-toolbar .design-assistant-actions { align-items: center; }
+.floor-plan-calibration-toolbar span { min-width: 4ch; text-align: center; font-variant-numeric: tabular-nums; }
+.floor-plan-import-image {
+  display: block;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  background: #e6edf5;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px #afbed0;
+  touch-action: none;
+  user-select: none;
+}
+.floor-plan-import-scale { align-items: center; justify-content: space-between; }
+.floor-plan-import-scale input { width: 65px; }
+.floor-plan-import-error { color: #9a2929; }
+
 .assistant-fit-draft {
   position: absolute;
   z-index: 5;

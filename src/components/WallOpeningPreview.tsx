@@ -16,6 +16,10 @@ export function WallOpeningPreview({ liveFloors, modelPreview, assignments }: { 
     const next = !preview ? floors : floors.map(floor => {
       const model = floor.models.find(model => model.id === preview.modelId)
       if (!model || !(model.wallAttachment || preview.updates.wallAttachment)) return floor
+      if (preview.bayId && model.bayWindow?.id === preview.bayId) {
+        return syncWallOpenings({ ...floor, models: floor.models.map(part => part.bayWindow?.id === preview.bayId
+          ? { ...part, wallOpeningBottom: preview.updates.wallOpeningBottom } : part) }, modelsById)
+      }
       const mount = preview.updates.position && !preview.updates.wallAttachment ? getWallMountForPoint(preview.updates.position, floor.walls) : null
       const updated = { ...model, ...preview.updates, ...(mount ? { position: mount.position, rotation: mount.rotation, wallAttachment: mount.wallAttachment } : {}) }
       return syncWallOpenings({ ...floor, models: floor.models.map(candidate => candidate.id === model.id ? updated : candidate) }, modelsById)

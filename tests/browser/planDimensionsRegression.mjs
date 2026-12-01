@@ -21,6 +21,7 @@ const read = () => evaluate(() => {
   return {
     lines: group.find('Line').filter(line => line.dash()?.length).map(line => line.points()),
     labels: group.find('Text').map(text => Number.parseFloat(text.text())).sort((a, b) => a - b),
+    witnesses: group.find('.dimension-witness').map(line => line.points()),
   }
 })
 const setOption = (name, enabled) => evaluate((name, enabled) => {
@@ -96,15 +97,24 @@ try {
   await setOption('Internal dimensions', false)
 
   const angledWalls = [wall('horizontal', 1, 1, 5, 1), wall('diagonal', 5, 1, 8, 4, 'external', .2)]
-  const sharedTicksAt = (lines, x, y) => lines.flatMap(([x1, y1, x2, y2]) => [[x1, y1], [x2, y2]])
+  const ticksAt = (lines, x, y) => lines.flatMap(([x1, y1, x2, y2]) => [[x1, y1], [x2, y2]])
     .filter(([tickX, tickY]) => Math.hypot(tickX / 60 - x, tickY / 60 - y) < 1e-6).length
+  const drawnLengths = lines => lines.map(([x1, y1, x2, y2]) => Number((Math.hypot(x2 - x1, y2 - y1) / 60).toFixed(2)))
+    .sort((a, b) => a - b)
+  const witnessCountAt = ({ witnesses }, x, y) => witnesses.filter(([faceX, faceY]) =>
+    Math.hypot(faceX / 60 - x, faceY / 60 - y) < 1e-6).length
+  const witnessOffset = .28 / Math.SQRT2
   for (const reversed of [false, true]) {
     await replaceWalls(reversed ? angledWalls.map(w => ({ ...w, start: w.end, end: w.start })) : angledWalls)
     await browser.wait(`handleFloor.walls.length===2 && handleFloor.walls[0].start.x===${reversed ? 5 : 1}`)
     const angle = await read()
-    assert.equal(sharedTicksAt(angle.lines, 5 - .43 + .38 * Math.SQRT2, .57), 2,
-      'The two exterior rulers share the intersection of their offset lines at an angled corner')
+    const cornerX = 5 - .15 + .1 * Math.SQRT2
+    assert.equal(ticksAt(angle.lines, cornerX, .57), 1, 'The horizontal tick sits across from the wall corner')
+    assert.equal(ticksAt(angle.lines, cornerX + witnessOffset, .85 - witnessOffset), 1,
+      'The diagonal tick is perpendicular to the same measured wall corner')
+    assert.equal(witnessCountAt(angle, cornerX, .85), 2, 'Both witness lines start at the rendered wall corner')
     assert.deepEqual(angle.labels, [3.99, 4.35], 'The labels measure to the rendered mitre across different wall thicknesses')
+    assert.deepEqual(drawnLengths(angle.lines), angle.labels, 'The drawn spans agree with their measurements')
   }
 
   await replaceWalls([angledWalls[0], wall('acute-return', 5, 1, 5 - 2 * Math.sqrt(3), 3)])
@@ -118,8 +128,12 @@ try {
   await setOption('Internal dimensions', true)
   await replaceWalls([...angledWalls, wall('right', 8, 4, 8, 8), wall('bottom', 8, 8, 1, 8), wall('left', 1, 8, 1, 1)])
   await expectCount(5)
-  assert.equal(sharedTicksAt((await read()).lines, 5 + .43 - .38 * Math.SQRT2, 1.43), 2,
-    'The inside rulers of a room also share the offset corner tick')
+  const roomAngle = await read()
+  const insideCornerX = 5 + .15 - .1 * Math.SQRT2
+  assert.equal(ticksAt(roomAngle.lines, insideCornerX, 1.43), 1)
+  assert.equal(ticksAt(roomAngle.lines, insideCornerX - witnessOffset, 1.15 + witnessOffset), 1)
+  assert.equal(witnessCountAt(roomAngle, insideCornerX, 1.15), 2, 'Inside witness lines point to the room corner')
+  assert.deepEqual(drawnLengths(roomAngle.lines), roomAngle.labels, 'Inside ticks span the distance shown in the label')
   await setOption('Internal dimensions', false)
   await setOption('External dimensions', true)
 

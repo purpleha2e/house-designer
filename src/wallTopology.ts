@@ -704,7 +704,7 @@ function buildWallNodes(walls: Wall[]) {
   return { nodes, nodesByEndpoint }
 }
 
-function getCollapsedWallIds(walls: Wall[]) {
+export function getCollapsedWallIds(walls: Wall[]) {
   const { nodesByEndpoint } = buildWallNodes(walls)
   return new Set(walls.filter(wall =>
     nodesByEndpoint.get(getEndpointKey(wall.id, 'start')) === nodesByEndpoint.get(getEndpointKey(wall.id, 'end')),

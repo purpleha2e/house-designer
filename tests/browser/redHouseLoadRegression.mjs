@@ -13,7 +13,7 @@ try {
   await browser.call('Network.enable')
   await browser.call('Page.addScriptToEvaluateOnNewDocument',{source:`
     window.alerts=[];window.alert=m=>alerts.push(m);window.confirmations=[];window.confirm=m=>{confirmations.push(m);return true};
-    window.showOpenFilePicker=()=>new Promise(()=>{});
+    window.showOpenFilePicker=undefined;
   `})
   await browser.call('Page.setInterceptFileChooserDialog',{enabled:true})
   await browser.call('Page.navigate',{url:`http://127.0.0.1:${process.argv[2]??5187}/`})

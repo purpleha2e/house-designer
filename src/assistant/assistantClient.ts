@@ -2,6 +2,7 @@ import type { AssistantJob } from './assistant.worker.ts'
 import { asRecord } from './intent.ts'
 import type { AgentEvent, AgentProgress, AgentRequest, AgentReply, AgentReport } from './architecturalTools.ts'
 import { abortable } from './abortable.ts'
+import { isFloorPlanTrace, type FloorPlanTrace } from './floorPlanTrace.ts'
 
 const endpoint = '/api/workspace/assistant/agent'
 const workspaceIdleMilliseconds = 25_000
@@ -12,6 +13,43 @@ export async function availableAgentModes(signal: AbortSignal) {
     const modes = response.ok ? asRecord(await response.json()) : null
     return { demo: modes?.demo === true, live: modes?.live === true }
   } catch { return { demo: false, live: false } }
+}
+
+export async function requestFloorPlanTrace(image: string, signal: AbortSignal): Promise<FloorPlanTrace> {
+  const response = await abortable(() => fetch('/api/workspace/assistant/floor-plan', {
+    method: 'POST', signal, headers: {
+      Accept: 'application/x-ndjson', 'Content-Type': 'application/json', 'X-House-Designer-Client': 'editor',
+    }, body: JSON.stringify({ image }),
+  }), signal)
+  const invalidTrace = 'The workspace server did not return a usable floor trace.'
+  if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('application/x-ndjson')) {
+    const data: unknown = await abortable(() => response.json().catch(() => null), signal)
+    if (response.ok && isFloorPlanTrace(data)) return data
+    const error = asRecord(data)?.error
+    throw new Error(typeof error === 'string' ? error : invalidTrace)
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = '', bytes = 0
+  try {
+    for (;;) {
+      const { value, done } = await abortable(() => reader.read(), signal)
+      bytes += value?.byteLength ?? 0
+      if (bytes > 500_000) throw new Error(invalidTrace)
+      buffer += decoder.decode(value, { stream: !done })
+      const lines = buffer.split('\n')
+      buffer = done ? '' : lines.pop() ?? ''
+      for (const line of lines) {
+        if (!line.trim()) continue
+        const event = asRecord(JSON.parse(line))
+        if (event?.type === 'error' && typeof event.message === 'string') throw new Error(event.message)
+        if (event?.type !== 'result') continue
+        if (!isFloorPlanTrace(event.trace)) throw new Error(invalidTrace)
+        return event.trace
+      }
+      if (done) throw new Error('The workspace server closed the connection before returning a floor trace.')
+    }
+  } finally { void reader.cancel().catch(() => undefined) }
 }
 
 export class AgentRequestError extends Error {

@@ -23,6 +23,11 @@ export type WallOpening = {
   width: number
   bottom: number
   height: number
+  /** Adjacent openings that continue round the wall's start/end junction. */
+  junctions?: { start?: string; end?: string }
+  /** Traced cutout awaiting a door or window model. */
+  unfitted?: true
+  traceDoor?: 'single' | 'double' | 'garage' | 'patio'
 }
 
 export type RoomFunction = 'bedroom' | 'bathroom' | 'landing' | 'kitchen-diner' | 'utility' | 'office' | 'living-room' | 'cloakroom'
@@ -160,11 +165,18 @@ export type SurfaceMaterialProduct = {
   /** Source images for saving a personal copy of a compressed catalogue material. */
   originalTextureUrls?: Partial<Record<SurfaceMaterialMapKey, string>>
   pbr: SurfaceMaterialPbr
+  videoClip?: MaterialVideoClip
   previewUrl?: string
   productName: string
   productUrl?: string
   sku?: string
   tags?: string[]
+}
+
+export type MaterialVideoClip = {
+  name: string
+  dataUrl: string
+  sha256: string
 }
 
 export type MaterialTextureTransform = {
@@ -234,6 +246,9 @@ export type SelectableSurface =
     }
 
 export type PlacedModel = {
+  /** Exterior stonework for a catalogue window. Builder windows store it on their variety. */
+  stoneLedge?: import('./windowDesign').StoneLedge
+  bayWindow?: { id: string; varietyId: string; face: 'left' | 'centre' | 'right'; customSillHeight?: true }
   doorLeafAngles?: [number, number]
   /** Dormer body dimensions before the placed model's scale is applied. */
   dormerWidth?: number
@@ -263,6 +278,7 @@ export type PlacedModel = {
   rotation: number
   scale: number
   wallOpeningBottom?: number
+  wallOpeningFit?: { width: number; centerOffset: number; junctions: NonNullable<WallOpening['junctions']> }
   widthScale?: number
   depthScale?: number
   wallAttachment?: WallAttachment

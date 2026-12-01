@@ -93,7 +93,7 @@ try {
     await wait(`!!document.querySelector('img[alt="${label} map"]')&&!document.querySelector('button.material-save').disabled`, `${label} prepared off-thread`)
   }
   await setInput('input[aria-label="Normal strength"]', '1.5')
-  await click('Save to device')
+  await click('Save')
   await wait(`!!window.materialEditorSaved`, 'device save and local library copy')
   let saved = await evaluate('window.materialEditorSaved')
   assert.equal(saved.productName, 'Local brick sample')
@@ -130,29 +130,61 @@ try {
   await wait(`!!window.materialPreviewState?.()?.scene&&document.querySelector('.material-library-list')&&!document.querySelector('.material-library-list button[data-material-id]')`, 'browser library cleared')
   await evaluate(`(()=>{const input=document.querySelector('input[aria-label="Import material file"]');const transfer=new DataTransfer();transfer.items.add(new File([${JSON.stringify(fileContents)}],'backup.material.json',{type:'application/json'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()`)
   await wait(`document.querySelector('input[maxlength="100"]').value==='Local brick sample'&&!!document.querySelector('img[alt="Normal map"]')`, 'device file restores cleared library material')
-  await click('Keep in browser')
+  await click('Save')
   await wait(`!!window.materialEditorSaved`, 'restored browser copy saved')
   await openFolder('Metals/Chrome')
   await click('Move current material here')
-  await click('Keep in browser')
+  await click('Save')
   await wait(`window.materialEditorSaved?.folder==='Metals/Chrome'`, 'current material moved into a nested folder')
   await evaluate(`(()=>{const transfer=new DataTransfer();document.querySelector('.material-tree-item[aria-pressed="true"]').dispatchEvent(new DragEvent('dragstart',{dataTransfer:transfer,bubbles:true}));document.querySelector('[data-folder-path="Paint"]').dispatchEvent(new DragEvent('drop',{dataTransfer:transfer,bubbles:true}))})()`)
-  await click('Keep in browser')
+  await click('Save')
   await wait(`window.materialEditorSaved?.folder==='Paint'`, 'dragging a material to a folder updates its saved location')
   saved = await evaluate('window.materialEditorSaved')
   await setInput('.material-tree input[type="search"]', 'brick')
   assert.ok(await evaluate(`!!document.querySelector('.material-tree-item[aria-pressed="true"]')`), 'material search retains the folder hierarchy')
   await setInput('.material-tree input[type="search"]', '')
   await evaluate(`window.showSaveFilePicker=async options=>{window.nativeSaveOptions=options;return {createWritable:async()=>({write:async text=>{window.nativeSavedMaterial=text},close:async()=>{window.nativeSaveClosed=true}})}}`)
-  await click('Save to device')
+  await click('Save')
   await wait(`window.nativeSaveClosed&&!document.querySelector('.material-save').disabled`, 'native save stream closed')
   assert.deepEqual(JSON.parse(await evaluate('window.nativeSavedMaterial')), await evaluate('window.materialEditorSaved'))
   await setInput('input[aria-label="Roughness"]', '.4')
   await evaluate(`window.showSaveFilePicker=async()=>{throw new DOMException('Cancelled','AbortError')}`)
-  await click('Save to device')
+  await click('Save')
   await wait(`!document.querySelector('.material-save').disabled`, 'cancelled native save returns to editing')
   assert.equal(await evaluate(`document.querySelector('.material-editor-actions>span').textContent`), 'Unsaved changes')
   assert.equal(await evaluate('window.materialEditorSaved.pbr.roughness'), 1, 'cancelling Save must not overwrite the browser copy')
+  const backup = await mkdtemp(join(cache, 'material-folder-test-'))
+  await mkdir(join(backup, 'nested'))
+  const wood = { ...saved, id:'local-material-restored-oak', productName:'Restored oak', folder:'Joinery/Oak' }
+  const legacy = { ...wood, id:'local-material-legacy-oak', folder:undefined }
+  await Promise.all([
+    writeFile(join(backup, 'old-version.material.json'), JSON.stringify({ ...saved, productName:'Outdated', folder:'Old' })),
+    writeFile(join(backup, 'wood.json'), JSON.stringify(wood)),
+    writeFile(join(backup, 'nested', 'duplicate.material.json'), JSON.stringify(wood)),
+    writeFile(join(backup, 'nested', 'legacy.material.json'), JSON.stringify(legacy)),
+    writeFile(join(backup, 'broken.json'), '{'),
+    writeFile(join(backup, 'notes.txt'), 'Notes'),
+  ])
+  const {root} = await call('DOM.getDocument')
+  const {nodeId} = await call('DOM.querySelector',{nodeId:root.nodeId,selector:'input[webkitdirectory]'})
+  const selectBackup = () => call('DOM.setFileInputFiles',{nodeId,files:[backup]})
+  await selectBackup()
+  await wait(`document.querySelector('.material-editor-status').textContent.includes('Imported 2 new materials.')`, 'folder import completed')
+  assert.match(await evaluate(`document.querySelector('.material-editor-status').textContent`), /2.*broken\.json/)
+  await openFolder('Joinery/Oak')
+  assert.ok(await evaluate(`!!document.querySelector('[data-material-id="${wood.id}"]')`), 'library folders are restored from JSON')
+  await selectBackup()
+  await wait(`document.querySelector('.material-editor-status').textContent.includes('Imported 0 new materials.')`, 'repeat import preserves the library')
+  const restored = await evaluate(`(async()=>{
+    const db=await new Promise(resolve=>{const r=indexedDB.open('house-designer-materials');r.onsuccess=()=>resolve(r.result)})
+    try { return await new Promise(resolve=>{const r=db.transaction('materials').objectStore('materials').getAll();r.onsuccess=()=>resolve(r.result.map(({id,folder,productName})=>({id,folder,productName})))}) }
+    finally {db.close()}
+  })()`)
+  assert.equal(restored.length,3)
+  assert.deepEqual(restored.find(m=>m.id===saved.id),{id:saved.id,folder:saved.folder,productName:saved.productName})
+  assert.equal(restored.find(m=>m.id===wood.id).folder,'Joinery/Oak')
+  assert.equal(restored.find(m=>m.id===legacy.id).folder,undefined)
+  assert.equal(await evaluate(`document.querySelector('input[aria-label="Roughness"]').value`),'0.4','folder import preserves the open draft')
   // Restore the saved draft without a discard prompt before the layout check.
   await evaluate(`window.confirm=()=>true;document.querySelector('.material-library-list button[data-material-id]').click()`)
   await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
@@ -170,6 +202,7 @@ try {
       surfaceAssignments: [{ id: 'local-material-assignment', materialId: saved.id,
         target: { type: 'wall-face', wallId: 'local-material-wall', side: 1 } }],
       materialDefinitions: [saved] }
+    await call('Storage.clearDataForOrigin', { origin: new URL(process.env.MATERIAL_EDITOR_APP_URL).origin, storageTypes: 'indexeddb' })
     await call('Page.navigate', { url: process.env.MATERIAL_EDITOR_APP_URL })
     await wait(`!!document.querySelector('button[aria-label="Project menu"]')`, 'production designer ready')
     await evaluate(`${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{getFile:async()=>new File([${JSON.stringify(JSON.stringify(project))}],'material-house.json',{type:'application/json'})}];${projectDownloadFixtureSource}window.projectDownloadFixture=async()=>({createWritable:async()=>({write:async text=>{window.savedHouseText=text},close:async()=>{}})});window.confirm=()=>true`)
@@ -181,7 +214,7 @@ try {
     await click('Material browser')
     await wait(`!!document.querySelector('.material-editor')&&!!document.querySelector('.material-library-list')`, 'material editor opens directly from production app')
     await openFolder('Paint')
-    await evaluate(`document.querySelector('.material-library-list button[data-material-id]').click()`)
+    await evaluate(`document.querySelector('.material-library-list button[data-material-id="${saved.id}"]').click()`)
     await wait(`document.querySelector('input[maxlength="100"]').value==='Local brick sample'`, 'embedded house material available without login')
     await click('Back to designer')
     await evaluate(`document.querySelector('button[aria-label="Materials"]').click()`)
@@ -192,7 +225,7 @@ try {
     assert.ok(await evaluate(`document.querySelector('.materials-flyout .material-tree').textContent.includes('Paint')`))
     await writeFile(join(cache, 'material-picker-folders.png'), Buffer.from((await call('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
     await evaluate(`document.querySelector('button[aria-label="Project menu"]').click()`)
-    await click('Save')
+    await click('Download copy')
     await wait(`!!window.savedHouseText`, 'production house saved')
     const roundTrip = JSON.parse(await evaluate('window.savedHouseText'))
     assert.deepEqual(roundTrip.materialDefinitions, [saved], 'the real app save path embeds the used local material and image data')
@@ -204,12 +237,12 @@ try {
     await evaluate(`document.querySelector('button[aria-label="Project menu"]').click()`)
     await click('Load'); await pause(700)
     await evaluate(`document.querySelector('button[aria-label="Project menu"]').click()`)
-    await click('Save'); await wait(`!!window.savedHouseText`, 'alternate revision saved')
+    await click('Download copy'); await wait(`!!window.savedHouseText`, 'alternate revision saved')
     assert.equal(JSON.parse(await evaluate('window.savedHouseText')).materialDefinitions[0].pbr.roughness, .2)
     await evaluate(`window.savedHouseText='';document.querySelector('button[aria-label="Undo"]').click()`)
     await pause(300)
     await evaluate(`document.querySelector('button[aria-label="Project menu"]').click()`)
-    await click('Save'); await wait(`!!window.savedHouseText`, 'undo restores the earlier material values')
+    await click('Download copy'); await wait(`!!window.savedHouseText`, 'undo restores the earlier material values')
     assert.deepEqual(JSON.parse(await evaluate('window.savedHouseText')).materialDefinitions, [saved])
     console.log('PASS: Production app menu, portable house load, local material registration and house save round-trip.')
   }

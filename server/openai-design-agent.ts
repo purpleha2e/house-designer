@@ -41,7 +41,7 @@ const transcriptByteLimit = 145_000
 const responsesEndpoint = 'https://api.openai.com/v1/responses'
 const retryableConnectionErrors = new Set(['EAI_AGAIN', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT'])
 
-async function requestResponses(request: typeof fetch, init: RequestInit & { signal: AbortSignal }) {
+export async function requestResponses(request: typeof fetch, init: RequestInit & { signal: AbortSignal }) {
   for (let attempt = 0; ; attempt++) {
     try { return await request(responsesEndpoint, init) }
     catch (error) {

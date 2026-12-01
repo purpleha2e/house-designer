@@ -1,24 +1,25 @@
-import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
+import { exportModelGlb } from './exportModelGlb'
+import { surfaceMaterialsById } from './materials/materialCatalog'
 import type { ModelDefinition } from './models/modelLibrary'
 import { createWindowGeometry, disposeWindowGeometry } from './windowGeometry'
-import { validateWindowDesign, windowThumbnail, type WindowDesign } from './windowDesign'
+import { getWindowMaterialAssignments, validateWindowDesign, windowDefinition, type WindowDesign } from './windowDesign'
 
-export function windowDefinition(id: string, name: string, design: WindowDesign): ModelDefinition {
-  const error = validateWindowDesign(design)
-  if (error) throw new Error(error)
-  return { id, name: name.trim() || 'Custom window', category: 'My windows', objectType: 'window',
-    wallMount: 'window', shape: 'box', color: design.color, width: design.width,
-    height: design.height, depth: design.depth, windowDesign: structuredClone(design),
-    localBounds: { minX: -design.width/2, maxX: design.width/2, minZ: 0, maxZ: design.depth },
-    previewUrl: windowThumbnail(design) }
-}
+export { windowDefinition } from './windowDesign'
 
 export async function exportWindowGlb(design: WindowDesign): Promise<Blob> {
   const error = validateWindowDesign(design)
   if (error) throw new Error(error)
   const group = createWindowGeometry(design)
   try {
-    const data = await new GLTFExporter().parseAsync(group, { binary: true })
+    const assignments = getWindowMaterialAssignments(design)
+    const data = await exportModelGlb(group, assignments.length ? async getRenderer => {
+      const { prepareModelMaterialForExport } = await import('./components/ThreeDView')
+      for (const { region, id, textureScale } of assignments) {
+        const material = surfaceMaterialsById.get(id)
+        if (!material) throw new Error(`The selected material for ${region.label.toLowerCase()} is unavailable.`)
+        await prepareModelMaterialForExport(group, region, material, getRenderer, textureScale)
+      }
+    } : undefined)
     return new Blob([data as ArrayBuffer], { type: 'model/gltf-binary' })
   } finally { disposeWindowGeometry(group) }
 }

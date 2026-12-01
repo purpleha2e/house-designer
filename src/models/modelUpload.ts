@@ -1,15 +1,7 @@
 import { importedModelDefinition } from '../portalCatalog'
-import { materialLabelChoices as catalogueLabelChoices } from '../materials/materialCatalogueMetadata'
 import type { ImportedModelGeometry } from './objectThumbnailRenderer'
 
 export const openingObjectTypes: readonly string[] = ['exterior-door', 'interior-door', 'patio-door', 'window']
-
-export function getModelUploadChoices(entries: { category?: string; brand?: string }[]) {
-  return {
-    category: catalogueLabelChoices(entries.map(entry => entry.category)),
-    brand: catalogueLabelChoices(entries.map(entry => entry.brand)),
-  }
-}
 
 function modelFile(data: FormData, field: string) {
   const file = data.get(field)

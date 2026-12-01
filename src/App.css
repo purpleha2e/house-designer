@@ -933,6 +933,8 @@
 .context-panel .context-field input:not([type='checkbox']):not([type='color']),
 .context-panel .context-field select { width: 100%; min-width: 0; font-size: 12px; }
 .context-panel .context-field dd { flex-wrap: wrap; }
+.context-panel .context-stone-ledge { display: grid; align-items: start; }
+.context-stone-ledge input[type='checkbox'] { width: auto; height: auto; }
 .context-panel .context-field input[type='number'] { flex: 1; min-width: 0; }
 .context-panel .context-actions dd { flex-wrap: wrap; }
 .context-panel .context-actions button { height: auto; min-height: 26px; padding: 4px 6px; font-size: 11px; }
@@ -1075,6 +1077,8 @@
 }
 
 .editor-pane {
+  --viewport-toolbar-top: 8px;
+  --viewport-toolbar-height: 32px;
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -1424,13 +1428,15 @@
 .model-placement-hint {
   position: absolute;
   z-index: 6;
-  top: 12px;
+  top: calc(var(--viewport-toolbar-top) + var(--viewport-toolbar-height) + 8px);
   left: 50%;
-  display: grid;
-  grid-template-columns: auto auto auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
+  width: max-content;
   max-width: calc(100% - 24px);
+  box-sizing: border-box;
   padding: 8px 10px;
   transform: translateX(-50%);
   border: 1px solid rgba(14, 116, 144, 0.42);
@@ -1440,7 +1446,13 @@
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
   font-size: 12px;
   pointer-events: auto;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+.canvas-host .model-placement-hint {
+  /* Leave room for the left tool rail as the pane narrows. */
+  left: calc(50% + 20px);
+  max-width: calc(100% - 64px);
 }
 
 .model-placement-hint strong {
@@ -1448,6 +1460,7 @@
 }
 
 .model-placement-hint button {
+  margin-left: auto;
   padding: 5px 8px;
   border: 1px solid #7dd3fc;
   border-radius: 5px;
@@ -2020,7 +2033,8 @@
   background: rgba(15, 23, 42, 0.42);
 }
 
-.project-load-dialog {
+.project-load-dialog,
+.wall-spacing-dialog {
   max-width: min(440px, calc(100vw - 48px));
   padding: 24px;
   border: 1px solid #cbd5e1;
@@ -2028,10 +2042,27 @@
   background: white;
   color: #17283c;
 }
-.project-load-dialog::backdrop { background: rgba(15, 23, 42, .42); }
-.project-load-dialog h2 { margin: 0 0 16px; }
+.project-load-dialog::backdrop,
+.wall-spacing-dialog::backdrop { background: rgba(15, 23, 42, .42); }
+.project-load-dialog h2,
+.wall-spacing-dialog h2 { margin: 0 0 16px; }
 .project-load-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 24px; }
 .project-load-actions button, .project-load-feedback button { padding: 8px 12px; cursor: pointer; }
+.wall-spacing-dialog label { display: grid; gap: 6px; font-weight: 600; }
+.wall-spacing-dialog input { padding: 8px 10px; border: 1px solid #94a3b8; border-radius: 6px; font: inherit; }
+.wall-spacing-error { color: #991b1b; }
+.wall-spacing-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.wall-spacing-actions button {
+  padding: 8px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #fff;
+  color: #17283c;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.wall-spacing-actions button[type='submit'] { background: #1d4ed8; border-color: #1d4ed8; color: white; }
 .project-load-feedback {
   position: fixed; z-index: 50; left: 50%; bottom: 24px; transform: translateX(-50%);
   display: flex; align-items: center; gap: 16px; max-width: calc(100vw - 48px);
@@ -2223,6 +2254,55 @@
   color: #64748b;
   font-size: 13px;
 }
+
+.object-browser-recents {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid #dbe2ec;
+  background: #f7f9fc;
+}
+
+.object-browser-recents h3 { margin: 0; font-size: 13px; white-space: nowrap; }
+.object-browser-recents ul {
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 3px;
+  overflow-x: auto;
+  list-style: none;
+}
+
+.object-browser-recents li {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  max-width: min(210px, 55vw);
+  padding: 3px 4px 3px 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: white;
+}
+
+.object-browser-recents li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.object-browser-recents button {
+  flex: 0 0 auto;
+  min-width: 28px;
+  min-height: 28px;
+  border: 1px solid #bfdbfe;
+  border-radius: 5px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+}
+.object-browser-recents button:hover:not(:disabled) { background: #dbeafe; }
 
 .model-selector-actions {
   display: flex;
@@ -2652,15 +2732,15 @@
 
 /* Compact viewport controls share the performance counters' dark palette. */
 .pane-header.viewport-toolbar {
-  top: 8px;
+  top: var(--viewport-toolbar-top);
   left: 8px;
   right: 8px;
   z-index: 60;
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 32px;
-  min-height: 32px;
+  height: var(--viewport-toolbar-height);
+  min-height: var(--viewport-toolbar-height);
   padding: 0;
   border: 0;
   background: none;

@@ -79,7 +79,8 @@ export function indirectAssetIdentity(value: unknown): unknown {
     const hashes = (value as { textureSourceHashes?: Record<string, string> }).textureSourceHashes
     return Object.fromEntries(Object.entries(value)
       .filter(([key]) => !['name', 'category', 'previewUrl', 'folder'].includes(key))
-      .map(([key, item]) => [key, hashes?.[key] && key.endsWith('TextureUrl')
+      .map(([key, item]) => [key, key === 'videoClip' && item && typeof item === 'object' && 'sha256' in item
+        ? `local-video:${item.sha256}` : hashes?.[key] && key.endsWith('TextureUrl')
         ? `local-texture:${hashes[key]}` : indirectAssetIdentity(item)]))
   }
   if (typeof value !== 'string' || !/\.(glb|gltf|png|jpg|jpeg|webp|ktx2)(?:[?#]|$)/i.test(value)) return value

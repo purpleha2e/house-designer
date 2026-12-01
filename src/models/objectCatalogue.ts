@@ -1,3 +1,5 @@
+import type { ModelDefinition } from './modelLibrary'
+
 export type ObjectCatalogueEntry = { folder?: string; removed?: boolean; published?: boolean }
 export type ObjectCatalogue = Record<string, ObjectCatalogueEntry>
 
@@ -7,10 +9,19 @@ export const objectBuilderOptions = [
   { type: 'kitchen-unit', label: 'Build a kitchen unit', folder: 'Kitchen/Cabinets' },
   { type: 'windows', label: 'Build a window', folder: 'Windows' },
   { type: 'doors', label: 'Build a door', folder: 'Interior doors' },
+  { type: 'garage-door', label: 'Build a garage door', folder: 'Exterior doors/Garage doors' },
 ] as const
 export type ObjectBuilderType = typeof objectBuilderOptions[number]['type']
 export const personalCatalogueKey = 'houseDesignerPersonalObjectCatalogue'
 export const localModelIdPrefix = 'local-model-'
+
+export function getModelBuilderType(model?: ModelDefinition): ObjectBuilderType | undefined {
+  if (model?.windowDesign) return 'windows'
+  if (model?.doorDesign) return model.doorDesign.garage ? 'garage-door' : 'doors'
+  if (model?.stairDesign) return 'stairs'
+  if (model?.pictureFrameDesign) return 'picture-frame'
+  if (model?.kitchenUnitDesign) return 'kitchen-unit'
+}
 
 export function normalizeObjectFolder(value: string) {
   return value.split('/').map(part => part.trim()).filter(Boolean).join('/')

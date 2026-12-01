@@ -1,12 +1,11 @@
 import { useState, type FormEvent } from 'react'
 import { normalizeObjectFolder } from '../models/objectCatalogue'
-import type { getModelUploadChoices } from '../models/modelUpload'
 import { ModelUploadFields } from './ModelUploadFields'
 
-export function ObjectUploadForm({ personal, folders, choices, initialFolder, busy, onSubmit, onCancel }: {
+export function ObjectUploadForm({ personal, folders, brands, initialFolder, busy, onSubmit, onCancel }: {
   personal: boolean
   folders: string[]
-  choices: ReturnType<typeof getModelUploadChoices>
+  brands: string[]
   initialFolder: string
   busy: boolean
   onSubmit: (data: FormData) => Promise<void>
@@ -43,7 +42,7 @@ export function ObjectUploadForm({ personal, folders, choices, initialFolder, bu
       <div className="portal-form-grid">
         <label>{personal ? 'Folder in My objects' : 'Catalogue folder'}
           <select value={folder} onChange={event => setFolder(event.target.value)}>
-            <option value="">Use the object type or category</option>
+            <option value="">Use the object type</option>
             {folders.map(path => <option key={path} value={path}>{path.replaceAll('/', ' / ')}</option>)}
             <option value="/">New folder…</option>
           </select>
@@ -51,7 +50,7 @@ export function ObjectUploadForm({ personal, folders, choices, initialFolder, bu
         {folder === '/' && <label>New folder path<input value={newFolder} required maxLength={240}
           placeholder="Kitchen/Cabinets" onChange={event => setNewFolder(event.target.value)} /></label>}
       </div>
-      <ModelUploadFields metadata={metadata} setMetadata={setMetadata} choices={choices} personal={personal} />
+      <ModelUploadFields metadata={metadata} setMetadata={setMetadata} brands={brands} personal={personal} />
     </fieldset>
     {error && <p className="object-upload-error" role="alert">{error}</p>}
     <div className="object-browser-actions">

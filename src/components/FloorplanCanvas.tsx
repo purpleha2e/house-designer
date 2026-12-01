@@ -3,6 +3,8 @@ import { traceModelPlanPreview } from '../modelPlanDrawingClient'
 import type { ModelPlanDrawing } from '../modelPlanDrawing'
 import { ToolbarIcon } from './ToolbarIcon'
 import { ViewportContextMenu } from './ViewportContextMenu'
+import { WallSpacingDialog } from './WallSpacingDialog'
+import { getParallelWallSpacing, WALL_SPACING_EPSILON_METERS } from '../wallSpacing'
 import { PlanRuler } from './PlanRuler'
 import { StairPlanSymbol } from './StairPlanSymbol'
 import { DoorPlanSymbol } from './DoorPlanSymbol'
@@ -75,6 +77,7 @@ import {
   modelsById,
   type ModelDefinition,
 } from '../models/modelLibrary'
+import { getModelBuilderType } from '../models/objectCatalogue'
 import {
   ceilingMountFits,
   doorPlacementFits,
@@ -97,7 +100,9 @@ import {
   wallRespectsMinimumJoinAngles,
 } from '../wallJoinConstraints'
 import { getRenderedWalls, getWallPolygon } from '../wallGeometry'
-import { buildWallBodyPerimeters } from '../wallEngine/wallBodyPerimeter'
+import { buildWallBodyPerimeters, type WallBodyPerimeter } from '../wallEngine/wallBodyPerimeter'
+import { matchRoomBoundaryPolygons } from '../wallEngine/roomSurfaceMesh'
+import { subtractPlanCutouts } from '../planarCutouts'
 import {
   buildWallTopology,
   getOtherNodeConnections,
@@ -112,6 +117,9 @@ import {
 import type { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { createFloorplanGltfLoader } from '../floorplanAssetLoading'
 import { clearModelAssetBounds, getModelAssetBounds, rememberModelAssetBounds, type ModelAssetBounds } from '../modelAssetBounds'
+import { getBayWindowLayout, getWindowMitredX, isFittedBayWindow, scaleWindowDesign } from '../windowDesign'
+import { fitBayWindowToWalls } from '../bayWindowPlacement'
+import { WINDOW_WALL_FACE_INSET_METERS } from '../wallMountedReveal'
 
 const METERS_TO_PIXELS = 60
 const MIN_WALL_LENGTH_METERS = 0.15
@@ -160,6 +168,7 @@ type FloorplanCanvasProps = {
   editControls?: ReactNode
   assistantPanel?: ReactNode
   assistantPreview?: { proposal: DesignProposal; previewFloors: FloorLevel[];
+    modelDefinitions?: ModelDefinition[];
     overlays?: Record<string, Pick<DesignProposal, 'operations' | 'rooms' | 'preserved'>>; stair?: {
     definition: ModelDefinition; upperFloorId: string; openings: Point[][]
   } } | null
@@ -192,8 +201,9 @@ type FloorplanCanvasProps = {
   onAddRoof: (options: RoofCreateOptions) => void
   onCancelModelPlacement: () => void
   onDeleteModel: (modelId: string) => void
+  onEditModelVariety?: (modelId: string) => void
   onDeleteRoof: (roofId: string) => void
-  onDeleteWall: (wallId: string) => void
+  onDeleteWalls: (wallIds: string[]) => void
   onExitAddWall: () => void
   onStopAddingWalls?: () => void
   onStartMeasuring?: () => void
@@ -213,7 +223,8 @@ type FloorplanCanvasProps = {
   onUpdateWall: (wallId: string, updates: Pick<Wall, 'end' | 'start'>) => void
   onUpdateWalls: (
     updates: Array<{ wallId: string; updates: Pick<Wall, 'end' | 'start'> }>,
-  ) => void
+    options?: { separateHistory?: boolean },
+  ) => boolean | void
   viewportRestoreRevision: number
 }
 
@@ -353,7 +364,6 @@ type WallDragState =
       endpoint: 'start' | 'end'
       pendingWall?: Pick<Wall, 'end' | 'start'>
       wallId: string
-      startPointer: Point
       startWall: Pick<Wall, 'end' | 'start'>
     }
 
@@ -401,6 +411,8 @@ type DimensionGuide = {
   end: Point
   faceStart: Point
   faceEnd: Point
+  witnessStart?: boolean
+  witnessEnd?: boolean
   labelPoint: Point
   tickMode: 'cross' | 'internal'
   text: string
@@ -603,6 +615,34 @@ function toCanvasPoint(point: Point): Point {
     x: point.x * METERS_TO_PIXELS,
     y: point.y * METERS_TO_PIXELS,
   }
+}
+
+function buildPlanWallBodies(topology: WallTopology) {
+  return buildWallBodyPerimeters([...topology.renderedWallsById.values()].map(({ wall }) => wall))
+}
+
+function WallPerimeterShape({ perimeter, reference = false }: { perimeter: WallBodyPerimeter; reference?: boolean }) {
+  return <Shape fill={reference ? '#64748b' : '#aab4bf'} opacity={reference ? 0.2 : 1}
+    stroke={reference ? undefined : '#334155'} strokeWidth={1.5} strokeScaleEnabled={false}
+    lineJoin="miter" listening={false}
+    sceneFunc={(context, shape) => {
+      context.beginPath()
+      for (const ring of [perimeter.outline, ...perimeter.holes]) {
+        ring.forEach((point, index) => {
+          const canvasPoint = toCanvasPoint(point)
+          if (index === 0) context.moveTo(canvasPoint.x, canvasPoint.y)
+          else context.lineTo(canvasPoint.x, canvasPoint.y)
+        })
+        context.closePath()
+      }
+      context.fillStrokeShape(shape)
+    }} />
+}
+
+function ReferenceFloorWalls({ walls }: { walls: Wall[] }) {
+  const plan = useMemo(() => buildPlanWallBodies(buildWallTopology(walls, { detectRooms: false })), [walls])
+  return plan.perimeters.map((perimeter, index) =>
+    <WallPerimeterShape key={`${perimeter.componentId}:${index}`} perimeter={perimeter} reference />)
 }
 
 function toPlanPoint(point: Point): Point {
@@ -1308,15 +1348,7 @@ function isObliqueDimensionJoin(first: Point, second: Point) {
   return alignment > RIGHT_ANGLE_DIMENSION_JOIN_MAX_DOT && alignment < STRAIGHT_DIMENSION_JOIN_MIN_DOT
 }
 
-function intersectOffsetRulers(point: Point, direction: Point, normal: Point, offset: number, otherNormal: Point, otherOffset: number) {
-  const along = (otherOffset - offset * dot(normal, otherNormal)) / dot(direction, otherNormal)
-  return {
-    x: point.x + normal.x * offset + direction.x * along,
-    y: point.y + normal.y * offset + direction.y * along,
-  }
-}
-
-function getRenderedFaceEndpoint(wall: Wall, endpoint: 'start' | 'end', direction: Point, normal: Point, body: Point[]) {
+function getRenderedFaceExtension(wall: Wall, endpoint: 'start' | 'end', direction: Point, normal: Point, body: Point[]) {
   const from = wall[endpoint]
   const halfThickness = wall.thickness / 2
   const along = body.flatMap(point => {
@@ -1324,17 +1356,10 @@ function getRenderedFaceEndpoint(wall: Wall, endpoint: 'start' | 'end', directio
     return Math.abs(dot(delta, normal) - halfThickness) < 1e-6 ? [dot(delta, direction)] : []
   })
   if (along.length < 2) return null
-  const offset = endpoint === 'start' ? Math.min(...along) : Math.max(...along)
-  return {
-    extension: endpoint === 'start' ? -offset : offset,
-    point: {
-      x: from.x + direction.x * offset + normal.x * halfThickness,
-      y: from.y + direction.y * offset + normal.y * halfThickness,
-    },
-  }
+  return endpoint === 'start' ? -Math.min(...along) : Math.max(...along)
 }
 
-type ExternalDimensionEndpoint = { extension: number; continuation?: Point; rulerPoint?: Point }
+type ExternalDimensionEndpoint = { extension: number; continuation?: Point; showWitness?: boolean }
 
 function getAngledExteriorDimensionEndpoint(
   wall: Wall,
@@ -1359,18 +1384,8 @@ function getAngledExteriorDimensionEndpoint(
 
   const adjacentSide = endpoint === neighbour.endpoint ? -side : side
   if (getExternalDimensionSide(neighbour.wall, walls) !== adjacentSide) return null
-  const adjacentNormal = { x: -adjacentDirection.y * adjacentSide, y: adjacentDirection.x * adjacentSide }
-  const face = getRenderedFaceEndpoint(wall, endpoint, direction, normal, body)
-  const adjacentBody = wallBodies.get(adjacent.id)
-  if (!face || !adjacentBody) return null
-
-  const adjacentFace = getRenderedFaceEndpoint(adjacent, neighbour.endpoint, adjacentDirection, adjacentNormal, adjacentBody)
-  // A clipped acute corner has two distinct face endpoints. Put each tick across from its own end.
-  const rulerPoint = adjacentFace && distance(face.point, adjacentFace.point) < 1e-6
-    ? intersectOffsetRulers(wall[endpoint], direction, normal, wall.thickness / 2 + DIMENSION_OFFSET_METERS,
-      adjacentNormal, adjacent.thickness / 2 + DIMENSION_OFFSET_METERS)
-    : undefined
-  return { extension: face.extension, rulerPoint }
+  const extension = getRenderedFaceExtension(wall, endpoint, direction, normal, body)
+  return extension === null ? null : { extension, showWitness: true }
 }
 
 function getExternalDimensionEndpoint(
@@ -1785,15 +1800,21 @@ function getDimensionGuides(
         y: point.y + (exteriorNormal.y + adjacentNormal.y * sign) * scale,
       }
     }
-    const start = startJoin.rulerPoint ?? rulerPoint(measuredSegment.start, startJoin.continuation)
-    const end = endJoin.rulerPoint ?? rulerPoint(measuredSegment.end, endJoin.continuation)
+    const start = rulerPoint(measuredSegment.start, startJoin.continuation)
+    const end = rulerPoint(measuredSegment.end, endJoin.continuation)
     const measuredLength = distance(measuredSegment.start, measuredSegment.end)
+    const onWallFace = (point: Point) => ({
+      x: point.x + exteriorNormal.x * wall.thickness / 2,
+      y: point.y + exteriorNormal.y * wall.thickness / 2,
+    })
 
     guides.push({
       start,
       end,
-      faceStart: measuredSegment.start,
-      faceEnd: measuredSegment.end,
+      faceStart: onWallFace(measuredSegment.start),
+      faceEnd: onWallFace(measuredSegment.end),
+      witnessStart: startJoin.showWitness,
+      witnessEnd: endJoin.showWitness,
       labelPoint: {
         x: (start.x + end.x) / 2,
         y: (start.y + end.y) / 2,
@@ -1930,29 +1951,23 @@ function getRoomDimensionCorners(boundary: Point[]) {
   return corners
 }
 
-function getRoomBoundaryGuides(polygon: Point[], alignCorners = false) {
+function getRoomBoundaryGuides(polygon: Point[], showWitnesses = false) {
   const side = Math.sign(getSignedArea(polygon))
   const along = polygon.map((point, index) => {
     const next = polygon[(index + 1) % polygon.length]
     return normalize(next.x - point.x, next.y - point.y)
   })
   const normals = along.map(direction => ({ x: -direction.y * side, y: direction.x * side }))
-  const corners = alignCorners ? polygon.map((point, index) => {
+  const corners = showWitnesses ? polygon.map((_, index) => {
     const previous = (index + polygon.length - 1) % polygon.length
-    if (!isObliqueDimensionJoin(along[previous], along[index])) return null
-    return intersectOffsetRulers(point, along[index], normals[index], DIMENSION_OFFSET_METERS,
-      normals[previous], DIMENSION_OFFSET_METERS)
+    return isObliqueDimensionJoin(along[previous], along[index])
   }) : []
   return polygon.flatMap((start, index) => {
     const next = (index + 1) % polygon.length
     const end = polygon[next]
     if (distance(start, end) < MIN_WALL_LENGTH_METERS) return []
     const guide = createInteriorDimensionGuide(start, end, normals[index])
-    const rulerStart = corners[index] ?? guide.start
-    const rulerEnd = corners[next] ?? guide.end
-    if (dot({ x: rulerEnd.x - rulerStart.x, y: rulerEnd.y - rulerStart.y }, along[index]) <= 0) return [guide]
-    return [{ ...guide, start: rulerStart, end: rulerEnd,
-      labelPoint: { x: (rulerStart.x + rulerEnd.x) / 2, y: (rulerStart.y + rulerEnd.y) / 2 } }]
+    return [{ ...guide, witnessStart: corners[index], witnessEnd: corners[next] }]
   })
 }
 
@@ -2794,6 +2809,32 @@ function getConnectedWallDragIds(walls: Wall[], seedWallIds: string[]) {
   return [...movingWallIds]
 }
 
+function getWallTranslationUpdates(
+  wallIds: string[],
+  startWalls: Record<string, Pick<Wall, 'end' | 'start'>>,
+  seedWalls: Array<Pick<Wall, 'id' | 'end' | 'start'>>,
+  delta: Point,
+  touchesWall = pointTouchesWall,
+) {
+  const seedWallIds = new Set(seedWalls.map((wall) => wall.id))
+  const translate = (point: Point) => ({ x: point.x + delta.x, y: point.y + delta.y })
+  const updates = wallIds.flatMap((wallId) => {
+    const wall = startWalls[wallId]
+    if (!wall) return []
+
+    const isSeed = seedWallIds.has(wallId)
+    const moveStart = isSeed || seedWalls.some((seed) => touchesWall(wall.start, seed))
+    const moveEnd = isSeed || seedWalls.some((seed) => touchesWall(wall.end, seed))
+    if (!moveStart && !moveEnd) return []
+
+    return [[wallId, {
+      start: moveStart ? translate(wall.start) : wall.start,
+      end: moveEnd ? translate(wall.end) : wall.end,
+    }] as const]
+  })
+  return Object.fromEntries(updates)
+}
+
 function getProjectionOnSegment(point: Point, start: Point, end: Point) {
   const dx = end.x - start.x
   const dy = end.y - start.y
@@ -3289,6 +3330,8 @@ function getClosestDirectionalAlignmentGuide({
   point: Point
   walls: Wall[]
 }): AlignmentGuide | null {
+  const axisGuide = getDiagonalEndpointAlignment(directionStart, directionEnd, walls)
+  if (axisGuide) return axisGuide
   const dx = directionEnd.x - directionStart.x
   const dy = directionEnd.y - directionStart.y
   const length = Math.hypot(dx, dy)
@@ -3348,12 +3391,39 @@ function getClosestDirectionalAlignmentGuide({
   return closestGuide
 }
 
+function getDiagonalEndpointAlignment(start: Point, end: Point, walls: Wall[]): AlignmentGuide | null {
+  const dx = end.x - start.x
+  const dy = end.y - start.y
+  if (Math.abs(dx) < 0.000001 || Math.abs(dy) < 0.000001) return null
+  const length = Math.hypot(dx, dy)
+
+  let closest: AlignmentGuide | null = null
+  for (const endpoint of walls.flatMap(wall => [wall.start, wall.end])) {
+    // Intersect the locked wall direction with the horizontal or vertical guide through the endpoint.
+    for (const axis of ['x', 'y'] as const) {
+      const t = (endpoint[axis] - start[axis]) / (axis === 'x' ? dx : dy)
+      if (t * length < MIN_WALL_LENGTH_METERS) continue
+      const projection = axis === 'x'
+        ? { x: endpoint.x, y: start.y + t * dy }
+        : { x: start.x + t * dx, y: endpoint.y }
+      const adjustment = distance(end, projection)
+      if (adjustment > ALIGNMENT_GUIDE_TOLERANCE_METERS) continue
+      const crossDistance = distance(endpoint, projection)
+      if (!closest || adjustment < closest.distance ||
+        (adjustment === closest.distance && crossDistance < closest.crossDistance)) {
+        closest = { axis, endpoint, projection, distance: adjustment, crossDistance }
+      }
+    }
+  }
+  return closest
+}
+
 function applyAlignmentGuide(point: Point, guide: AlignmentGuide | null): Point {
   return guide?.projection ?? point
 }
 
-function AssistantPlanOverlay({ proposal, floor, scale, originalWalls, stair }: {
-  proposal: DesignProposal; floor: FloorLevel; scale: number; originalWalls: Wall[]; stair?: ModelDefinition
+function AssistantPlanOverlay({ proposal, floor, scale, originalWalls, stair, modelDefinitions }: {
+  proposal: DesignProposal; floor: FloorLevel; scale: number; originalWalls: Wall[]; stair?: ModelDefinition; modelDefinitions?: ModelDefinition[]
 }) {
   const points = (outline: Point[]) => outline.flatMap(point => {
     const canvas = toCanvasPoint(point)
@@ -3362,6 +3432,7 @@ function AssistantPlanOverlay({ proposal, floor, scale, originalWalls, stair }: 
   const extension = proposal.method === 'extension'
   const topology = useMemo(() => buildWallTopology(floor.walls, { detectRooms: extension, floorFootprints: floor.floorFootprints }), [floor.walls, floor.floorFootprints, extension])
   const models = new Map(floor.models.map(model => [model.id, model]))
+  const draftDefinitions = new Map(modelDefinitions?.map(definition => [definition.id, definition]))
   const partitions = new Set(proposal.operations.flatMap(operation => operation.type === 'create-partition' ? [operation.id]
     : operation.type === 'move-partition' ? [operation.wallId] : []))
   const removedWalls = new Set(proposal.operations.flatMap(operation =>
@@ -3404,7 +3475,7 @@ function AssistantPlanOverlay({ proposal, floor, scale, originalWalls, stair }: 
       return (wall.openings ?? []).map(opening => {
         const position = toCanvasPoint({ x: wall.start.x + Math.cos(angle) * opening.center, y: wall.start.y + Math.sin(angle) * opening.center })
         const owner = models.get(opening.id) ?? models.get(opening.id.split(':')[0])
-        const definition = modelsById.get(opening.modelId)
+        const definition = draftDefinitions.get(opening.modelId) ?? modelsById.get(opening.modelId)
         const width = opening.width * METERS_TO_PIXELS
         const depth = wall.thickness * METERS_TO_PIXELS
         const newDoor = newDoors.has(opening.id) || !!owner && replacedModels.has(owner.id)
@@ -3412,14 +3483,18 @@ function AssistantPlanOverlay({ proposal, floor, scale, originalWalls, stair }: 
           return <Group key={`${wall.id}-${opening.id}`} name={newDoor ? 'assistant-doorway' : 'assistant-retained-doorway'}
             x={position.x} y={position.y} rotation={(owner?.rotation ?? angle) * 180 / Math.PI + (owner?.flipped ? 180 : 0)}
             scaleX={owner?.mirrored ? -1 : 1}>
-            <DoorPlanSymbol width={width} wallThickness={depth} leafCount={definition ? getDoorLeafCount(definition) : 1} selected={newDoor} />
+            <DoorPlanSymbol width={width} wallThickness={depth} leafCount={definition ? getDoorLeafCount(definition) : 1}
+              selected={newDoor} garage={!!definition?.doorDesign?.garage} bifold={!!definition?.windowDesign?.bifold} />
           </Group>
         }
         const newWindow = newWindows.has(opening.id)
         return <Group key={`${wall.id}-${opening.id}`} x={position.x} y={position.y} rotation={angle * 180 / Math.PI}>
           <Rect x={-width / 2} y={-depth / 2} width={width} height={depth} fill="#f8fafc" />
-          <Line name={newWindow ? 'assistant-window' : 'assistant-retained-opening'} points={[-width / 2, 0, width / 2, 0]}
+          {opening.unfitted ? <Line name="assistant-unfitted-opening" points={[-width / 2, 0, width / 2, 0]}
+            stroke="#866534" strokeWidth={2} dash={[4, 3]} strokeScaleEnabled={false} /> :
+            <Line name={newWindow ? 'assistant-window' : 'assistant-retained-opening'} points={[-width / 2, 0, width / 2, 0]}
             stroke={newWindow ? '#007d8a' : '#64748b'} strokeWidth={newWindow ? 3 : 1} strokeScaleEnabled={false} />
+          }
         </Group>
       })
     })}
@@ -3476,8 +3551,9 @@ export function FloorplanCanvas({
   onAddRoof,
   onCancelModelPlacement,
   onDeleteModel,
+  onEditModelVariety,
   onDeleteRoof,
-  onDeleteWall,
+  onDeleteWalls,
   onExitAddWall,
   onStopAddingWalls,
   onStartMeasuring,
@@ -3514,6 +3590,8 @@ export function FloorplanCanvas({
   useEffect(() => { if (!showImages) setGroundImageEditing(false) }, [showImages])
   const previewFloor = !isRoofMode && !groundImageEditing ? assistantPreview?.previewFloors.find(floor => floor.id === activeFloor.id) : null
   const planPreview = useMemo(() => previewFloor && assistantPreview ? { ...assistantPreview, floor: previewFloor } : null, [assistantPreview, previewFloor])
+  const importedPlan = planPreview?.proposal.method === 'plan-import'
+  const displayedGroundImage = importedPlan ? planPreview?.floor.groundImage : activeFloor.groundImage
   const previewFloorChoices = assistantPreview && onSelectFloor && !isRoofMode && !groundImageEditing && !isAddingWall && !isSplittingWall
     ? floors.filter(floor => floor.id === assistantPreview.stair?.upperFloorId ||
       assistantPreview.previewFloors.some(preview => preview.id === floor.id)) : []
@@ -3667,7 +3745,11 @@ export function FloorplanCanvas({
   const [draftLengthInput, setDraftLengthInput] = useState<string | null>(null)
   const [draftAngleInput, setDraftAngleInput] = useState<string | null>(null)
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
-  useEffect(() => { setContextMenu(null) }, [activeFloor.id, viewportRestoreRevision])
+  const [wallSpacingIds, setWallSpacingIds] = useState<{ fixed: string; moving: string } | null>(null)
+  useEffect(() => {
+    setContextMenu(null)
+    setWallSpacingIds(null)
+  }, [activeFloor.id, viewportRestoreRevision])
   const [isMiddlePanning, setIsMiddlePanning] = useState(false)
   const [isDraggingModel, setIsDraggingModel] = useState(false)
   const [modelTransformPreview, setModelTransformPreview] = useState<{
@@ -3690,6 +3772,11 @@ export function FloorplanCanvas({
   const [modelPlacementPreview, setModelPlacementPreview] = useState<
     Omit<ModelPlacement, 'floorId'> | null
   >(null)
+  const bayPlacementDesign = placementModel?.windowDesign
+  const bayPlacementWallId = modelPlacementPreview?.wallAttachment?.wallId
+  const bayPlacementPreview = useMemo(() => bayPlacementDesign && bayPlacementWallId && isFittedBayWindow(bayPlacementDesign)
+    ? fitBayWindowToWalls(bayPlacementDesign, activeFloor.walls, bayPlacementWallId) : null,
+  [activeFloor.walls, bayPlacementDesign, bayPlacementWallId])
   const ceilingMountArea = useMemo(() => placementModel?.placement === 'ceiling-mounted' ||
     activeFloor.models.some(model => modelsById.get(model.modelId)?.placement === 'ceiling-mounted')
     ? getCeilingMountArea(activeFloor, floors, wallTopology.rooms, modelsById) : undefined,
@@ -4413,9 +4500,7 @@ export function FloorplanCanvas({
       })
         ? preferredSnapTarget
         : null
-    const snappedPoint = validSnapTarget?.point ?? alignedPoint
-
-    return event.ctrlKey ? snappedPoint : snapToWallDirection(start, snappedPoint)
+    return validSnapTarget ? snapToWallDirection(start, validSnapTarget.point) : alignedPoint
   }
 
   const getPreferredSnapTarget = (point: Point) =>
@@ -4662,6 +4747,38 @@ export function FloorplanCanvas({
 
   const closeContextMenu = useCallback(() => setContextMenu(null), [])
 
+  const contextModel = contextMenu?.targetType === 'model'
+    ? activeFloor.models.find(model => model.id === contextMenu.targetId) : undefined
+  const contextWallIds = contextMenu?.targetType === 'wall'
+    ? (selectedWallIds.includes(contextMenu.targetId) ? selectedWallIds : [contextMenu.targetId]) : []
+  const canSpaceContextSelection = contextWallIds.length === 2
+  const contextFixedWall = canSpaceContextSelection ? walls.find((wall) => wall.id === contextWallIds[0]) : undefined
+  const contextMovingWall = canSpaceContextSelection ? walls.find((wall) => wall.id === contextWallIds[1]) : undefined
+  const spacingMovingWall = wallSpacingIds && walls.find((wall) => wall.id === wallSpacingIds.moving)
+  const spacingFixedWall = wallSpacingIds && walls.find((wall) => wall.id === wallSpacingIds.fixed)
+  const wallSpacing = spacingFixedWall && spacingMovingWall && getParallelWallSpacing(spacingFixedWall, spacingMovingWall)
+
+  const applyWallSpacing = (gap: number) => {
+    if (!spacingMovingWall || !spacingFixedWall || !wallSpacing) return 'Select two parallel walls.'
+
+    const offset = gap - wallSpacing.clearGap
+    if (Math.abs(offset) <= WALL_SPACING_EPSILON_METERS) return
+
+    const delta = { x: offset * wallSpacing.direction.x, y: offset * wallSpacing.direction.y }
+    const wallIds = walls.filter((wall) => wall.id !== spacingFixedWall.id).map((wall) => wall.id)
+    const movingWallPolygon = wallTopology.wallPolygonsById.get(spacingMovingWall.id)
+    const nextWalls = getWallTranslationUpdates(
+      wallIds, Object.fromEntries(walls.map((wall) => [wall.id, wall])), [spacingMovingWall], delta,
+      (point, wall) => pointTouchesWall(point, wall) || Boolean(movingWallPolygon &&
+        (pointIsInPolygon(point, movingWallPolygon) ||
+          getDistanceToPolygonEdge(point, movingWallPolygon) <= WALL_JOIN_EPSILON_METERS)),
+    )
+    const updates = Object.entries(nextWalls).map(([wallId, updates]) => ({ wallId, updates }))
+    if (!wallUpdatesRespectMinimumJoinAngles(nextWalls) || onUpdateWalls(updates, { separateHistory: true }) === false) {
+      return 'That distance would create an invalid wall layout. Try another distance.'
+    }
+  }
+
   const toggleRoofPlacementPoint = (point: Point) => {
     setRoofPlacementPoints((currentPoints) =>
       currentPoints.some((currentPoint) => pointsMatch(currentPoint, point))
@@ -4735,7 +4852,7 @@ export function FloorplanCanvas({
 
     switch (targetType) {
       case 'model':
-        if (selectedModelId !== targetId) onSelectModel(targetId)
+        if (selectedModelId !== targetId && !selectedModelIds.includes(targetId)) onSelectModel(targetId)
         break
       case 'roof':
         if (selectedRoofId !== targetId) onSelectRoof(targetId)
@@ -4754,7 +4871,7 @@ export function FloorplanCanvas({
       y: event.evt.clientY - containerBounds.top,
     })
   }, [groundImageEditing, isAddingWall, isSplittingWall, isMeasuring, onOpenProperties, onSelectModel, onSelectRoof, onSelectRoom,
-    onSelectWall, placementModel, selectedModelId, selectedRoofId, selectedRoomSignature, selectedWallId, selectedWallIds])
+    onSelectWall, placementModel, selectedModelId, selectedModelIds, selectedRoofId, selectedRoomSignature, selectedWallId, selectedWallIds])
 
   const setCompositorPanOffset = (offsetX: number, offsetY: number) => {
     const content = stageRef.current?.getContent()
@@ -5237,10 +5354,9 @@ export function FloorplanCanvas({
     }),
     [previewWalls, previewWallTopology],
   )
-  const wallPlan = useMemo(
-    () => buildWallBodyPerimeters(renderedWalls.map(({ wall }) => wall)),
-    [renderedWalls],
-  )
+  const committedWallPlan = useMemo(() => buildPlanWallBodies(wallTopology), [wallTopology])
+  const wallPlan = useMemo(() => previewWallTopology === wallTopology
+    ? committedWallPlan : buildPlanWallBodies(previewWallTopology), [committedWallPlan, previewWallTopology, wallTopology])
   const wallPlanPerimeters = wallPlan.perimeters
   const wallPlanPolygonsById = useMemo(
     () => new Map(wallPlan.wallBodies.map(({ wallId, points }) => [wallId, points])),
@@ -5377,15 +5493,25 @@ export function FloorplanCanvas({
     [activeFloor.id, floors, wallTopology.rooms],
   )
 
+  const roomBoundaries = useMemo(() => {
+    const { perimeters } = committedWallPlan
+    const footprints = activeFloor.floorFootprints
+    const boundaries = footprints?.length
+      ? footprints.flatMap(footprint => subtractPlanCutouts(footprint, perimeters).map(region => region.outline))
+      : perimeters.flatMap(perimeter => perimeter.holes)
+    return matchRoomBoundaryPolygons(wallTopology.rooms, boundaries)
+  }, [activeFloor.floorFootprints, committedWallPlan, wallTopology.rooms])
+
   const roomRegions = useMemo(
     () =>
       renderOptions.roomAreas || renderOptions.roomHighlights
         ? wallTopology.rooms.map((room, index) => {
-          const polygonPoints = room.polygon.flatMap((point) => {
+          const boundary = roomBoundaries.get(room.signature) ?? room.polygon
+          const polygonPoints = boundary.flatMap((point) => {
             const canvasPoint = toCanvasPoint(point)
             return [canvasPoint.x, canvasPoint.y]
           })
-          const center = toCanvasPoint(getRoomLabelPoint(room.polygon))
+          const center = toCanvasPoint(getRoomLabelPoint(boundary))
           const roomName =
             roomMetadataBySignature.get(room.signature) ?? `Room ${index + 1}`
           const isSelectedRoom = room.signature === selectedRoomSignature
@@ -5437,6 +5563,7 @@ export function FloorplanCanvas({
       openContextMenu,
       renderOptions.roomAreas,
       renderOptions.roomHighlights,
+      roomBoundaries,
       roomMetadataBySignature,
       selectedRoomSignature,
       wallTopology.rooms,
@@ -5456,11 +5583,17 @@ export function FloorplanCanvas({
     }
     const rotation = (getWallAngle(wall) * 180) / Math.PI
     const wallPolygon = wallPlanPolygonsById.get(wall.id) ?? getWallPolygon(renderedWall)
+    const bodyDistances = wallPolygon.map(point => dot({ x: point.x - wall.start.x, y: point.y - wall.start.y }, direction))
+    const wallStart = Math.min(0, ...bodyDistances)
+    const wallEnd = Math.max(wallLength, ...bodyDistances)
 
     return wall.openings.map((opening) => {
       const definition = modelsById.get(opening.modelId)
-      const isDoorOpening = definition && isPlanDoor(definition) && opening.bottom === 0
+      const isDoorOpening = (opening.unfitted || definition && isPlanDoor(definition)) && opening.bottom === 0
       const markerDepth = wall.thickness * METERS_TO_PIXELS
+      // Joined openings reach the whole mitred wall body, including beyond the centreline end.
+      const openingStart = opening.junctions?.start ? wallStart : opening.center - opening.width / 2
+      const openingEnd = opening.junctions?.end ? wallEnd : opening.center + opening.width / 2
       const center = toCanvasPoint({
         x: wall.start.x + direction.x * opening.center,
         y: wall.start.y + direction.y * opening.center,
@@ -5490,15 +5623,13 @@ export function FloorplanCanvas({
           >
             <Rect
               name="wall-opening-mask"
-              x={0}
-              y={0}
-              width={opening.width * METERS_TO_PIXELS}
+              x={(openingStart - opening.center) * METERS_TO_PIXELS}
+              y={-markerDepth / 2}
+              width={(openingEnd - openingStart) * METERS_TO_PIXELS}
               height={markerDepth}
-              offsetX={(opening.width * METERS_TO_PIXELS) / 2}
-              offsetY={markerDepth / 2}
               fill="#f8fafc"
             />
-            {!isDoorOpening && <Line
+            {!isDoorOpening && !opening.junctions && <Line
               points={[
                 (-opening.width * METERS_TO_PIXELS) / 2,
                 0,
@@ -5561,6 +5692,23 @@ export function FloorplanCanvas({
     const modelScale = model.scale ?? 1
     const modelWidthScale = model.widthScale ?? 1
     const modelDepthScale = model.depthScale ?? 1
+    const bayWindow = modelDefinition.windowDesign?.style === 'bay' ? scaleWindowDesign(modelDefinition.windowDesign,
+      modelScale * modelWidthScale, modelScale, modelScale * modelDepthScale) : null
+    const bayWall = bayWindow && activeFloor.walls.find(wall => wall.id === model.wallAttachment?.wallId)
+    const baySide = (bayWall ? getExteriorWallSide(bayWall, wallTopology.rooms) : 1) * (model.wallAttachment?.side ?? 1) *
+      (model.flipped ? -1 : 1)
+    const baySill = bayWall ? bayWall.thickness / 2 - WINDOW_WALL_FACE_INSET_METERS : 0
+    const mitredWindow = modelDefinition.windowDesign?.frameMitres ? scaleWindowDesign(modelDefinition.windowDesign,
+      modelScale * modelWidthScale, modelScale, modelScale * modelDepthScale) : null
+    const mitredWall = mitredWindow && activeFloor.walls.find(wall => wall.id === model.wallAttachment?.wallId)
+    const mitredPlan = mitredWindow && mitredWall ? (() => {
+      const halfWidth = mitredWindow.width / 2
+      const depth = mitredWindow.depth
+      const back = mitredWall.thickness / 2 - WINDOW_WALL_FACE_INSET_METERS - depth
+      const point = (x: number, z: number) => [getWindowMitredX(mitredWindow, x, z) * METERS_TO_PIXELS, (back + z) * METERS_TO_PIXELS]
+      return { outline: [...point(-halfWidth, 0), ...point(halfWidth, 0), ...point(halfWidth, depth), ...point(-halfWidth, depth)],
+        glazing: [...point(-halfWidth, depth * .6), ...point(halfWidth, depth * .6)] }
+    })() : null
     const isWallMountedObject = isWallMountedDecoration(modelDefinition, model)
     const { minX: boundsMinX, maxX: boundsMaxX, minZ: boundsMinZ, maxZ: boundsMaxZ } =
       getModelTransformBounds(modelDefinition, modelBounds, isWallMountedObject)
@@ -5585,7 +5733,7 @@ export function FloorplanCanvas({
     const isWallMountedModel = Boolean(modelDefinition.wallMount) || isWallMountedObject
     const isRoofMountedModel = Boolean(modelDefinition.roofMount)
     const hasCombinedHandles = !isWallMountedModel && !isRoofMountedModel && !modelDefinition.isLight
-    if (model.id === selectedModelId && (hasCombinedHandles || modelDefinition.wallMount === 'window')) {
+    if (model.id === selectedModelId && !model.bayWindow && (hasCombinedHandles || modelDefinition.wallMount === 'window')) {
       transformPanelModels.push({ model, bounds: { minX: boundsMinX, maxX: boundsMaxX, minZ: boundsMinZ, maxZ: boundsMaxZ },
         baseHeight: modelDefinition.height, window: modelDefinition.wallMount === 'window' })
     }
@@ -5598,6 +5746,7 @@ export function FloorplanCanvas({
     const handleCenter = { x: model.position.x + handleCenterOffset.x, y: model.position.y + handleCenterOffset.y }
     const isSelectedModel =
       model.id === selectedModelId || selectedModelIds.includes(model.id)
+    const canTransformModel = isSelectedModel && !model.bayWindow
     // Use the actual aperture, including openings spanning joined wall segments.
     // Keep its centre fixed while flip/mirror changes only the leaf and swing.
     const doorOpeningEnds = planDoor ? renderedWalls.flatMap(({ wall }) => {
@@ -5636,10 +5785,11 @@ export function FloorplanCanvas({
               minZ: boundsMinZ,
             },
             position,
-            rotation: nextRotation,
+            rotation: nextRotation + (model.flipped ? Math.PI : 0),
             scale: nextScale,
             widthScale: nextWidthScale,
             depthScale: nextDepthScale,
+            mirrored: model.mirrored === true,
             walls: stairSnapWalls,
             width: modelDefinition.width,
           })
@@ -5750,7 +5900,7 @@ export function FloorplanCanvas({
         y={center.y}
         rotation={rotation}
         draggable={
-          isSelectedModel &&
+          canTransformModel &&
           !isAddingWall &&
           !isSplittingWall &&
           !placementModel &&
@@ -5894,6 +6044,7 @@ export function FloorplanCanvas({
             <DoorPlanSymbol width={(doorMax - doorMin) * METERS_TO_PIXELS}
               wallThickness={(doorWall?.thickness ?? 0.13) * METERS_TO_PIXELS}
               leafCount={getDoorLeafCount(modelDefinition)} selected={isSelectedModel}
+              garage={!!modelDefinition.doorDesign?.garage} bifold={!!modelDefinition.windowDesign?.bifold}
               {...(modelDefinition.doorDesign && { angles: normalizeDoorAngles(model.doorLeafAngles),
                 hingeSide: getDoorHingeSide(modelDefinition.doorDesign, 0),
                 swingDirection: modelDefinition.doorDesign.swing === 'front' ? 1 : -1 })} />
@@ -5902,7 +6053,17 @@ export function FloorplanCanvas({
           rotation={model.flipped ? 180 : 0}
           scaleX={model.mirrored ? -1 : 1}
         >
-          {planWindow ? <Group name="window-plan-symbol">
+          {bayWindow ? <Line name="bay-window-plan-symbol"
+            points={getBayWindowLayout(bayWindow).outline.flatMap(point =>
+              [point.x * METERS_TO_PIXELS, baySide * (baySill + point.z) * METERS_TO_PIXELS])}
+            closed fill="#d0e7ee" stroke={isSelectedModel ? '#2563eb' : '#334155'}
+            strokeWidth={isSelectedModel ? 2 : 1} strokeScaleEnabled={false} />
+          : mitredPlan ? <>
+            <Line name="window-frame" points={mitredPlan.outline} closed fill="#d0e7ee"
+              stroke={isSelectedModel ? '#2563eb' : '#334155'} strokeWidth={isSelectedModel ? 2 : 1} strokeScaleEnabled={false} />
+            <Line name="window-glazing" points={mitredPlan.glazing} stroke="#93c5fd" strokeWidth={1} strokeScaleEnabled={false} listening={false} />
+          </>
+          : planWindow ? <Group name="window-plan-symbol">
             <Rect name="window-frame" x={footprintX} y={footprintY} width={width} height={height}
               fill={modelDefinition.color} stroke={isSelectedModel ? '#2563eb' : '#334155'}
               strokeWidth={isSelectedModel ? 2 : 1} strokeScaleEnabled={false} />
@@ -5954,7 +6115,7 @@ export function FloorplanCanvas({
             />
           )}
         </Group>}
-        {isSelectedModel && transformMode === 'translate' ? (
+        {canTransformModel && transformMode === 'translate' ? (
           <Group x={handleCenterLocal.x * METERS_TO_PIXELS} y={handleCenterLocal.y * METERS_TO_PIXELS}
             rotation={-rotation} scaleX={gizmoScale} scaleY={gizmoScale}>
             {!hasCombinedHandles ? <>
@@ -6014,7 +6175,7 @@ export function FloorplanCanvas({
             />
           </Group>
         ) : null}
-        {isSelectedModel && (transformMode === 'rotate' || (hasCombinedHandles && transformMode === 'translate')) ? (
+        {canTransformModel && (transformMode === 'rotate' || (hasCombinedHandles && transformMode === 'translate')) ? (
           <Group x={handleCenterLocal.x * METERS_TO_PIXELS} y={handleCenterLocal.y * METERS_TO_PIXELS}
             rotation={-rotation} scaleX={gizmoScale} scaleY={gizmoScale}>
             <Circle
@@ -6079,7 +6240,7 @@ export function FloorplanCanvas({
             />
           </Group>
         ) : null}
-        {isSelectedModel && hasCombinedHandles && transformMode === 'translate' ? (() => {
+        {canTransformModel && hasCombinedHandles && transformMode === 'translate' ? (() => {
           const flipX = (model.flipped ? -1 : 1) * (model.mirrored ? -1 : 1)
           const flipZ = model.flipped ? -1 : 1
           const bounds = {
@@ -6143,7 +6304,7 @@ export function FloorplanCanvas({
             })}
           </Group>
         })() : null}
-        {isSelectedModel && transformMode === 'scale' ? (
+        {canTransformModel && transformMode === 'scale' ? (
           <Group rotation={-rotation} scaleX={gizmoScale} scaleY={gizmoScale}>
             <Line
               points={[0, 0, 52, 0]}
@@ -6380,9 +6541,15 @@ export function FloorplanCanvas({
           ? guide.rotation + 180
           : guide.rotation
       const showChevrons = guide.tickMode !== 'internal'
+      const witnesses = [guide.witnessStart && [guide.faceStart, guide.start], guide.witnessEnd && [guide.faceEnd, guide.end]]
 
       return (
         <Fragment key={index}>
+          {witnesses.map((points, witnessIndex) => points && (
+            <Line key={witnessIndex} name="dimension-witness"
+              points={points.flatMap(point => { const { x, y } = toCanvasPoint(point); return [x, y] })}
+              stroke="#64748b" strokeWidth={1} strokeScaleEnabled={false} opacity={0.5} />
+          ))}
           <Line
             points={[start.x, start.y, end.x, end.y]}
             stroke="#64748b"
@@ -6926,7 +7093,7 @@ export function FloorplanCanvas({
     const model = floors.flatMap(floor => floor.models).find(model => model.id === selectedModelId)
     const definition = model && modelsById.get(model.modelId)
     const asset = definition?.sourceUrl ? getModelAssetBounds(getModelAssetUrl(definition.sourceUrl, modelAssetVersion)) : undefined
-    if (model && definition && (!definition.sourceUrl || asset) &&
+    if (model && !model.bayWindow && definition && (!definition.sourceUrl || asset) &&
       ((!definition.wallMount && !definition.roofMount && !definition.isLight) || definition.wallMount === 'window')) {
       transformPanelModels.push({ model, bounds: getModelTransformBounds(definition, asset),
         baseHeight: definition.height, window: definition.wallMount === 'window' })
@@ -6950,6 +7117,8 @@ export function FloorplanCanvas({
 
   return (
     <section className="editor-pane">
+      {wallSpacing && <WallSpacingDialog currentGap={wallSpacing.clearGap} onApply={applyWallSpacing}
+        onClose={() => setWallSpacingIds(null)} />}
       {assistantPanel}
       {typeof children !== 'function' ? transformControls : null}
       <div className="pane-header viewport-toolbar floorplan-toolbar" ref={floorplanMenuRef} aria-label="2D toolbar">
@@ -7092,7 +7261,7 @@ export function FloorplanCanvas({
         className={`canvas-host${isMiddlePanning ? ' panning' : ''}${placementModel || isMeasuring || isSplittingWall ? ' placing-opening' : ''}`}
       >
         {walls.length === 0 && !activeFloor.floorFootprints?.length && activeFloor.models.length === 0 &&
-          !activeFloor.roofs?.length && !draftWall && !isRoofMode && !placementModel && (
+          !activeFloor.roofs?.length && !draftWall && !isRoofMode && !placementModel && !planPreview && (
             <p className="floorplan-empty-hint">
               {isAddingWall
                 ? 'Click a start point, then click an end point. Esc to stop.'
@@ -7106,7 +7275,10 @@ export function FloorplanCanvas({
           <div className="model-placement-hint" role="status">
             <strong>Place {placementModel.name}</strong>
             <span>
-              {placementModel.roofMount === 'dormer'
+              {isFittedBayWindow(placementModel.windowDesign)
+                ? bayPlacementWallId && !bayPlacementPreview ? 'Choose a bay front with two side walls and room for all three windows.'
+                  : 'Click the front wall of an existing bay in 2D · Esc to cancel'
+                : placementModel.roofMount === 'dormer'
                 ? 'Hover over an up-and-over or hip roof, then click to install · Esc to cancel'
                 : placementModel.placement === 'wall-mounted' ? 'Click the side of the wall you want to use · Esc to cancel'
                 : placementModel.placement === 'ceiling-mounted' ? 'Click inside a room with a flat ceiling · Esc to cancel'
@@ -7232,31 +7404,13 @@ export function FloorplanCanvas({
             {roomRegions}
           </Layer>
 
-          {showImages && activeFloor.groundImage && !groundImageEditing && <GroundImageLayer key={`ground-${activeFloor.id}`}
-            image={activeFloor.groundImage} editing={false} zoom={viewport.scale} opacityMultiplier={planPreview ? existingPlanOpacity : 1}
+          {(showImages || importedPlan) && displayedGroundImage && !groundImageEditing && <GroundImageLayer key={`ground-${activeFloor.id}`}
+            image={displayedGroundImage} editing={false} zoom={viewport.scale} opacityMultiplier={planPreview && !importedPlan ? existingPlanOpacity : 1}
             onChange={image => onGroundImageChange?.(image)} />}
 
           <Layer name="existing-plan-geometry" opacity={existingPlanOpacity} listening={!isRoofMode && !groundImageEditing}>
 
-            {referenceFloors.flatMap((floor) =>
-              getRenderedWalls(floor.walls).map((renderedWall) => {
-                const polygon = getWallPolygon(renderedWall).flatMap((point) => {
-                  const canvasPoint = toCanvasPoint(point)
-                  return [canvasPoint.x, canvasPoint.y]
-                })
-
-                return (
-                  <Line
-                    key={`${floor.id}-${renderedWall.wall.id}`}
-                    points={polygon}
-                    closed
-                    fill="#64748b"
-                    opacity={0.2}
-                    listening={false}
-                  />
-                )
-              }),
-            )}
+            {referenceFloors.map(floor => <ReferenceFloorWalls key={floor.id} walls={floor.walls} />)}
 
             {renderedWalls.map((renderedWall) => {
               const polygon = (wallPlanPolygonsById.get(renderedWall.wall.id) ?? getWallPolygon(renderedWall)).flatMap((point) => {
@@ -7359,7 +7513,6 @@ export function FloorplanCanvas({
                       y: pointerPoint.y - dragState.startPointer.y,
                     }
                     const steppedDelta = getWallDragDelta(rawDelta, event.evt, MODEL_TRANSLATION_STEP_METERS)
-                    const seedWallIdSet = new Set(dragState.seedWallIds)
                     const seedWalls = dragState.seedWallIds.flatMap((wallId) => {
                       const startWall = dragState.startWalls[wallId]
 
@@ -7375,61 +7528,8 @@ export function FloorplanCanvas({
                       distance: referenceSnap.distance, crossDistance: 0,
                     } : null)
                     setHoverSnapTarget(referenceSnap ? { kind: 'junction', point: referenceSnap.point } : null)
-                    const nextWalls = Object.fromEntries(
-                      dragState.wallIds.flatMap((wallId) => {
-                        const startWall = dragState.startWalls[wallId]
-
-                        if (!startWall) {
-                          return []
-                        }
-
-                        if (!seedWallIdSet.has(wallId)) {
-                          const moveStart = seedWalls.some((seedWall) =>
-                            pointTouchesWall(startWall.start, seedWall),
-                          )
-                          const moveEnd = seedWalls.some((seedWall) =>
-                            pointTouchesWall(startWall.end, seedWall),
-                          )
-
-                          if (!moveStart && !moveEnd) {
-                            return []
-                          }
-
-                          return [[
-                            wallId,
-                            {
-                              start: moveStart
-                                ? {
-                                    x: startWall.start.x + delta.x,
-                                    y: startWall.start.y + delta.y,
-                                  }
-                                : startWall.start,
-                              end: moveEnd
-                                ? {
-                                    x: startWall.end.x + delta.x,
-                                    y: startWall.end.y + delta.y,
-                                  }
-                                : startWall.end,
-                            },
-                          ]]
-                        }
-
-                        return startWall
-                          ? [[
-                              wallId,
-                              {
-                                start: {
-                                  x: startWall.start.x + delta.x,
-                                  y: startWall.start.y + delta.y,
-                                },
-                                end: {
-                                  x: startWall.end.x + delta.x,
-                                  y: startWall.end.y + delta.y,
-                                },
-                              },
-                            ]]
-                          : []
-                      }),
+                    const nextWalls = getWallTranslationUpdates(
+                      dragState.wallIds, dragState.startWalls, seedWalls, delta,
                     )
                     const nextWall = nextWalls[dragState.wallId]
 
@@ -7483,26 +7583,7 @@ export function FloorplanCanvas({
             })}
 
             {wallPlanPerimeters.map((perimeter, index) => (
-              <Shape
-                key={`${perimeter.componentId}:${index}`}
-                fill="#aab4bf"
-                stroke="#334155"
-                strokeWidth={1.5} strokeScaleEnabled={false}
-                lineJoin="miter"
-                listening={false}
-                sceneFunc={(context, shape) => {
-                  context.beginPath()
-                  for (const ring of [perimeter.outline, ...perimeter.holes]) {
-                    ring.forEach((point, index) => {
-                      const canvasPoint = toCanvasPoint(point)
-                      if (index === 0) context.moveTo(canvasPoint.x, canvasPoint.y)
-                      else context.lineTo(canvasPoint.x, canvasPoint.y)
-                    })
-                    context.closePath()
-                  }
-                  context.fillStrokeShape(shape)
-                }}
-              />
+              <WallPerimeterShape key={`${perimeter.componentId}:${index}`} perimeter={perimeter} />
             ))}
 
             {renderedWalls.filter(({ wall }) =>
@@ -7559,7 +7640,6 @@ export function FloorplanCanvas({
                               start: { ...renderedWall.wall.start },
                               end: { ...renderedWall.wall.end },
                             },
-                            startPointer: pointerPoint,
                             startWall: {
                               start: { ...renderedWall.wall.start },
                               end: { ...renderedWall.wall.end },
@@ -7583,30 +7663,18 @@ export function FloorplanCanvas({
                     onDragMove={(event) => {
                       event.cancelBubble = true
                       const dragState = wallDragRef.current
-                      const pointerPoint = getPointerPoint(event)
 
                       if (
                         !dragState ||
                         dragState.type !== 'endpoint' ||
                         dragState.wallId !== renderedWall.wall.id ||
-                        dragState.endpoint !== endpoint ||
-                        !pointerPoint
+                        dragState.endpoint !== endpoint
                       ) {
                         event.target.position(point)
                         return
                       }
 
-                      const draggedStartPoint = dragState.startWall[endpoint]
-                      const rawPoint = {
-                        x:
-                          draggedStartPoint.x +
-                          pointerPoint.x -
-                          dragState.startPointer.x,
-                        y:
-                          draggedStartPoint.y +
-                          pointerPoint.y -
-                          dragState.startPointer.y,
-                      }
+                      const rawPoint = toPlanPoint(event.target.position())
                       const oppositeEndpoint =
                         endpoint === 'start'
                           ? dragState.startWall.end
@@ -7704,6 +7772,17 @@ export function FloorplanCanvas({
 
             {placementModel && modelPlacementPreview ? (() => {
               const attachment = modelPlacementPreview.wallAttachment
+              if (isFittedBayWindow(placementModel.windowDesign)) {
+                return bayPlacementPreview?.map(({ face, design, position, rotation, wallAttachment }) => {
+                  const host = activeFloor.walls.find(wall => wall.id === wallAttachment.wallId)
+                  const inset = host ? host.thickness / 2 - WINDOW_WALL_FACE_INSET_METERS - design.depth / 2 : 0
+                  const center = toCanvasPoint({ x: position.x - Math.sin(rotation) * inset, y: position.y + Math.cos(rotation) * inset })
+                  const width = design.width * METERS_TO_PIXELS
+                  return <Line key={face} name="fitted-bay-window-preview" listening={false} x={center.x} y={center.y}
+                    points={[-width / 2, 0, width / 2, 0]} rotation={rotation * 180 / Math.PI}
+                    stroke="#0284c7" strokeWidth={5} strokeScaleEnabled={false} />
+                })
+              }
               const wall = attachment && activeFloor.walls.find(wall => wall.id === attachment.wallId)
               const center = toCanvasPoint(placementModel.placement === 'wall-mounted' && wall && attachment
                 ? getWallMountedObjectDisplayPoint(wall, attachment, -placementModel.depth / 2)
@@ -7721,7 +7800,8 @@ export function FloorplanCanvas({
                   {isPlanDoor(placementModel) ? <DoorPlanSymbol
                     width={(placementModel.openingWidth ?? placementModel.width) * METERS_TO_PIXELS}
                     wallThickness={(activeFloor.walls.find(wall => wall.id === modelPlacementPreview.wallAttachment?.wallId)?.thickness ?? 0.13) * METERS_TO_PIXELS}
-                    leafCount={getDoorLeafCount(placementModel)} selected /> : <><Rect
+                    leafCount={getDoorLeafCount(placementModel)} garage={!!placementModel.doorDesign?.garage}
+                    bifold={!!placementModel.windowDesign?.bifold} selected /> : <><Rect
                     x={-width / 2}
                     y={placementModel.roofMount === 'dormer' ? -depth : -depth / 2}
                     width={width}
@@ -8112,7 +8192,7 @@ export function FloorplanCanvas({
           ) : null}
           {!isRoofMode && selectedRoofId ? <Layer listening={false}>{roofFootprints}</Layer> : null}
           {planPreview ? <AssistantPlanOverlay proposal={{ ...planPreview.proposal, ...planPreview.overlays?.[activeFloor.id] }} floor={planPreview.floor}
-            scale={viewport.scale} originalWalls={walls} stair={planPreview.stair?.definition} /> : null}
+            scale={viewport.scale} originalWalls={walls} stair={planPreview.stair?.definition} modelDefinitions={planPreview.modelDefinitions} /> : null}
           {!!proposedStairOpening.length && <Layer listening={false} name="assistant-stair-opening">
             {proposedStairOpening.map((outline, index) => <Line key={index} closed points={outline.flatMap(point => {
               const canvas = toCanvasPoint(point)
@@ -8498,11 +8578,20 @@ export function FloorplanCanvas({
               onOpenProperties()
               closeContextMenu()
             }}>Properties</button>}
+            {contextModel && onEditModelVariety && getModelBuilderType(modelsById.get(contextModel.modelId)) && <button type="button" onClick={() => {
+              closeContextMenu()
+              onEditModelVariety(contextModel.id)
+            }}>Edit variety</button>}
             {onJoinWalls && contextMenu.targetType === 'wall' && selectedWallIds.includes(contextMenu.targetId) &&
               getWallJoinChain(walls, selectedWallIds, wallTopology) && <button type="button" onClick={() => {
                 onJoinWalls(selectedWallIds)
                 closeContextMenu()
               }}>Join walls</button>}
+            {contextFixedWall && contextMovingWall && getParallelWallSpacing(contextFixedWall, contextMovingWall) &&
+              <button type="button" onClick={() => {
+                setWallSpacingIds({ fixed: contextFixedWall.id, moving: contextMovingWall.id })
+                closeContextMenu()
+              }}>Space walls</button>}
             {contextMenu.targetType !== 'room' && <button
               type="button" className="context-danger-action"
               onClick={() => {
@@ -8511,14 +8600,12 @@ export function FloorplanCanvas({
                 } else if (contextMenu.targetType === 'roof') {
                   onDeleteRoof(contextMenu.targetId)
                 } else {
-                  onDeleteWall(contextMenu.targetId)
+                  onDeleteWalls(contextWallIds)
                 }
                 closeContextMenu()
               }}
             >
-              {contextMenu.targetType === 'roof'
-                ? 'Delete roof segment'
-                : `Delete ${contextMenu.targetType}`}
+              Delete object(s)
             </button>}
           </ViewportContextMenu>
         ) : null}

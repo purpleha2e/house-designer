@@ -1,6 +1,5 @@
-import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
-import { Mesh, WebGLRenderer, type MeshStandardMaterial, type Object3D, type Texture } from 'three'
-import { decompress } from 'three/examples/jsm/utils/WebGLTextureUtils.js'
+import { exportModelGlb } from './exportModelGlb'
+import { Mesh, type MeshStandardMaterial, type Object3D } from 'three'
 import { modelLibrary, modelsById, type ModelDefinition } from './models/modelLibrary'
 import { getStairFinish, stairParts, parametricStairMaterialRegions, validateStairDesign, type StairDesign } from './stairDesign'
 import { stairDefinition } from './stairDefinition'
@@ -63,11 +62,11 @@ export function saveStairToLibrary(definition: ModelDefinition) {
 export function removeStairsFromLibrary(ids: string[]) {
   return ids.length ? writeLibrary(store => { ids.forEach(id => store.delete(id)) }) : Promise.resolve()
 }
-export async function downloadStairGlb(design: StairDesign, name: string, preview?: Object3D | null) {
+export async function downloadStairGlb(design: StairDesign, name: string, preview?: Object3D | null, materialOverrides?: Record<string, string>) {
   const error = validateStairDesign(design)
   if (error) throw new Error(error)
   for (const part of stairParts) {
-    const id = getStairFinish(design, part).materialId
+    const id = materialOverrides?.[`stairs_${part}`] ?? getStairFinish(design, part).materialId
     if (!id) continue
     const product = surfaceMaterialsById.get(id), mesh = preview?.getObjectByName(`stair-${part}`)
     if (!mesh) continue // An optional part may be switched off.
@@ -79,25 +78,13 @@ export async function downloadStairGlb(design: StairDesign, name: string, previe
     if (required.some(([url, texture]) => url && !texture)) throw new Error('The material textures are still loading. Try the export again in a moment.')
   }
   const object = preview ?? createStairGeometry(design)
-  const exportRenderer: { current: WebGLRenderer | null } = { current: null }
-  const readable = new Map<Texture, Texture>()
   try {
-    const exporter = new GLTFExporter().setTextureUtils({ decompress: (texture, maxTextureSize) => {
-      const cached = readable.get(texture)
-      if (cached) return cached
-      exportRenderer.current ??= new WebGLRenderer({ antialias: false })
-      const result = decompress(texture, maxTextureSize, exportRenderer.current)
-      readable.set(texture, result)
-      return result
-    } })
-    const data = await exporter.parseAsync(object, { binary: true, onlyVisible: true })
+    const data = await exportModelGlb(object)
     const url = URL.createObjectURL(new Blob([data as ArrayBuffer], { type: 'model/gltf-binary' }))
     const link = document.createElement('a'); link.href = url
     link.download = `${name.replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '') || 'stairs'}.glb`
     link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
   } finally {
-    readable.forEach(texture => texture.dispose())
-    exportRenderer.current?.forceContextLoss(); exportRenderer.current?.dispose()
     if (!preview) disposeStairGeometry(object as ReturnType<typeof createStairGeometry>)
   }
 }

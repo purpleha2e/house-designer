@@ -71,7 +71,7 @@ export function GroundImageControls({ image, editing, center, maxSize, onChange,
         <button type="button" disabled={!image.visible} aria-pressed={editing}
           onClick={() => onEditingChange(!editing)}>{editing ? 'Done editing image' : 'Move / resize image'}</button>
         {editing && <span>Drag to move; Shift locks movement to horizontal, vertical or diagonal. Corner handles preserve proportions; edge handles adjust width or length.</span>}
-        <button type="button" onClick={() => { onChange(undefined); onEditingChange(false) }}>Remove image</button>
+        <button type="button" title="Delete the floor plan image" onClick={() => { onChange(undefined); onEditingChange(false) }}>Delete object(s)</button>
       </>}
     </div>}
   </div>

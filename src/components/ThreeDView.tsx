@@ -33,12 +33,18 @@ import { createSelectionHighlightMaterial, updateSelectionHighlightMaterial } fr
 import { isSelectionOnlyPublication } from '../selectionPublication'
 import { GroundImage3D } from './GroundImage3D'
 import { WindowMesh } from './WindowMesh'
+import { CatalogueWindowSills } from './CatalogueWindowSills'
+import { CatalogueWindowGlazing } from './CatalogueWindowGlazing'
+import { doubleGlazingGeometry } from '../windowGlazing'
+import { getWindowMaterialAssignments, stoneLedgeFootprint, stoneLedgeRegion, type StoneLedge } from '../windowDesign'
+import { stoneLedgeGeometry } from '../windowSillGeometry'
 import { PictureFrameMesh } from './PictureFrameMesh'
 import { KitchenUnitMesh } from './KitchenUnitMesh'
 import { DoorMesh } from './DoorMesh'
 import { getDoorHandleHeight, getDoorMaterialIds, normalizeDoorAngles, type DoorDesign } from '../doorDesign'
 import { getKitchenUnitSize } from '../kitchenUnitDesign'
 import { StairMesh } from './StairMesh'
+import { VideoObjectMaterial } from './VideoObjectMaterial'
 import { parametricStairMaterialRegions } from '../stairLibrary'
 import { getStairFinish, type StairDesign, type StairRailPoint } from '../stairDesign'
 import { getOpenStairwellGuardrails, usesAutomaticStairwellGuardrails } from '../stairwellGuardrails'
@@ -180,6 +186,7 @@ import type {
 import { surfaceMaterialsById } from '../materials/materialCatalog'
 import { ImportedModelBatching, isBatchedModelSource } from '../importedModelBatching'
 import type { ModelTransformPreview, ModelTransformPreviewRef } from '../modelTransformPreview'
+import { getBaySillRange } from '../bayWindowPlacement'
 import { pickTargetFromColorBuffer } from '../pickNeighborhood'
 import { participatesInColorPick } from '../colorPickPolicy'
 import { colorPickSampleFrustum } from '../colorPickFrustum'
@@ -224,10 +231,12 @@ import {
 } from '../importedPbrMaterials'
 import {
   getModelAssetUrl,
+  isBundledWindow,
   modelsById,
   type ModelDefinition,
   type ModelMaterialRegion,
 } from '../models/modelLibrary'
+import { getModelBuilderType } from '../models/objectCatalogue'
 import { canMountObjectOnWall, ceilingMountFits, doorPlacementFits, fitWallMountedObject, getCeilingMountArea, getDoorWallOffset,
   getWallFaceHit, getWallMountedObjectDisplayPoint, getWallMountedObjectPlacement, getWallMountedObjectPlacementAlongRay, isWallMountedDecoration,
   resolveWallCabinetPlacement,
@@ -388,6 +397,8 @@ type ThreeDViewProps = {
   roofPlacementPreview: RoofPlacementPreview | null
   onCancelModelPlacement: () => void
   onClearSelection: () => void
+  onDeleteModel?: (modelId: string) => void
+  onEditModelVariety?: (modelId: string) => void
   onCameraViewStateChange: (cameraState: ThreeDViewCameraState) => void
   onEngineConsoleOpenChange: (isOpen: boolean) => void
   onLightDirectionChange: (lightDirection: SunPosition) => void
@@ -395,11 +406,12 @@ type ThreeDViewProps = {
   onSelectFloor: (floorId: string) => void
   onFloorViewChange?: (floorId: string) => void
   onOpenProperties?: () => void
-  onSelectModel: (modelId: string, floorId: string, keepSelected?: boolean) => void
+  onSelectModel: (modelId: string, floorId: string, keepSelected?: boolean, additive?: boolean) => void
   onSelectRoof: (roofId: string, floorId: string, keepSelected?: boolean) => void
   onSelectSurface: (surface: SelectableSurface, keepSelected?: boolean) => void
   onUpdateModel: (modelId: string, updates: Partial<PlacedModel>) => void
   selectedModelId: string | null
+  selectedModelIds?: string[]
   selectedRoofId: string | null
   selectedSurface: SelectableSurface | null
   selectedWallId: string | null
@@ -885,6 +897,7 @@ type LightDirection = SunPosition
 type WalkNavigationMode = 'look' | 'orbit'
 
 type PickGesture = {
+  additive?: boolean
   moved?: boolean
   pointerId: number
   shiftKey?: boolean
@@ -12161,16 +12174,17 @@ function getWallModelOpeningMetrics(
   const scale = model.scale ?? 1
   const widthScale = model.widthScale ?? 1
   const wallLength = getWallLength2d(wall)
+  const fit = model.wallOpeningFit
   const width = Math.min(
     Math.max(
-      (definition.openingWidth ?? definition.width) * scale * widthScale,
+      (fit?.width ?? definition.openingWidth ?? definition.width) * scale * widthScale,
       0.3,
     ),
-    Math.max(wallLength - 0.2, 0.3),
+    Math.max(wallLength - (fit ? 0 : 0.2), 0.3),
   )
 
   return {
-    centerOffset: (definition.openingCenterOffset ?? 0) * scale * widthScale,
+    centerOffset: (fit?.centerOffset ?? definition.openingCenterOffset ?? 0) * scale * widthScale,
     width,
   }
 }
@@ -12315,7 +12329,7 @@ function getWallMountedModelDisplayPosition({
     -rotation,
     outwardDirection,
   )
-  const frameAnchorDepth = definition.sourceUrl
+  const frameAnchorDepth = definition.sourceUrl || definition.windowDesign
     ? getWallMountedRevealDepth(definition, depthScale)
     : Number.POSITIVE_INFINITY
   const outwardExtent = Math.min(boundsOutwardExtent, frameAnchorDepth)
@@ -12335,7 +12349,7 @@ function getWallMountedModelRotation(wall: Wall, side: -1 | 1) {
     (side < 0 ? Math.PI : 0)
 }
 
-function getExteriorWallSide(wall: Wall, rooms: DetectedRoom[]): -1 | 1 {
+function getExteriorWallSide(wall: Wall, rooms: DetectedRoom[], fallback: -1 | 1 = 1): -1 | 1 {
   if (wall.kind !== 'external') {
     return 1
   }
@@ -12376,7 +12390,7 @@ function getExteriorWallSide(wall: Wall, rooms: DetectedRoom[]): -1 | 1 {
     return 1
   }
 
-  return 1
+  return fallback
 }
 
 function getExteriorWallSidesByWallId(walls: Wall[], rooms: DetectedRoom[]) {
@@ -12505,8 +12519,9 @@ function LiveModelTransform({ object, model, position, rotation, scale, floorEle
       livePreview.current = { source: live.model, elevation: live.elevation, value: { modelId: model.id, updates: live.model, committed: true } }
     } else if (!live || (live.model === model && live.elevation === floorElevation)) livePreview.current = null
     const direct = previewRef?.current
-    const preview = direct?.modelId === model.id ? direct : livePreview.current?.value
-    if (preview?.modelId === model.id) {
+    const preview = direct && (direct.modelId === model.id || (direct.bayId && direct.bayId === model.bayWindow?.id))
+      ? direct : livePreview.current?.value
+    if (preview) {
       if (lastPreviewRef.current === preview) return
       const updates = preview.updates
       const attachment = updates.wallAttachment ?? model.wallAttachment
@@ -12681,12 +12696,14 @@ function ModelMesh({
     Boolean(modelDefinition.wallMount && model.wallAttachment && wallMountWall)
   const isVerticallyEditableWindow =
     modelDefinition.wallMount === 'window' && Boolean(model.wallAttachment)
+  const bayHeightRange = model.bayWindow && transformEnabled
+    ? getBaySillRange(model.bayWindow.id, models, walls, modelsById) : null
   const wallMountedDisplaySide =
     dormerWindowHost ? 1 : wallMountWall &&
     (modelDefinition.wallMount === 'window' ||
       modelDefinition.wallMount === 'exterior-door' ||
       modelDefinition.wallMount === 'patio-door')
-      ? getExteriorWallSide(wallMountWall, rooms)
+      ? getExteriorWallSide(wallMountWall, rooms, modelDefinition.windowDesign?.rebatedSashes ? model.wallAttachment?.side : undefined)
       : model.wallAttachment?.side ?? 1
   const wallMountedDisplayRotation =
     objectMount ? objectMount.rotation : isEditableWallMountedOpening && wallMountWall
@@ -12897,6 +12914,14 @@ function ModelMesh({
       object.position.set(start.x + delta.x, start.y + delta.y, start.z + delta.z)
     } else if (transformMode === 'rotate') {
       object.rotation.y = getTransformRotation(object.rotation.y, transformModifierRef.current)
+    }
+
+    if (model.bayWindow) {
+      if (!bayHeightRange) return null
+      const bottom = Math.max(bayHeightRange.min, Math.min(bayHeightRange.max, object.position.y - elevation))
+      object.position.set(displayPosition.x, elevation + bottom, displayPosition.y)
+      object.updateWorldMatrix(true, true)
+      return { wallOpeningBottom: bottom }
     }
 
     if (isWallMountedObject) {
@@ -13122,14 +13147,17 @@ function ModelMesh({
     // Merely pressing/releasing a gizmo must not run opening snaps, normalize
     // an existing wall rotation or create an undo entry.
     if (start && object && object.position.equals(start.position) && object.scale.equals(start.scale) &&
-      object.rotation.y === start.rotationY) return
+      object.rotation.y === start.rotationY) {
+      if (model.bayWindow && mountedPreviewRef?.current?.bayId === model.bayWindow.id) mountedPreviewRef.current = null
+      return
+    }
     const snappedTransform = applyObjectSnaps(true)
 
     if (!snappedTransform) {
       return
     }
 
-    const updates: Partial<PlacedModel> = {
+    const updates: Partial<PlacedModel> = model.bayWindow ? { wallOpeningBottom: snappedTransform.wallOpeningBottom } : {
       height: snappedTransform.height,
       position: snappedTransform.position,
       rotation: snappedTransform.rotation,
@@ -13141,7 +13169,7 @@ function ModelMesh({
       roofAttachment: snappedTransform.roofAttachment,
       dormerAttachment: snappedTransform.dormerAttachment,
     }
-    if (mountedPreviewRef) mountedPreviewRef.current = { modelId: model.id, updates, committed: true }
+    if (mountedPreviewRef) mountedPreviewRef.current = { modelId: model.id, bayId: model.bayWindow?.id, updates, committed: true }
     onUpdateModel(model.id, updates)
   }
   const localModelTransform = (
@@ -13181,6 +13209,7 @@ function ModelMesh({
           exteriorMaterialId={model.materialOverrides?.['dormer-exterior']}
           exteriorTextureTransform={getModelMaterialTextureTransform(model.materialTextureTransforms, 'dormer-exterior')}
           dormerWidth={model.dormerWidth}
+          stoneLedge={model.stoneLedge}
           dormerHeight={model.dormerHeight}
           windowOpenings={model.dormerWindowOpenings}
           scale={model.scale ?? 1}
@@ -13199,7 +13228,7 @@ function ModelMesh({
             ? (stairUpperFloorElevation - elevation) / (model.scale ?? 1) : undefined}
           onObject={registerParametricStair} />
       ) : modelDefinition.windowDesign ? (
-        <WindowMesh design={modelDefinition.windowDesign} scale={model.scale ?? 1} widthScale={model.widthScale ?? 1}
+        <WindowContent design={modelDefinition.windowDesign} wallThickness={wallMountWall?.thickness} scale={model.scale ?? 1} widthScale={model.widthScale ?? 1}
           depthScale={model.depthScale ?? 1} wireframe={wireframe} active={isActive} castsShadow={shadowsEnabled}
           onObject={registerMountedWindow} />
       ) : modelDefinition.pictureFrameDesign ? (
@@ -13212,7 +13241,7 @@ function ModelMesh({
       ) : modelDefinition.sourceUrl ? (
         <ImportedModelContent
           batchable={
-            Boolean(modelDefinition.wallMount) &&
+            Boolean(modelDefinition.wallMount) && !model.stoneLedge &&
             Object.keys(model.materialOverrides ?? {}).length === 0
           }
           castsShadow={castsShadow}
@@ -13229,6 +13258,10 @@ function ModelMesh({
           mountToCeiling={isCeilingMountedObject}
           mountToWall={isWallMountedObject}
           normalizeToDimensions={Boolean(model.dormerAttachment || modelDefinition.normalizeToDimensions)}
+          windowSills={isBundledWindow(modelDefinition) ? { thickness: wallMountWall?.thickness,
+            scale: model.scale ?? 1, depthScale: model.depthScale ?? 1 } : undefined}
+          windowLedge={modelDefinition.wallMount === 'window' && model.stoneLedge ? { ledge: model.stoneLedge,
+            sx: model.scale * (model.widthScale ?? 1), sy: model.scale, sz: model.scale * (model.depthScale ?? 1) } : undefined}
           normalizationMeshName={modelDefinition.normalizationMeshName}
           targetDepth={modelDefinition.depth}
           targetHeight={modelDefinition.height}
@@ -13253,6 +13286,10 @@ function ModelMesh({
           wireframe={wireframe}
         />
       )}
+      {!modelDefinition.sourceUrl && !modelDefinition.windowDesign && modelDefinition.wallMount === 'window' && model.stoneLedge &&
+        <WindowLedge ledge={model.stoneLedge} width={modelDefinition.width} depth={modelDefinition.depth}
+          sx={model.scale * (model.widthScale ?? 1)} sy={model.scale} sz={model.scale * (model.depthScale ?? 1)}
+          active={isActive} wireframe={wireframe} castsShadow={castsShadow} />}
     </group>
   )
   const modelGroup = (
@@ -13284,14 +13321,14 @@ function ModelMesh({
     </group>
   )
 
-  if (isSelected && isActive && transformEnabled && (!(model.dormerAttachment || isWallMountedObject) || transformMode !== 'rotate') &&
+  if (isSelected && (!model.bayWindow || (bayHeightRange && transformMode === 'translate')) && isActive && transformEnabled && (!(model.dormerAttachment || isWallMountedObject) || transformMode !== 'rotate') &&
     (!modelDefinition.roofMount || (modelDefinition.roofMount === 'dormer' && transformMode === 'translate'))) {
     const opening = wallMountWall?.openings?.find(item => item.id === model.id || item.id.startsWith(`${model.id}:`))
     const openingMetrics = wallMountWall ? getWallModelOpeningMetrics(model, wallMountWall) : null
     return (
       <>
         {modelGroup}
-        {(modelDefinition.wallMount === 'window' || modelDefinition.wallMount === 'patio-door') && !model.dormerAttachment && wallMountWall && openingMetrics && transformMode === 'translate' ? (
+        {(modelDefinition.wallMount === 'window' || modelDefinition.wallMount === 'patio-door') && !model.bayWindow && !model.dormerAttachment && wallMountWall && openingMetrics && transformMode === 'translate' ? (
           <WindowClearanceRulers object={groupRef} modelId={model.id}
             openingType={modelDefinition.wallMount}
             wall={wallMountWall} walls={walls} anchor={[displayPosition.x, floorSnapY, displayPosition.y]}
@@ -13322,14 +13359,14 @@ function ModelMesh({
           mode={transformMode}
           space={modelDefinition.roofMount === 'dormer' ? 'local' : 'world'}
           showX={
-            transformMode === 'translate'
+            !model.bayWindow && transformMode === 'translate'
           }
           showY={
             modelDefinition.roofMount === 'dormer' ? false : isCeilingMountedObject ? transformMode === 'rotate'
               : isVerticallyEditableWindow ? transformMode === 'translate' : true
           }
           showZ={
-            transformMode === 'translate'
+            !model.bayWindow && transformMode === 'translate'
           }
           onMouseDown={() => {
             transformStartRef.current = getObjectTransformSnapshot(groupRef.current)
@@ -13340,7 +13377,7 @@ function ModelMesh({
           onObjectChange={() => {
             if (transformMode === 'translate') {
               const updates = applyObjectSnaps()
-              if (updates && mountedPreviewRef) mountedPreviewRef.current = { modelId: model.id, updates }
+              if (updates && mountedPreviewRef) mountedPreviewRef.current = { modelId: model.id, bayId: model.bayWindow?.id, updates }
             } else {
               groupRef.current.rotation.y = getTransformRotation(groupRef.current.rotation.y, transformModifierRef.current)
               const object = groupRef.current, scale = Math.max(.02, Math.abs(object.scale.y))
@@ -13451,7 +13488,7 @@ function SolidFloorScene({
   stairUpperFloorElevation,
   stairOpenings,
   surfaceAssignments,
-  transformEnabled,
+  selectedModelId,
   transformMode,
   visibleRoomSignatures,
   wallBodyOccluders,
@@ -13484,7 +13521,7 @@ function SolidFloorScene({
   stairUpperFloorElevation?: number
   stairOpenings: Point[][]
   surfaceAssignments: SurfaceMaterialAssignment[]
-  transformEnabled: boolean
+  selectedModelId: string | null
   transformMode: TransformMode
   visibleRoomSignatures?: ReadonlySet<string> | null
   wallBodyOccluders: WallBodyOccluder[]
@@ -13742,7 +13779,7 @@ function SolidFloorScene({
               surfaceAssignments={surfaceAssignments}
               stairSnapWalls={stairSnapWalls}
               stairUpperFloorElevation={stairUpperFloorElevation}
-              transformEnabled={transformEnabled}
+              transformEnabled={selectedModelId === model.id}
               transformMode={transformMode}
               walls={floor.walls}
               wireframe={wireframe}
@@ -14084,6 +14121,88 @@ function cloneImportedSceneMaterials(
   return root
 }
 
+function applyModelSurfaceMaterial(scene: Object3D, region: ModelMaterialRegion, surfaceMaterial: SurfaceMaterialProduct,
+  textures: LoadedSurfaceTextures, environmentMap: Texture | null, environmentIntensity: number, isVr: boolean) {
+  const variationSettings = surfaceMaterial.pbr.proceduralVariation
+  const variationOverrides: Partial<
+    Pick<Material, 'customProgramCacheKey' | 'onBeforeCompile'>
+  > = isMaterialVariationActive(variationSettings, isVr)
+    ? createMaterialVariationShader(normalizeMaterialVariation(variationSettings))
+    : {}
+  const shaderOverrides = surfaceMaterial.pbr.imageBasedLighting === true
+    ? withSpecularOnlyImageBasedLighting(variationOverrides)
+    : variationOverrides
+
+  scene.traverse((object) => {
+    if (!('material' in object)) {
+      return
+    }
+
+    const materials = Array.isArray(object.material)
+      ? object.material
+      : [object.material]
+
+    materials.forEach((material) => {
+      if (!material || !region.sourceMaterialNames.includes(material.name)) {
+        return
+      }
+
+      if ('color' in material && material.color instanceof Color) {
+        material.color.set(surfaceMaterial.pbr.baseColor ?? '#e2e8f0')
+      }
+      if ('map' in material) material.map = textures.map ?? null
+      if ('normalMap' in material) material.normalMap = textures.normalMap ?? null
+      if ('normalScale' in material && material.normalScale instanceof Vector2) {
+        const strength = surfaceMaterial.pbr.normalStrength ?? 1
+        material.normalScale.set(strength, strength * (surfaceMaterial.pbr.normalFlipY ? -1 : 1))
+      }
+      if ('roughness' in material) {
+        material.roughness = surfaceMaterial.pbr.roughness ?? 0.7
+      }
+      if ('roughnessMap' in material) {
+        material.roughnessMap = textures.roughnessMap ?? null
+      }
+      if ('metalness' in material) {
+        material.metalness = surfaceMaterial.pbr.metalness ?? 0
+      }
+      if ('metalnessMap' in material) {
+        material.metalnessMap = textures.metalnessMap ?? null
+      }
+      if ('aoMap' in material) material.aoMap = textures.aoMap ?? null
+      if ('displacementMap' in material) material.displacementMap = null
+      if ('displacementScale' in material) material.displacementScale = 0
+      if ('envMap' in material) {
+        material.envMap = surfaceMaterial.pbr.imageBasedLighting === true
+          ? environmentMap
+          : null
+      }
+      if ('envMapIntensity' in material) {
+        material.envMapIntensity = surfaceMaterial.pbr.imageBasedLighting === true
+          ? environmentIntensity
+          : 0
+      }
+      updateSurfaceMaterialShader(material, shaderOverrides)
+
+      material.userData.houseDesignerSurfaceMaterialOverride = surfaceMaterial.id
+      material.needsUpdate = true
+    })
+  })
+}
+
+export async function prepareModelMaterialForExport(scene: Object3D, region: ModelMaterialRegion, product: SurfaceMaterialProduct,
+  getRenderer: () => WebGLRenderer, textureScale?: number) {
+  const request = getSurfaceTextureRequest(product, {
+    id: region.id, materialId: product.id, textureScale, target: { floorId: 'export', type: 'floor' },
+  }, false, 'pbr')
+  const compressed = request.entriesToLoad.some(([, url]) => url.toLowerCase().includes('.ktx2'))
+  const textures = await getOrLoadSurfaceTextures(request, compressed ? getRenderer() : undefined)
+  if (request.entriesToLoad.some(([slot]) => !textures[slot])) {
+    surfaceTextureCache.delete(request.textureCacheKey)
+    throw new Error(`Could not load the textures for ${product.productName}.`)
+  }
+  applyModelSurfaceMaterial(scene, region, product, textures, null, 0, false)
+}
+
 function ImportedModelMaterialOverride({
   environmentIntensity,
   environmentMap,
@@ -14104,6 +14223,7 @@ function ImportedModelMaterialOverride({
   const invalidate = useThree((state) => state.invalidate)
   const isVr = useContext(MaterialVariationVrContext)
   const surfaceMaterial = surfaceMaterialsById.get(materialId)
+  const videoClip = region.id === 'hd_image' ? surfaceMaterial?.videoClip : undefined
   const assignment = useMemo<SurfaceMaterialAssignment>(
     () => ({
       id: `model-material-${region.id}`,
@@ -14115,81 +14235,18 @@ function ImportedModelMaterialOverride({
     [materialId, region.id, textureRotation, textureScale],
   )
   const textures = useSurfaceMaterialTextures(
-    surfaceMaterial,
+    videoClip ? undefined : surfaceMaterial,
     assignment,
     false,
     'pbr',
   )
 
   useLayoutEffect(() => {
-    if (!surfaceMaterial) {
+    if (!surfaceMaterial || videoClip) {
       return
     }
 
-    const variationSettings = surfaceMaterial.pbr.proceduralVariation
-    const variationOverrides: Partial<
-      Pick<Material, 'customProgramCacheKey' | 'onBeforeCompile'>
-    > = isMaterialVariationActive(variationSettings, isVr)
-      ? createMaterialVariationShader(normalizeMaterialVariation(variationSettings))
-      : {}
-    const shaderOverrides = surfaceMaterial.pbr.imageBasedLighting === true
-      ? withSpecularOnlyImageBasedLighting(variationOverrides)
-      : variationOverrides
-
-    scene.traverse((object) => {
-      if (!('material' in object)) {
-        return
-      }
-
-      const materials = Array.isArray(object.material)
-        ? object.material
-        : [object.material]
-
-      materials.forEach((material) => {
-        if (!material || !region.sourceMaterialNames.includes(material.name)) {
-          return
-        }
-
-        if ('color' in material && material.color instanceof Color) {
-          material.color.set(surfaceMaterial.pbr.baseColor ?? '#e2e8f0')
-        }
-        if ('map' in material) material.map = textures.map ?? null
-        if ('normalMap' in material) material.normalMap = textures.normalMap ?? null
-        if ('normalScale' in material && material.normalScale instanceof Vector2) {
-          const strength = surfaceMaterial.pbr.normalStrength ?? 1
-          material.normalScale.set(strength, strength * (surfaceMaterial.pbr.normalFlipY ? -1 : 1))
-        }
-        if ('roughness' in material) {
-          material.roughness = surfaceMaterial.pbr.roughness ?? 0.7
-        }
-        if ('roughnessMap' in material) {
-          material.roughnessMap = textures.roughnessMap ?? null
-        }
-        if ('metalness' in material) {
-          material.metalness = surfaceMaterial.pbr.metalness ?? 0
-        }
-        if ('metalnessMap' in material) {
-          material.metalnessMap = textures.metalnessMap ?? null
-        }
-        if ('aoMap' in material) material.aoMap = textures.aoMap ?? null
-        if ('displacementMap' in material) material.displacementMap = null
-        if ('displacementScale' in material) material.displacementScale = 0
-        if ('envMap' in material) {
-          material.envMap = surfaceMaterial.pbr.imageBasedLighting === true
-            ? environmentMap
-            : null
-        }
-        if ('envMapIntensity' in material) {
-          material.envMapIntensity = surfaceMaterial.pbr.imageBasedLighting === true
-            ? environmentIntensity
-            : 0
-        }
-        updateSurfaceMaterialShader(material, shaderOverrides)
-
-        material.userData.houseDesignerSurfaceMaterialOverride = materialId
-        material.needsUpdate = true
-      })
-    })
+    applyModelSurfaceMaterial(scene, region, surfaceMaterial, textures, environmentMap, environmentIntensity, isVr)
     invalidate()
   }, [
     environmentIntensity,
@@ -14201,9 +14258,10 @@ function ImportedModelMaterialOverride({
     scene,
     surfaceMaterial,
     textures,
+    videoClip,
   ])
 
-  return null
+  return videoClip ? <VideoObjectMaterial clip={videoClip} model={scene} region={region} materialId={materialId} /> : null
 }
 
 export function ParametricModelMaterials({ root, regions, materials, transforms }: {
@@ -14220,6 +14278,30 @@ export function ParametricModelMaterials({ root, regions, materials, transforms 
       materialId={materialId} environmentMap={environment.map} environmentIntensity={environment.intensity}
       {...getModelMaterialTextureTransform(transforms, region.id)} /> : null
   })}</>
+}
+
+export function WindowContent(props: Omit<Parameters<typeof WindowMesh>[0], 'children'>) {
+  const environment = useContext(PbrEnvironmentContext)
+  return <WindowMesh {...props}>{root => getWindowMaterialAssignments(props.design).map(({ region, id, textureScale }) =>
+    <ImportedModelMaterialOverride key={region.id} scene={root} region={region} materialId={id} textureScale={textureScale}
+      environmentMap={environment.map} environmentIntensity={environment.intensity} />)}</WindowMesh>
+}
+
+function WindowLedge({ ledge, width, depth, sx, sy, sz, active, wireframe, castsShadow }: {
+  ledge: StoneLedge; width: number; depth: number; sx: number; sy: number; sz: number; active: boolean; wireframe: boolean; castsShadow: boolean
+}) {
+  const geometry = useMemo(() => stoneLedgeGeometry(stoneLedgeFootprint(width * sx, depth * sz, ledge), ledge.thickness),
+    [width, depth, sx, sz, ledge])
+  const product = ledge.materialId && surfaceMaterialsById.get(ledge.materialId)
+  const assignment = useMemo<SurfaceMaterialAssignment>(() => ({ id: stoneLedgeRegion.id, materialId: ledge.materialId ?? '',
+    textureScale: ledge.textureScale, target: { type: 'floor', floorId: 'model-material' } }), [ledge.materialId, ledge.textureScale])
+  useEffect(() => () => geometry.dispose(), [geometry])
+  return <mesh name="stone-ledge" scale={[1 / sx, 1 / sy, 1 / sz]} geometry={geometry} castShadow={active && castsShadow} receiveShadow={active}>
+    {product ? <SurfaceMeshStandardMaterial material={product} assignment={assignment} wireframe={wireframe} displacementEnabled={false}
+      polygonOffsetFactor={-1} polygonOffsetUnits={-1} /> :
+      <meshStandardMaterial color={ledge.color} roughness={.88} wireframe={wireframe} transparent={!active} opacity={active ? 1 : .24}
+        polygonOffset polygonOffsetFactor={-1} polygonOffsetUnits={-1} />}
+  </mesh>
 }
 
 type PlacedParametricObjectProps = {
@@ -14350,6 +14432,8 @@ function ImportedModelContent({
   mountToCeiling = false,
   mountToWall = false,
   normalizeToDimensions,
+  windowSills,
+  windowLedge,
   normalizationMeshName,
   onBoundsChange,
   onRegisterPickTarget,
@@ -14374,6 +14458,8 @@ function ImportedModelContent({
   mountToCeiling?: boolean
   mountToWall?: boolean
   normalizeToDimensions: boolean
+  windowSills?: { thickness?: number; scale: number; depthScale: number }
+  windowLedge?: { ledge: StoneLedge; sx: number; sy: number; sz: number }
   normalizationMeshName?: string
   onBoundsChange: (bounds: ModelHorizontalBounds) => void
   onRegisterPickTarget: (target: PickTarget) => () => void
@@ -14529,6 +14615,7 @@ function ImportedModelContent({
     targetHeight,
     targetWidth,
   ])
+  const ledgeFrame = bounds.frameBox ?? bounds.box
 
   // The plan uses the same unscaled asset bounds. Publishing scalar metadata
   // avoids reloading the GLB when selection activates a different plan floor.
@@ -14751,6 +14838,16 @@ function ImportedModelContent({
       ) : null}
       <group ref={normalizedGroupRef} position={normalizedTransform.offset} scale={normalizedTransform.scale}>
         <primitive object={scene} />
+        {windowLedge && <group position={[(ledgeFrame.min.x + ledgeFrame.max.x) / 2, ledgeFrame.min.y, ledgeFrame.min.z]}>
+          <WindowLedge ledge={windowLedge.ledge} width={ledgeFrame.max.x - ledgeFrame.min.x} depth={ledgeFrame.max.z - ledgeFrame.min.z}
+            sx={normalizedTransform.scale.x * windowLedge.sx} sy={normalizedTransform.scale.y * windowLedge.sy}
+            sz={normalizedTransform.scale.z * windowLedge.sz} active={isActive} wireframe={wireframe} castsShadow={castsShadow} />
+        </group>}
+        {windowSills && <CatalogueWindowGlazing object={scene} depthScale={normalizedTransform.scale.z * windowSills.scale * windowSills.depthScale} />}
+        {windowSills && <CatalogueWindowSills bounds={bounds.box} wallThickness={windowSills.thickness} exterior={!windowLedge}
+          heightScale={normalizedTransform.scale.y * windowSills.scale}
+          depthScale={normalizedTransform.scale.z * windowSills.scale * windowSills.depthScale}
+          wireframe={wireframe} active={isActive} castsShadow={castsShadow} />}
       </group>
     </>
   )
@@ -18405,7 +18502,7 @@ function ModelPicker({
   active: boolean
   isTransformingRef: MutableRefObject<boolean>
   onClearSelection: () => void
-  onContextMenu?: (position: Point) => void
+  onContextMenu?: (position: Point, modelId: string | null) => void
   onSelectModel: ThreeDViewProps['onSelectModel']
   onSelectRoof: ThreeDViewProps['onSelectRoof']
   onSelectSurface: ThreeDViewProps['onSelectSurface']
@@ -18464,6 +18561,7 @@ function ModelPicker({
 
       pickGeneration++
       pickGestureRef.current = {
+        additive: event.ctrlKey || event.metaKey,
         button: event.button,
         moved: false,
         pointerId: event.pointerId,
@@ -18644,7 +18742,7 @@ function ModelPicker({
           message: 'Picked object',
           minimumVisibleMs: 900,
         })
-        onSelectModel(pickedTarget.modelId, pickedTarget.floorId, contextClick)
+        onSelectModel(pickedTarget.modelId, pickedTarget.floorId, contextClick, !contextClick && pickGesture.additive)
       } else if (pickedTarget.kind === 'roof') {
         emitEngineActivity({
           message: 'Picked roof',
@@ -18659,7 +18757,10 @@ function ModelPicker({
         if (!contextClick) onClearSelection()
         return
       }
-      if (contextClick) onContextMenu?.({ x: pickGesture.x, y: pickGesture.y })
+      if (contextClick) onContextMenu?.(
+        { x: pickGesture.x, y: pickGesture.y },
+        pickedTarget.kind === 'model' ? pickedTarget.modelId : null,
+      )
     }
 
     element.addEventListener('pointerdown', handlePointerDown, true)
@@ -18725,6 +18826,7 @@ function DormerWindowContent({
   exteriorTextureTransform,
   dormerWidth,
   dormerHeight,
+  stoneLedge,
   windowOpenings,
   scale = 1,
   depthScale = 1,
@@ -18754,6 +18856,7 @@ function DormerWindowContent({
   exteriorTextureTransform?: MaterialTextureTransform
   dormerWidth?: number
   dormerHeight?: number
+  stoneLedge?: StoneLedge
   windowOpenings?: Wall['openings']
   scale?: number
   depthScale?: number
@@ -18863,11 +18966,18 @@ function DormerWindowContent({
         wireframe={wireframe}
       />
     ) : material(roofColor)
+  const fallbackGlass = useMemo(() => doubleGlazingGeometry(windowWidth, windowHeight).scale(1, 1, 1 / (scale * depthScale)),
+    [windowWidth, windowHeight, scale, depthScale])
+  useEffect(() => () => fallbackGlass.dispose(), [fallbackGlass])
   const fallbackWindow = (
     <group position={[0, 0, -0.075 / 2]}>
+      {stoneLedge && windowWidth > 0 && <group position={[0, -frameThickness / 2, -.0375]}>
+        <WindowLedge ledge={stoneLedge} width={windowWidth + frameThickness} depth={.075}
+          sx={scale} sy={scale} sz={scale * depthScale} active={isActive} wireframe={wireframe} castsShadow={castsShadow} />
+      </group>}
       <mesh position={[0, windowHeight / 2, 0]}>
-        <planeGeometry args={[windowWidth, windowHeight]} />
-        {material(previewState ? previewColor : '#7dd3fc', previewState ? 0.72 : 0.68)}
+        <primitive object={fallbackGlass} attach="geometry" />
+        {material(previewState ? previewColor : '#7dd3fc', previewState ? 0.47 : 0.43)}
       </mesh>
       {[-1, 1].map((side) => (
         <mesh
@@ -18885,6 +18995,12 @@ function DormerWindowContent({
           {material(previewState ? previewColor : '#f8fafc')}
         </mesh>
       ))}
+      {windowWidth > 0 && (!windowDefinition || isBundledWindow(windowDefinition)) && <CatalogueWindowSills
+        exterior={!stoneLedge}
+        bounds={new Box3(new Vector3(-(windowWidth + frameThickness) / 2, -frameThickness / 2, -.0375),
+          new Vector3((windowWidth + frameThickness) / 2, windowHeight + frameThickness / 2, .0375))}
+        wallThickness={assembly.walls[0].thickness * scale * depthScale} heightScale={scale} depthScale={scale * depthScale}
+        wireframe={wireframe} active={isActive} castsShadow={castsShadow} />}
     </group>
   )
 
@@ -18959,6 +19075,8 @@ function DormerWindowContent({
                 modelId={`${modelId ?? 'dormer'}:window`}
                 normalizeToDimensions
                 onBoundsChange={onWindowBoundsChange}
+                windowSills={isBundledWindow(windowDefinition) ? { thickness: assembly.walls[0].thickness * scale * depthScale, scale, depthScale } : undefined}
+                windowLedge={stoneLedge && { ledge: stoneLedge, sx: scale, sy: scale, sz: scale * depthScale }}
                 onRegisterPickTarget={ignorePickRegistration}
                 sourceUrl={getModelAssetUrl(windowDefinition.sourceUrl, modelAssetVersion)}
                 targetDepth={windowDepth}
@@ -19662,6 +19780,8 @@ function ThreeDScene({
   roofPlacementPreview: requestedRoofPlacementPreview,
   onCameraViewStateChange,
   onClearSelection,
+  onDeleteModel,
+  onEditModelVariety,
   onEngineConsoleOpenChange,
   onLightDirectionChange,
   onCancelModelPlacement,
@@ -19674,6 +19794,7 @@ function ThreeDScene({
   onSelectSurface,
   onUpdateModel: requestedUpdateModel,
   selectedModelId: requestedSelectedModelId,
+  selectedModelIds: requestedSelectedModelIds,
   selectedRoofId: requestedSelectedRoofId,
   selectedSurface: requestedSelectedSurface,
   selectedWallId: requestedSelectedWallId,
@@ -19774,6 +19895,15 @@ function ThreeDScene({
   const placementModel = readOnly ? null : requestedPlacementModel
   const roofPlacementPreview = readOnly ? null : requestedRoofPlacementPreview
   const selectedModelId = readOnly ? null : requestedSelectedModelId
+  const selectedMembers = useMemo(() => {
+    if (!selectedModelId) return null
+    if (requestedSelectedModelIds?.length) return new Set(requestedSelectedModelIds)
+    const floor = sourceFloors.find(floor => floor.models.some(model => model.id === selectedModelId && model.bayWindow))
+    const bay = floor?.models.find(model => model.id === selectedModelId)?.bayWindow
+    return bay && floor ? new Set(floor.models.filter(model => model.bayWindow?.id === bay.id).map(model => model.id)) : null
+  }, [selectedModelId, requestedSelectedModelIds, sourceFloors])
+  const isModelSelected = useCallback((modelId: string) => modelId === selectedModelId || !!selectedMembers?.has(modelId),
+    [selectedModelId, selectedMembers])
   const [furnitureLightingEnabled, setFurnitureLightingEnabled] = useState(false)
   const [rendererContextGeneration, setRendererContextGeneration] = useState(0)
   const [furnitureLightingTarget, setFurnitureLightingTarget] = useState('')
@@ -19831,11 +19961,16 @@ function ThreeDScene({
   } | null>(null)
   const pickBufferCaptureRef = useRef<(() => void) | null>(null)
   const threeHostRef = useRef<HTMLDivElement | null>(null)
-  const [contextMenu, setContextMenu] = useState<Point | null>(null)
+  const hasContextMenu = !readOnly && Boolean(onOpenProperties || onDeleteModel || onEditModelVariety)
+  const [contextMenu, setContextMenu] = useState<(Point & { modelId: string | null }) | null>(null)
+  const contextModelId = contextMenu?.modelId
+  const contextModel = contextModelId && sourceFloors
+    .find(floor => floor.models.some(model => model.id === contextModelId))?.models.find(model => model.id === contextModelId)
+  const canEditContextModel = Boolean(onEditModelVariety && contextModel && getModelBuilderType(modelsById.get(contextModel.modelId)))
   const closeContextMenu = useCallback(() => setContextMenu(null), [])
-  const openContextMenu = useCallback(({ x, y }: Point) => {
+  const openContextMenu = useCallback(({ x, y }: Point, modelId: string | null) => {
     const bounds = threeHostRef.current?.getBoundingClientRect()
-    if (bounds) setContextMenu({ x: x - bounds.left, y: y - bounds.top })
+    if (bounds) setContextMenu({ x: x - bounds.left, y: y - bounds.top, modelId })
   }, [])
   const registerPreparationHost = useCallback((host: HTMLDivElement | null) => {
     threeHostRef.current = host
@@ -20057,7 +20192,8 @@ function ThreeDScene({
     void modelAssetVersion
     return modelPlacementFloors.flatMap(floor => floor.models.flatMap(model => {
       const definition = modelsById.get(model.modelId)
-      return definition?.doorDesign ? [{ model, design: definition.doorDesign, name: definition.name, elevation: floor.elevation }] : []
+      return definition?.doorDesign && !definition.doorDesign.garage
+        ? [{ model, design: definition.doorDesign, name: definition.name, elevation: floor.elevation }] : []
     }))
   }, [modelAssetVersion, modelPlacementFloors])
   const cameraFov = getCameraFov(aspectRatioMode)
@@ -20565,7 +20701,6 @@ function ThreeDScene({
   const initialScenePreparationPending =
     scenePreparationPending && !initialScenePreparationComplete && !opaqueSceneReady
   const shaderWarmupBlocked = isTexturePreloadPending || isAssetLoadPending || isLevelPreparationPending || isWallGeometryPending || isRoofGeometryPending || isCooperativePreparationPending || preparedBuildingRooms.pending || preparedGables.pending || preparedStoreys.pending
-  const transformEnabled = !readOnly
   const navigationLocked =
     isTransformingModel || isXrPresenting
   const updateShaderWarmupPending = useCallback((isPending: boolean) => {
@@ -21249,7 +21384,7 @@ function ThreeDScene({
                 floor={floor}
                 frustumCullingEnabled={objectFrustumCullingEnabled}
                 internalWallFootprintGroups={internalWallFootprintGroups}
-                isSelectedModel={(modelId) => modelId === selectedModelId}
+                isSelectedModel={isModelSelected}
                 lightMarkersVisible={renderOptions.lightMarkers}
                 modelAssetVersion={modelAssetVersion}
                 onRegisterPickTarget={registerPickTarget}
@@ -21269,7 +21404,7 @@ function ThreeDScene({
                     : floor.walls
                 }
                 surfaceAssignments={surfaceAssignments}
-                transformEnabled={transformEnabled}
+                selectedModelId={selectedModelId}
                 transformMode={transformMode}
                 visibleRoomSignatures={null}
                 wallBodyOccluders={wallBodyOccluders}
@@ -21570,7 +21705,7 @@ function ThreeDScene({
                       floorId={floor.id}
                       frustumCullingEnabled={objectFrustumCullingEnabled}
                       isActive={isActive}
-                      isSelected={model.id === selectedModelId}
+                      isSelected={isModelSelected(model.id)}
                       lightMarkersVisible={renderOptions.lightMarkers}
                       model={model}
                       models={visibleModelsForFloor}
@@ -21590,7 +21725,7 @@ function ThreeDScene({
                           : floor.walls
                       }
                       stairUpperFloorElevation={upperFloor?.elevation}
-                      transformEnabled={transformEnabled}
+                      transformEnabled={selectedModelId === model.id}
                       transformMode={transformMode}
                       walls={floor.walls}
                       wireframe={renderOptions.wireframe}
@@ -21623,8 +21758,8 @@ function ThreeDScene({
     fakeAmbientOcclusionIntensity, floorBelowActive, floorSurfaceInputs, floors, floorTops,
     lightDirection, modelAssetVersion, objectFrustumCullingEnabled, onUpdateModel,
     pickTargetsRef, registerPickTarget, renderOptions, renderedFloors, roofFaceSide,
-    sceneRevision, selectedModelId, selectedRoofId, selectedSurface, selectedWallId,
-    setTransformingModel, showAllFloorsInScene, surfaceAssignments, transformEnabled,
+    sceneRevision, isModelSelected, selectedRoofId, selectedSurface, selectedWallId,
+    setTransformingModel, showAllFloorsInScene, surfaceAssignments, selectedModelId,
     transformMode, visibleRenderedFloors, wallClippingRoofs,
   ])
 
@@ -22179,7 +22314,7 @@ function ThreeDScene({
 
       <div
         ref={registerPreparationHost}
-        onContextMenu={onOpenProperties ? event => event.preventDefault() : undefined}
+        onContextMenu={hasContextMenu ? event => event.preventDefault() : undefined}
         className={
           `three-host${initialScenePreparationPending ? ' is-preparing' : ''}${placementModel ? ' placing-opening' : ''}`
         }
@@ -22294,7 +22429,7 @@ function ThreeDScene({
               active={!placementModel}
               isTransformingRef={isTransformingModelRef}
               onClearSelection={onClearSelection}
-              onContextMenu={onOpenProperties ? openContextMenu : undefined}
+              onContextMenu={hasContextMenu ? openContextMenu : undefined}
               onSelectModel={onSelectModel}
               onSelectRoof={onSelectRoof}
               onSelectSurface={onSelectSurface}
@@ -22378,7 +22513,7 @@ function ThreeDScene({
               limitIdleDraws={!viewLighting.adapt}
               staticScene={readOnly} geometryPending={isLevelPreparationPending || isWallGeometryPending || isRoofGeometryPending || isCooperativePreparationPending || preparedBuildingRooms.pending || preparedGables.pending || preparedStoreys.pending}
               composer={sceneComposerRef} editing={isTransformingModel || !!placementModel || !!roofPlacementPreview || renderOptions.giProbes}
-              selectionRevision={JSON.stringify([activeFloorId, selectedModelId, selectedRoofId, selectedWallId, selectedSurface])}
+              selectionRevision={JSON.stringify([activeFloorId, selectedModelId, requestedSelectedModelIds, selectedRoofId, selectedWallId, selectedSurface])}
               wireframe={renderOptions.wireframe && renderOptions.wireframeHiddenSurfaces && !isXrPresenting} />}
             <SceneRenderInvalidator
               renderKey={`${floorGeometryStatusKey}:${shaderWarmupKey}:${surfaceAssignments.length}:${scenePreparationPending ? 'preparing' : 'ready'}`}
@@ -22610,13 +22745,13 @@ function ThreeDScene({
                     dormerInteriors.baseElevations.get(model.id) === activeFloor?.elevation).map(model => (
                     <ModelMesh key={model.id}
                       daylightEnabled={renderOptions.daylight} elevation={floor.elevation} floorId={floor.id}
-                      frustumCullingEnabled={objectFrustumCullingEnabled} isActive isSelected={model.id === selectedModelId}
+                      frustumCullingEnabled={objectFrustumCullingEnabled} isActive isSelected={isModelSelected(model.id)}
                       lightMarkersVisible={false} model={model} models={floor.models} modelAssetVersion={modelAssetVersion}
                       pickTargetsRef={pickTargetsRef} onRegisterPickTarget={registerPickTarget}
                       onTransformActiveChange={setTransformingModel} onUpdateModel={onUpdateModel}
                       roomHeight={floor.roomHeight} rooms={rooms} roofs={floor.roofs ?? []}
                       shadowsEnabled={renderOptions.shadows} surfaceAssignments={surfaceAssignments}
-                      stairSnapWalls={floor.walls} transformEnabled={transformEnabled} transformMode={transformMode}
+                      stairSnapWalls={floor.walls} transformEnabled={selectedModelId === model.id} transformMode={transformMode}
                       walls={floor.walls} wireframe={renderOptions.wireframe} />
                   ))}
                 </Suspense>
@@ -22636,7 +22771,7 @@ function ThreeDScene({
               transforming={isTransformingModelRef} />
             {readOnly ? <ViewerCameraControls mode={viewerMode}
               floorElevation={activeFloor?.elevation ?? 0} enabled={!navigationLocked} /> : <WalkCameraControls
-              deferRightButtonLook={!!onOpenProperties && !placementModel}
+              deferRightButtonLook={hasContextMenu && !placementModel}
               enabled={!navigationLocked}
               headHeightEnabled={headHeightEnabled}
               headHeightY={headHeightY}
@@ -22747,11 +22882,19 @@ function ThreeDScene({
           previewDirectionRef={sunPreviewDirectionRef}
           onLightDirectionChange={commitSunDirection}
         /> : null}
-        {contextMenu && onOpenProperties && <ViewportContextMenu position={contextMenu} onDismiss={closeContextMenu}>
-          <button type="button" onClick={() => {
+        {contextMenu && hasContextMenu && (onOpenProperties || canEditContextModel || (contextModel && onDeleteModel)) && <ViewportContextMenu position={contextMenu} onDismiss={closeContextMenu}>
+          {onOpenProperties && <button type="button" onClick={() => {
             onOpenProperties()
             closeContextMenu()
-          }}>Properties</button>
+          }}>Properties</button>}
+          {canEditContextModel && contextModel && onEditModelVariety && <button type="button" onClick={() => {
+            closeContextMenu()
+            onEditModelVariety(contextModel.id)
+          }}>Edit variety</button>}
+          {contextModel && onDeleteModel && <button type="button" className="context-danger-action" onClick={() => {
+            onDeleteModel(contextModel.id)
+            closeContextMenu()
+          }}>Delete object(s)</button>}
         </ViewportContextMenu>}
       </div>
     </section>

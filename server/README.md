@@ -5,6 +5,10 @@ The separate Node.js account/private-workspace service is described in
 starts both services and the editor. Its local development accounts are separate
 from manufacturer portal accounts.
 
+Floor plan imports use `gpt-6.1-terra` with the workspace OpenAI API key. Set
+`HOUSE_DESIGNER_FLOOR_PLAN_MODEL` to use a different vision model for tracing.
+`HOUSE_DESIGNER_OPENAI_MODEL` selects the model for Design Assistant requests.
+
 Use **Project menu → Material browser** to organise personal materials and
 preview read-only public materials. **Save as my copy** makes a personal material
 you can edit. Personal materials are stored in the browser and their images
@@ -42,7 +46,7 @@ The server stores uploaded originals and metadata in `manufacturer-assets/`, whi
 
 Select an item in **Object browser** to see its 3D preview, then choose **Add to
 scene**. Use **+ New object** to build a personal object. Administrators can use
-**Project menu → Public Objects** to move and remove catalogue items or upload
+the **Catalogue** library in **Object browser** to move and remove listings or upload
 new GLB assets. Removal preserves models already placed in houses. Manufacturer
 uploads are drafts until an administrator publishes them in the portal.
 

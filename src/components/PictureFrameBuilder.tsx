@@ -1,3 +1,4 @@
+import { ObjectPreviewLighting } from './ObjectPreviewLighting'
 import { useState } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
@@ -123,15 +124,14 @@ export function PictureFrameBuilder({ definition, onClose, onSave }: {
       </fieldset>
       <div className="object-builder-preview">
         <div className="object-builder-viewport" aria-label="Picture frame 3D preview">
-          {!validation && <Canvas camera={{ position: [.58, .34, 1.3], fov: 43 }} frameloop="demand">
+          <Canvas shadows camera={{ position: [.58, .34, 1.3], fov: 43 }} frameloop="demand">
             <color attach="background" args={['#eff3f5']} />
-            <ambientLight intensity={1.4} />
-            <directionalLight position={[2, 4, 5]} intensity={2.2} />
-            <group scale={focusScale}>
+            <ObjectPreviewLighting />
+            {!validation && <group scale={focusScale}>
               <group position={[0, -size.height / 2, 0]}><PictureFrameMesh design={design} /></group>
-            </group>
+            </group>}
             <OrbitControls makeDefault enablePan={false} />
-          </Canvas>}
+          </Canvas>
         </div>
         {!validation && <p>Overall {millimetres(size.width)} × {millimetres(size.height)} × {millimetres(size.depth)} mm</p>}
       </div>

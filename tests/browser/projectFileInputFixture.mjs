@@ -3,6 +3,7 @@
 function installProjectFileInputFixture() {
   if (window.projectFileInputFixtureInstalled) return
   window.projectFileInputFixtureInstalled = true
+  window.showOpenFilePicker = undefined
   const click = HTMLInputElement.prototype.click
   HTMLInputElement.prototype.click = function () {
     if (this.type !== 'file' || !window.projectFileFixture) return click.call(this)

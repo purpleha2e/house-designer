@@ -38,7 +38,16 @@ try {
   await aria('Add windows or doors');await click('+ New object');await click('Build a window')
   await waitFor(`!!document.querySelector('.window-builder')`)
   await field('Variety name','Two pane top lights')
+  await field('Window style','flush-casement')
+  await field('Frame detail','detailed')
+  await evaluate(`[...document.querySelectorAll('.window-builder label')].find(l=>l.textContent.includes('Use stone sill')).querySelector('input').click()`)
+  await evaluate(`(()=>{const input=[...document.querySelectorAll('.window-builder label')].find(l=>l.textContent.startsWith('Extension past right jamb')).querySelector('input');
+    input.focus();input.value='135';input.blur()})()`)
   await click('2 panes');await click('Add 300 mm top openings')
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.window-builder-divider.y')].map(d=>Number(d.getAttribute('height')))`), [.06, .06])
+  await click('Add 300 mm top openings')
+  assert.ok(await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent==='Add 300 mm top openings').disabled`))
+  assert.ok(await evaluate(`!document.querySelector('.window-builder-error')`))
   assert.equal(await evaluate(`document.querySelectorAll('.window-builder-pane').length`),4)
   await field('Width (mm)',1600)
   await field('Height (mm)',1400)
@@ -60,7 +69,18 @@ try {
   await field('Separator width (mm)',80)
   await field('Default divider width (mm)',60)
   assert.deepEqual(await evaluate(`[...document.querySelectorAll('.window-builder-divider')].map(d=>Number(d.getAttribute(d.classList.contains('x')?'width':'height')))`),[.08,.035,.06])
+  await field('Window style','casement')
   await click('3D preview');await waitFor(`!!document.querySelector('.window-builder canvas')`)
+  await waitFor(`(async()=>{
+    const url=performance.getEntriesByType('resource').find(e=>e.name.includes('/@react-three_fiber.js'))?.name
+    if (!url) return false
+    const canvas=document.querySelector('.window-builder canvas')
+    const state=(await import(url))._roots.get(canvas)?.store.getState()
+    const key=state?.scene.getObjectByName('preview-key-light'), floor=state?.scene.getObjectByName('preview-shadow-ground')
+    const ledge=state?.scene.getObjectByName('stone-ledge')
+    return state?.gl.shadowMap.enabled && !!key?.shadow.map && key.castShadow && floor?.visible && floor.receiveShadow &&
+      !!ledge?.material.map && !state.scene.getObjectByName('weather-sill')
+  })()`)
   await pause(500)
   writeFileSync('.tmp-window-builder-3d.png',Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'))
   await click('2D layout')
@@ -71,6 +91,7 @@ try {
   const first=project.modelDefinitions.find(d=>d.name==='Two pane top lights')
   assert.ok(first?.windowDesign)
   assert.equal(first.windowDesign.layout.dividerWidth,.08)
+  assert.equal(first.windowDesign.stoneLedge.right,.135)
   assert.equal(first.windowDesign.layout.children[0].dividerWidth,.035)
   await aria('Edit variety Two pane top lights')
   await field('Variety name','Single picture window');await click('1 pane');await click('Save as new variety')
@@ -99,16 +120,41 @@ try {
     floor.walls[0].openings.forEach((o,i)=>{assert.ok(Math.abs(o.width-(i<6?1.8:1.6))<1e-6);assert.ok(Math.abs(o.height-(i<6?1.5:1.4))<1e-6)})
   }
   await waitFor(`window.roofCreateScene().getObjectByName('model-transform-window-0-0')?.getObjectByName('parametric-window')?.userData.windowDesign.width===1.8`)
-  const rendered=await evaluate(`(()=>{const g=window.roofCreateScene().getObjectByName('model-transform-window-0-0').getObjectByName('parametric-window');return{glass:g.children.filter(o=>o.name.startsWith('glass')).length,frame:g.getObjectByName('frame-top').geometry.parameters.height,color:g.userData.windowDesign.color,vertical:g.getObjectByName('divider-r').geometry.parameters.width,horizontal:g.getObjectByName('divider-r.0').geometry.parameters.height}})()`)
+  const rendered=await evaluate(`(()=>{
+    const g=window.roofCreateScene().getObjectByName('model-transform-window-0-0').getObjectByName('parametric-window')
+    function dimension(name,axis) {
+      const geometry=g.getObjectByName(name).geometry
+      geometry.computeBoundingBox()
+      return Number((geometry.boundingBox.max[axis]-geometry.boundingBox.min[axis]).toFixed(6))
+    }
+    return {glass:g.children.filter(o=>o.name.startsWith('glass')).length, color:g.userData.windowDesign.color,
+      frame:dimension('frame-top','y'), vertical:dimension('divider-r','x'), horizontal:dimension('divider-r.0','y'),
+      depth:dimension('divider-r.0','z')}
+  })()`)
   assert.equal(rendered.glass,4);assert.equal(rendered.frame,.06);assert.equal(rendered.color,'#374151')
   assert.equal(rendered.vertical,.08);assert.equal(rendered.horizontal,.035)
+  assert.equal(rendered.depth,first.windowDesign.depth)
+  // Check the actual local GLB, not just the library metadata.
+  const storedWindows=`(async()=>{const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('house-designer-windows',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});const records=await new Promise(resolve=>{const r=db.transaction('windows').objectStore('windows').getAll();r.onsuccess=()=>resolve(r.result)});db.close();return Promise.all(records.map(async r=>({id:r.id,width:r.design.width,magic:new DataView(await r.glb.arrayBuffer()).getUint32(0,true),bytes:r.glb.size})))})()`
   await aria('Close model selector');await aria('Undo');project=await save()
   assert.equal(project.modelDefinitions.find(d=>d.id===first.id).width,1.6)
+  await waitFor(`${storedWindows}.then(rows=>rows.find(r=>r.id===${JSON.stringify(first.id)})?.width===1.6)`)
   await aria('Redo');project=await save()
   assert.equal(project.modelDefinitions.find(d=>d.id===first.id).width,1.8)
-  // Check the actual local GLB, not just the library metadata.
-  const stored=await evaluate(`(async()=>{const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('house-designer-windows',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});const records=await new Promise(resolve=>{const r=db.transaction('windows').objectStore('windows').getAll();r.onsuccess=()=>resolve(r.result)});db.close();return Promise.all(records.map(async r=>({id:r.id,width:r.design.width,magic:new DataView(await r.glb.arrayBuffer()).getUint32(0,true),bytes:r.glb.size})))})()`)
+  // Restoring a variety re-exports the textured GLB before committing its library record.
+  await waitFor(`${storedWindows}.then(rows=>rows.find(r=>r.id===${JSON.stringify(first.id)})?.width===1.8)`)
+  const stored=await evaluate(storedWindows)
   assert.equal(stored.length,3);stored.forEach(r=>{assert.equal(r.magic,0x46546c67);assert.ok(r.bytes>1000)})
+  assert.ok(await evaluate(`(async()=>{
+    const db=await new Promise(resolve=>{const r=indexedDB.open('house-designer-windows',1);r.onsuccess=()=>resolve(r.result)})
+    const record=await new Promise(resolve=>{const r=db.transaction('windows').objectStore('windows').get(${JSON.stringify(first.id)});r.onsuccess=()=>resolve(r.result)})
+    db.close()
+    const bytes=await record.glb.arrayBuffer(), n=new DataView(bytes).getUint32(12,true)
+    const doc=JSON.parse(new TextDecoder().decode(new Uint8Array(bytes,20,n)))
+    const stone=doc.nodes.find(node=>node.name==='stone-ledge')
+    const finish=doc.materials[doc.meshes[stone.mesh].primitives[0].material]
+    return finish.name==='Window stone ledge' && finish.pbrMetallicRoughness.baseColorTexture!==undefined
+  })()`),'exported stone ledge has its own textured material')
   // Round trip through the real project loader retains layouts and all linked instances.
   await evaluate(`window.fixture=${JSON.stringify(project)}`);await menu('Load')
   const roundTrip=await save()

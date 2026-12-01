@@ -1,13 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
+import type { ProjectDeviceFile } from './projectDeviceSave'
 
-export type ProjectFileHandle = {
-  name?: string
-  getFile: () => Promise<File>
-  createWritable: () => Promise<{ close: () => Promise<void>; write: (data: BlobPart) => Promise<void> }>
-  isSameEntry?: (other: ProjectFileHandle) => Promise<boolean>
-  requestPermission?: (options: { mode: 'read' }) => Promise<PermissionState>
-}
-export type LoadedProjectFile = { contents: string; fileName: string; handle?: ProjectFileHandle }
+export type LoadedProjectFile = { contents: string; fileName: string; handle?: ProjectDeviceFile }
 export type RecentProject = LoadedProjectFile & { id: string }
 
 let recent: RecentProject[] = []
@@ -51,10 +45,9 @@ export function rememberRecentProject(file: LoadedProjectFile, existingId?: stri
     if (!match) for (const entry of recent) {
       if (file.handle && entry.handle) {
         try { if (await file.handle.isSameEntry?.(entry.handle)) { match = entry; break } } catch { /* Stale handle. */ }
-      } else if (!file.handle && !entry.handle && entry.fileName === file.fileName) {
-        match = entry; break
       }
     }
+    match ??= recent.find(entry => !entry.handle && entry.fileName === file.fileName)
     const next = [{ ...file, id: match?.id ?? crypto.randomUUID() }, ...recent.filter(entry => entry !== match)].slice(0, 3)
     try {
       const db = await database()

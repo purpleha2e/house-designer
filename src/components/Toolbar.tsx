@@ -10,7 +10,6 @@ type ToolbarProps = {
   onOpenMaterialEditor: () => void
   onOpenPublicMaterials?: () => void
   onOpenObjectBrowser?: () => void
-  onOpenPublicObjects?: () => void
   onOpenPortalAccount?: () => void
   isPortalSignedIn?: boolean
   onOpenAccount?: () => void
@@ -36,7 +35,6 @@ export function Toolbar({
   onOpenMaterialEditor,
   onOpenPublicMaterials,
   onOpenObjectBrowser,
-  onOpenPublicObjects,
   onOpenPortalAccount,
   isPortalSignedIn,
   onOpenAccount,
@@ -101,7 +99,6 @@ export function Toolbar({
       <button type="button" disabled={isSaving} onClick={() => { onSaveToDevice(); onClose() }}>Save to device</button>
       {onDownloadCopy && <button type="button" disabled={isSaving} onClick={() => { onDownloadCopy(); onClose() }}>Download copy</button>}
       {onOpenObjectBrowser && <button type="button" onClick={() => { onOpenObjectBrowser(); onClose() }}>Object browser</button>}
-      {onOpenPublicObjects && <button type="button" onClick={() => { onOpenPublicObjects(); onClose() }}>Public Objects</button>}
       <button
         type="button"
         onClick={() => {

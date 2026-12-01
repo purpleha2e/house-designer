@@ -24,6 +24,13 @@ export function ViewportContextMenu({ position, onDismiss, children }: {
       if (!menu.contains(event.target as Node)) onDismiss()
     }
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Delete' && !event.repeat && menu.contains(document.activeElement)) {
+        const action = menu.querySelector<HTMLButtonElement>('.context-danger-action')
+        if (action) {
+          event.preventDefault()
+          action.click()
+        }
+      }
       if (event.key === 'Escape') {
         event.preventDefault()
         onDismiss()

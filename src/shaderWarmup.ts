@@ -1,5 +1,5 @@
 import { BackSide, Data3DTexture, DataTexture, DoubleSide, FrontSide, Group, Light, Material, MeshDepthMaterial, MeshDistanceMaterial,
-  Scene, Texture, WebGLRenderTarget, type Object3D, type Mesh, type Camera, type WebGLRenderer } from 'three'
+  Scene, Texture, VideoTexture, WebGLRenderTarget, type Object3D, type Mesh, type Camera, type WebGLRenderer } from 'three'
 import { runViewportTask, waitForViewportIdle } from './viewportScheduling.ts'
 import { prepareTextureUpload } from './textureUpload.ts'
 import { cloneViewportObject } from './viewportObjectClone.ts'
@@ -97,7 +97,7 @@ function* shaderRevisionSteps(scene: Object3D, changed?: { prepared: Set<string>
           if (['uuid', 'id', 'version', 'name', 'visible'].includes(key)) return []
           if (value?.isTexture) {
             const texture = value as Texture
-            return [[key, texture.channel, texture.mapping, texture.colorSpace, texture.format,
+            return [[key, texture.channel, texture.mapping, texture.colorSpace, texture.format, texture instanceof VideoTexture,
               key === 'envMap' ? (texture.image as { height?: number } | undefined)?.height : undefined]]
           }
           if (key === 'defines' || key === 'extensions') return [[key, Object.entries(value ?? {}).sort()]]
@@ -157,11 +157,14 @@ function* shaderResourceRevisionSteps(scene: Object3D) {
       const material = fadeSources.get(attached) ?? attached
       if (materials.has(material)) continue
       materials.add(material)
-      for (const value of Object.values(material)) if (value instanceof Texture)
+      for (const value of Object.values(material)) if (value instanceof Texture) {
         // Texture.clone increments the shared Source version even when the
         // live texture's pixels/upload version have not changed. Retained
         // shader snapshots must not invalidate themselves on every scan.
-        entries.add(`${value.uuid}:${value.version}`)
+        // Video frame uploads are continuous. Only a new video texture needs
+        // a new resource revision.
+        entries.add(`${value.uuid}:${value instanceof VideoTexture ? 'video' : value.version}`)
+      }
     }
   }
   return JSON.stringify([...entries].sort())

@@ -14,6 +14,7 @@ try {
   await browser.call('Emulation.setDeviceMetricsOverride', { width: 1500, height: 950, deviceScaleFactor: 1, mobile: false })
   await browser.call('Page.addScriptToEvaluateOnNewDocument', { source: `
     const originalFetch = window.fetch;
+    window.showOpenFilePicker = undefined;
     window.fixture = { activeFloorId: 'first', wallKind: 'external', threeDView: { floorViewId: 'all' },
       floors: ['Floor 0', 'Floor 1', 'Loft'].map((name, i) => ({ id: ['ground','first','loft'][i], name,
         elevation:i*2.6, roomHeight:2.4, slabThickness:.2, rooms:[], roofs:[],
@@ -111,11 +112,11 @@ try {
   assert.deepEqual(await selectors(), { edit: ids[2], view: ids[0] })
   if (!springfield) {
     await browser.evaluate(`document.querySelector('[aria-label="Floor tools"]').click()`)
-    await browser.evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent==='Delete current floor').click()`)
+    await browser.evaluate(`[...document.querySelectorAll('button')].find(b=>b.title==='Delete the current floor').click()`)
     await browser.wait(`document.querySelector('[aria-label="2D editing floor"]').options.length===2`)
     assert.equal((await selectors()).view, ids[0], 'Deleting another floor retains the 3D filter')
     await choose('2D editing floor', ids[0])
-    await browser.evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent==='Delete current floor').click()`)
+    await browser.evaluate(`[...document.querySelectorAll('button')].find(b=>b.title==='Delete the current floor').click()`)
     await browser.wait(`document.querySelector('[aria-label="3D visible floors"]').value==='all'`)
     assert.equal(await browser.evaluate(`document.querySelector('[aria-label="3D visible floors"]').options.length`), 2)
   }
