@@ -82,8 +82,10 @@ try {
   await setInput('input[aria-label="Roughness"]', '.25')
   await wait(`window.materialPreviewState().scene.children.some(o=>o.isMesh&&o.material.roughness===.25)`, 'live roughness update')
   for (const label of ['Base colour', 'Normal', 'Roughness', 'Metalness']) {
+    if (label === 'Metalness') await evaluate(`(()=>{const select=[...document.querySelectorAll('label')].find(l=>l.textContent.startsWith('Maximum saved texture size')).querySelector('select');
+      select.value='2048';select.dispatchEvent(new Event('change',{bubbles:true}))})()`)
     await evaluate(`(async()=>{
-      const canvas=document.createElement('canvas');canvas.width=4096;canvas.height=128;
+      const canvas=document.createElement('canvas');canvas.width=${label === 'Roughness' ? 80 : 4096};canvas.height=${label === 'Roughness' ? 160 : 128};
       const c=canvas.getContext('2d');c.fillStyle=${JSON.stringify(label === 'Normal' ? '#8080ff' : '#b86435')};c.fillRect(0,0,4096,128);
       c.fillStyle='#999999';c.fillRect(0,60,4096,8);
       const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
@@ -103,7 +105,12 @@ try {
   assert.equal(saved.folder, 'Bricks/Reclaimed')
   assert.match(saved.pbr.textureSourceHashes.normalTextureUrl, /^[a-f0-9]{64}$/)
   assert.deepEqual(await evaluate('window.materialEditorHouse.materialDefinitions'), [saved])
-  await wait(`(()=>{const s=window.materialPreviewState().scene.children.find(o=>o.isMesh)?.material;return s?.normalMap?.image?.width===2048&&s.normalScale.x===1.5&&!!s.roughnessMap&&!!s.metalnessMap})()`, 'live maps and normal strength')
+  for (const [slot, width, height] of [['baseColorTextureUrl',1024,32],['normalTextureUrl',1024,32],
+    ['roughnessTextureUrl',80,160],['metalnessTextureUrl',2048,64]]) {
+    const png = Buffer.from(saved.pbr[slot].split(',')[1], 'base64')
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [width,height], slot)
+  }
+  await wait(`(()=>{const s=window.materialPreviewState().scene.children.find(o=>o.isMesh)?.material;return s?.normalMap?.image?.width===1024&&s.normalScale.x===1.5&&!!s.roughnessMap&&!!s.metalnessMap})()`, 'live maps and normal strength')
   let file
   for (let i = 0; i < 100; i++) { file = (await readdir(downloads)).find(name => name.endsWith('.material.json')); if (file) break; await pause(100) }
   assert.ok(file, 'a real portable material file was downloaded')
@@ -124,6 +131,17 @@ try {
   await wait(`document.querySelector('.material-library-list button[data-material-id]')?.textContent.includes('Local brick sample')`, 'library persists after reload')
   await evaluate(`document.querySelector('.material-library-list button[data-material-id]').click()`)
   await wait(`document.querySelector('input[maxlength="100"]').value==='Local brick sample'&&!!document.querySelector('img[alt="Normal map"]')`, 'saved maps restored')
+  const sizeSelect = `[...document.querySelectorAll('label')].find(l=>l.textContent.startsWith('Maximum saved texture size')).querySelector('select')`
+  assert.equal(await evaluate(`(${sizeSelect}).value`), '2048')
+  await evaluate(`(()=>{const select=${sizeSelect};select.value='1024';select.dispatchEvent(new Event('change',{bubbles:true}))})()`)
+  await click('Save')
+  await wait(`window.materialEditorSaved?.maxTextureSize===1024`, 'existing maps saved at the reduced limit')
+  const resized = await evaluate('window.materialEditorSaved')
+  const metalness = Buffer.from(resized.pbr.metalnessTextureUrl.split(',')[1], 'base64')
+  assert.deepEqual([metalness.readUInt32BE(16), metalness.readUInt32BE(20)], [1024,32])
+  assert.notEqual(resized.pbr.textureSourceHashes.metalnessTextureUrl, saved.pbr.textureSourceHashes.metalnessTextureUrl)
+  assert.equal(resized.pbr.baseColorTextureUrl, saved.pbr.baseColorTextureUrl)
+  assert.deepEqual(await evaluate('window.materialEditorHouse.materialDefinitions'), [resized])
   await call('Storage.clearDataForOrigin', { origin: 'http://127.0.0.1:5180', storageTypes: 'indexeddb' })
   await call('Page.reload')
   await pause(500)

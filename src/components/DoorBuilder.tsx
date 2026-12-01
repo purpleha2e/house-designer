@@ -77,7 +77,7 @@ export function DoorBuilder({ definition, materials, onClose, onSave }: {
     }
   }
 
-  return <BuilderDialog title={definition ? 'Edit door' : 'Build an oak door'} onClose={onClose} expanded busy={busy}>
+  return <BuilderDialog title={definition ? 'Edit door' : 'Build a door'} onClose={onClose} expanded busy={busy}>
     <div className="object-builder-body">
       <fieldset className="object-builder-settings" disabled={busy}>
         <label>Door name<input value={name} maxLength={80} onChange={event => setName(event.target.value)} /></label>

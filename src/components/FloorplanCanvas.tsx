@@ -14,8 +14,10 @@ import { getDoorLeafCount, isPlanDoor } from '../doorPlan'
 import { useToolbarMenu } from './useToolbarMenu'
 /* eslint-disable react-hooks/set-state-in-effect */
 import { RoofSettingsFields } from './RoofSettingsFields'
+import { PlanFloorSelect } from './PlanFloorSelect'
+import { ROOF_TYPE_LABELS } from '../roofLabels'
 import { buildRoofProfileFaces, getGableRidgeX } from '../roofProfile'
-import { resolveBuildingRoofs } from '../roofBuildingGeometry'
+import { getLeanToPlanFootprint, resolveBuildingRoofs } from '../roofBuildingGeometry'
 import { roofJunctionInput, roofToWorld } from '../roofJunctions'
 import { buildBayRoofFaces, createBayRoofLayout, getBayRoofPolygon, getBayRoofRidge, getBayRoofWithWallSupport } from '../bayRoof'
 import { DEFAULT_ROOF_THICKNESS_METERS } from '../roofThickness'
@@ -163,7 +165,8 @@ function getRoomHighlightColors(index: number) {
 }
 
 type FloorplanCanvasProps = {
-  onSelectFloor?: (floorId: string) => void
+  onSelectFloor?: (floorId: string, roofView?: boolean) => void
+  isRoofView?: boolean
   projectMenu?: (onClose: () => void) => ReactNode
   editControls?: ReactNode
   assistantPanel?: ReactNode
@@ -234,6 +237,7 @@ export type RoofPlacementPreview = {
 }
 
 export type RoofCreateOptions = {
+  leanToProjection?: number
   asymmetricSides?: boolean
   ridgeOffset?: number
   ridgeHeight?: number
@@ -2413,14 +2417,16 @@ function getRoofPlacementBounds({
   }
 }
 
-function getRoofSupportBounds(points: Point[], rotation: number) {
+function getRoofSupportBounds(points: Point[], rotation: number, measuredLeanTo = false) {
   if (points.length < 2) {
     return null
   }
 
   const localPoints = points.map((point) => rotateVector(point, rotation))
-  const minX = Math.min(...localPoints.map((point) => point.x))
   const maxX = Math.max(...localPoints.map((point) => point.x))
+  const selectedMinX = Math.min(...localPoints.map((point) => point.x))
+  // With two mounting points keep the minimum support run on the canopy side.
+  const minX = measuredLeanTo ? Math.min(selectedMinX, maxX - 0.3) : selectedMinX
   const minY = Math.min(...localPoints.map((point) => point.y))
   const maxY = Math.max(...localPoints.map((point) => point.y))
   const localCenter = {
@@ -2576,9 +2582,6 @@ function getRoofPlacementSupportPoints({
   const highSideLocalX = Math.max(
     ...supportPoints.map((point) => rotateVector(point, rotation).x),
   )
-  const lowSideLocalX = Math.min(
-    ...supportPoints.map((point) => rotateVector(point, rotation).x),
-  )
   const renderedExternalWalls = getRenderedWalls(walls).filter(
     ({ wall }) => {
       if (wall.kind !== 'external') return false
@@ -2611,14 +2614,10 @@ function getRoofPlacementSupportPoints({
       return point
     }
 
-    const wallPolygonLocalXs = getWallPolygon(renderedWall)
-      .map((wallPoint) => rotateVector(wallPoint, rotation).x)
-    const wallMinX = Math.min(...wallPolygonLocalXs)
-    const wallMaxX = Math.max(...wallPolygonLocalXs)
-    const highSideFaceX =
-      Math.abs(wallMinX - lowSideLocalX) <= Math.abs(wallMaxX - lowSideLocalX)
-        ? wallMinX
-        : wallMaxX
+    // The mounting wall is parallel to local Y. Its canopy-facing side is
+    // always negative X, including when both points are on the centreline.
+    const { wall } = renderedWall
+    const highSideFaceX = rotateVector(wall.start, rotation).x - wall.thickness / 2
 
     return normalizeRoofAnchorPoint(
       rotateVector({ x: highSideFaceX, y: localPoint.y }, -rotation),
@@ -3534,6 +3533,7 @@ export function FloorplanCanvas({
   isAddingWall,
   isSplittingWall = false,
   isRoofMode,
+  isRoofView = false,
   modelAssetVersion,
   placementModel,
   projectFileName,
@@ -3575,20 +3575,21 @@ export function FloorplanCanvas({
   const [roofFloorOverride, setRoofFloorOverride] = useState<string | null>(null)
   const roofFloor = floors.find(floor => floor.id === roofFloorOverride) ?? editingFloor
   const activeFloor = isRoofMode ? roofFloor : editingFloor
+  const showingRoofs = isRoofMode || isRoofView
   const selectedRoofId = isRoofMode && !activeFloor.roofs?.some(roof => roof.id === requestedSelectedRoofId)
     ? null
     : requestedSelectedRoofId
   useEffect(() => { setRoofFloorOverride(null) }, [editingFloor.id, viewportRestoreRevision])
 
   const [isMeasuring, setIsMeasuring] = useState(false)
-  useEffect(() => { setIsMeasuring(false) }, [activeFloor.id, viewportRestoreRevision])
+  useEffect(() => { setIsMeasuring(false) }, [activeFloor.id, isRoofView, viewportRestoreRevision])
   useEffect(() => {
     if (isAddingWall || isSplittingWall || isRoofMode || placementModel) setIsMeasuring(false)
   }, [isAddingWall, isSplittingWall, isRoofMode, placementModel])
   const [groundImageEditing, setGroundImageEditing] = useState(false)
-  useEffect(() => { setGroundImageEditing(false) }, [activeFloor.id, isRoofMode])
+  useEffect(() => { setGroundImageEditing(false) }, [activeFloor.id, showingRoofs])
   useEffect(() => { if (!showImages) setGroundImageEditing(false) }, [showImages])
-  const previewFloor = !isRoofMode && !groundImageEditing ? assistantPreview?.previewFloors.find(floor => floor.id === activeFloor.id) : null
+  const previewFloor = !showingRoofs && !groundImageEditing ? assistantPreview?.previewFloors.find(floor => floor.id === activeFloor.id) : null
   const planPreview = useMemo(() => previewFloor && assistantPreview ? { ...assistantPreview, floor: previewFloor } : null, [assistantPreview, previewFloor])
   const importedPlan = planPreview?.proposal.method === 'plan-import'
   const displayedGroundImage = importedPlan ? planPreview?.floor.groundImage : activeFloor.groundImage
@@ -3597,7 +3598,7 @@ export function FloorplanCanvas({
       assistantPreview.previewFloors.some(preview => preview.id === floor.id)) : []
   const proposedStairOpening = !isRoofMode && !groundImageEditing && assistantPreview?.stair?.upperFloorId === activeFloor.id
     ? assistantPreview.stair.openings : []
-  const existingPlanOpacity = isRoofMode ? 0.28 : planPreview ? 0.18 : 1
+  const existingPlanOpacity = showingRoofs ? 0.28 : planPreview ? 0.18 : 1
   const walls = activeFloor.walls
   const roofs = activeFloor.roofs ?? []
   const referenceFloors = useMemo(
@@ -3612,11 +3613,12 @@ export function FloorplanCanvas({
     () => buildWallTopology(walls, { floorFootprints: activeFloor.floorFootprints }),
     [walls, activeFloor.floorFootprints, WALL_TOPOLOGY_VERSION],
   )
+  const needsRoofAnchors = isRoofMode || !!selectedRoofId
   const roofAttachmentContext = useMemo(
-    () => isRoofMode
+    () => needsRoofAnchors
       ? buildRoofAttachmentContext(floors, activeFloor.elevation)
       : { rooms: wallTopology.rooms, walls },
-    [activeFloor.elevation, floors, isRoofMode, wallTopology.rooms, walls, WALL_TOPOLOGY_VERSION],
+    [activeFloor.elevation, floors, needsRoofAnchors, wallTopology.rooms, walls, WALL_TOPOLOGY_VERSION],
   )
   const roofAttachmentWalls = roofAttachmentContext.walls
   const draftWallThickness = getDraftWallThickness(
@@ -3782,6 +3784,7 @@ export function FloorplanCanvas({
     ? getCeilingMountArea(activeFloor, floors, wallTopology.rooms, modelsById) : undefined,
   [activeFloor, floors, modelAssetVersion, placementModel?.placement, wallTopology.rooms])
   const [roofPlacementPitchDegrees, setRoofPlacementPitchDegrees] = useState(35)
+  const [leanToProjection, setLeanToProjection] = useState<number>()
   const [roofPlacementThickness, setRoofPlacementThickness] = useState(DEFAULT_ROOF_THICKNESS_METERS)
   const [roofPlacementClipsGeometry, setRoofPlacementClipsGeometry] = useState(true)
   const [roofPlacementHeightOffset, setRoofPlacementHeightOffset] = useState(0)
@@ -4805,6 +4808,7 @@ export function FloorplanCanvas({
 
     onAddRoof({
       depth: bounds.depth,
+      leanToProjection: roofPlacementType === 'lean-to' ? leanToProjection : undefined,
       ...(roofPlacementType === 'up-and-over' ? roofPlacementRidgeSettings : {}),
       clipsGeometry: roofPlacementClipsGeometry,
       ...roofPlacementInteriorSkin,
@@ -6623,8 +6627,12 @@ export function FloorplanCanvas({
     }),
     [planDimensionGuides, viewport.scale],
   )
+  const projectedRoofFootprints = useMemo(() => new Map(roofs
+    .filter(roof => roof.type === 'lean-to' && roof.leanToProjection !== undefined)
+    .map(roof => [roof.id, getLeanToPlanFootprint(roof, walls, wallTopology.rooms)])),
+  [roofs, walls, wallTopology.rooms])
   const roofFootprints = [...roofs]
-    .filter(roof => isRoofMode || roof.id === selectedRoofId)
+    .filter(roof => showingRoofs || roof.id === selectedRoofId)
     .sort((firstRoof, secondRoof) => {
       if (firstRoof.id === selectedRoofId) {
         return 1
@@ -6639,8 +6647,10 @@ export function FloorplanCanvas({
     .map((sourceRoof) => {
     const roof = sourceRoof.type === 'bay' ? getBayRoofWithWallSupport(sourceRoof, walls) : sourceRoof
     const center = toCanvasPoint(roof.position)
-    const width = Math.max(roof.width, 0.3) * METERS_TO_PIXELS
-    const depth = Math.max(roof.depth, 0.3) * METERS_TO_PIXELS
+    const outline = projectedRoofFootprints.get(roof.id) ?? roof
+    const panelOffset = rotateVector({ x: outline.position.x - roof.position.x, y: outline.position.y - roof.position.y }, roof.rotation)
+    const width = Math.max(outline.width, 0.3) * METERS_TO_PIXELS
+    const depth = Math.max(outline.depth, 0.3) * METERS_TO_PIXELS
     const halfWidth = width / 2
     const halfDepth = depth / 2
     // A positive rotation about 3D Y maps to a negative rotation in plan XY.
@@ -6757,6 +6767,7 @@ export function FloorplanCanvas({
       const nextSupportBounds = getRoofSupportBounds(
         supportPoints,
         startRoof.rotation,
+        startRoof.type === 'lean-to' && startRoof.leanToProjection !== undefined,
       )
       const nextBounds = startRoof.type === 'bay' ? nextSupportBounds : getRoofPlacementBounds({
         overhangEnd: Math.max(0, startRoof.overhangEnd ?? 0),
@@ -6815,33 +6826,36 @@ export function FloorplanCanvas({
       setHoverRoofPlacementPoint(null)
     }
 
+    const pickRoof = () => onSelectRoof(isSelectedRoof ? null : roof.id)
+    const onRoofClick = (event: KonvaEventObject<MouseEvent>) => {
+      event.cancelBubble = true
+      if (event.evt.button === 0) pickRoof()
+    }
+    const bayPolygon = roof.type === 'bay' ? getBayRoofPolygon(roof).flatMap(p => toRoofGroupPoint(roofToWorld(roof, 0, [p.x, 0, p.y]))) : null
     return (
       <Group
         key={roof.id}
+        name="roof-footprint"
         x={center.x}
         y={center.y}
         rotation={rotation}
-        listening={isRoofMode}
-        onClick={(event) => {
-          event.cancelBubble = true
-          if (event.evt.button !== 0) return
-          onSelectRoof(isSelectedRoof ? null : roof.id)
-        }}
+        listening={showingRoofs && !isMeasuring}
+        onClick={onRoofClick}
         onContextMenu={(event) => openContextMenu('roof', roof.id, event)}
         onTap={(event) => {
           event.cancelBubble = true
-          onSelectRoof(isSelectedRoof ? null : roof.id)
+          pickRoof()
         }}
       >
-        {roof.type === 'bay' ? <>
-          <Line closed points={getBayRoofPolygon(roof).flatMap((p) => toRoofGroupPoint(roofToWorld(roof, 0, [p.x, 0, p.y])))}
+        {bayPolygon ? <>
+          <Line closed points={bayPolygon}
             fill="#dbeafe" opacity={0.82} stroke={isSelectedRoof ? '#2563eb' : '#475569'} strokeWidth={2} strokeScaleEnabled={false} />
           {buildBayRoofFaces(roof).map((face, index) => <Line key={index} closed
             points={face.flatMap((p) => toRoofGroupPoint(roofToWorld(roof, 0, p)))}
             stroke="#64748b" strokeWidth={1} strokeScaleEnabled={false} listening={false} />)}
         </> : <Rect
-          x={-halfWidth}
-          y={-halfDepth}
+          x={panelOffset.x * METERS_TO_PIXELS - halfWidth}
+          y={panelOffset.y * METERS_TO_PIXELS - halfDepth}
           width={width}
           height={depth}
           fill={roof.type === 'lean-to' ? '#dbeafe' : '#e2e8f0'}
@@ -6875,6 +6889,8 @@ export function FloorplanCanvas({
           })()
         ) : roof.type === 'lean-to' ? (
           <Line
+            x={panelOffset.x * METERS_TO_PIXELS}
+            y={panelOffset.y * METERS_TO_PIXELS}
             points={[-halfWidth, halfDepth, halfWidth, -halfDepth]}
             stroke="#64748b"
             strokeWidth={1.5} strokeScaleEnabled={false}
@@ -6882,11 +6898,11 @@ export function FloorplanCanvas({
           />
         ) : null}
         <Text
-          x={-halfWidth}
-          y={-12 / viewport.scale}
+          x={panelOffset.x * METERS_TO_PIXELS - halfWidth}
+          y={panelOffset.y * METERS_TO_PIXELS - 12 / viewport.scale}
           width={width}
           align="center"
-          text={roof.type}
+          text={ROOF_TYPE_LABELS[roof.type]}
           fill="#0f172a"
           fontSize={11 / viewport.scale}
           fontStyle="bold"
@@ -6954,6 +6970,7 @@ export function FloorplanCanvas({
   const roofPlacementSupportBounds = getRoofSupportBounds(
     roofPlacementSupportPoints,
     roofPlacementRotation,
+    roofPlacementType === 'lean-to' && leanToProjection !== undefined,
   )
   const roofPlacementBounds = roofPlacementType === 'bay' ? bayPlacementLayout : getRoofPlacementBounds({
     overhangEnd: roofPlacementEndOverhang,
@@ -6970,19 +6987,9 @@ export function FloorplanCanvas({
     roofType: roofPlacementType,
     rotation: roofPlacementRotation,
   })
-  const roofPlacementPreview = roofPlacementBounds
-    ? {
-        center: toCanvasPoint(roofPlacementBounds.position),
-        depth: roofPlacementBounds.depth * METERS_TO_PIXELS,
-        endChamfer: roofPlacementRidgeEndChamfer,
-        pitchDegrees: roofPlacementPitchDegrees,
-        rotation: (-roofPlacementRotation * 180) / Math.PI,
-        startChamfer: roofPlacementRidgeStartChamfer,
-        width: roofPlacementBounds.width * METERS_TO_PIXELS,
-      }
-    : null
   const roofPlacementRidgeRoof = useMemo<RoofStructure>(() => ({
         depth: roofPlacementBounds?.depth ?? 4,
+        leanToProjection: roofPlacementType === 'lean-to' ? leanToProjection : undefined,
         bayRidgeLength: roofPlacementType === 'bay' ? roofPlacementBayRidgeLength : undefined,
         bayRoofStyle: roofPlacementType === 'bay' ? roofPlacementBayStyle : undefined,
         ...(roofPlacementType === 'up-and-over' ? roofPlacementRidgeSettings : {}),
@@ -7018,6 +7025,7 @@ export function FloorplanCanvas({
         ...(bayPlacementRoof ?? {}),
   }), [
     bayPlacementRoof,
+    leanToProjection,
     roofPlacementBayRidgeLength,
     roofPlacementBayStyle,
     roofPlacementBounds?.depth,
@@ -7046,6 +7054,13 @@ export function FloorplanCanvas({
     roofPlacementSupportBounds?.width,
     roofPlacementType,
   ])
+  const placementFootprint = useMemo(() => roofPlacementRidgeRoof.leanToProjection !== undefined && roofPlacementRidgeRoof.supportPosition
+    ? getLeanToPlanFootprint(roofPlacementRidgeRoof, walls, wallTopology.rooms) : roofPlacementRidgeRoof,
+  [roofPlacementRidgeRoof, walls, wallTopology.rooms])
+  const roofPlacementPreview = roofPlacementBounds ? {
+    center: toCanvasPoint(placementFootprint.position), depth: placementFootprint.depth * METERS_TO_PIXELS,
+    width: placementFootprint.width * METERS_TO_PIXELS, rotation: (-roofPlacementRotation * 180) / Math.PI,
+  } : null
   useEffect(() => {
     onRoofPlacementPreviewChange(isRoofMode && roofPlacementBounds && roofPlacementSupportBounds
       ? { floorId: activeFloor.id, roof: roofPlacementRidgeRoof } : null)
@@ -7130,7 +7145,7 @@ export function FloorplanCanvas({
             {projectMenu?.(() => setIsRenderMenuOpen(false))}
             <div className="viewport-menu-heading">2D view</div>
             <p className="viewport-menu-description">{projectFileName} / {activeFloor.name}</p>
-          {onGroundImageChange && !isRoofMode && <GroundImageControls key={activeFloor.id}
+          {onGroundImageChange && !showingRoofs && <GroundImageControls key={activeFloor.id}
             image={activeFloor.groundImage} editing={groundImageEditing}
             maxSize={{ width: size.width * 0.65 / viewport.scale / METERS_TO_PIXELS,
               length: size.height * 0.65 / viewport.scale / METERS_TO_PIXELS }}
@@ -7200,9 +7215,13 @@ export function FloorplanCanvas({
         <div className="viewport-toolbar-main">
           {onSelectFloor && <label className="viewport-floor-selector">
             <span>2D floor</span>
-            <select aria-label="2D editing floor" value={editingFloor.id}
-              onChange={event => onSelectFloor(event.target.value)}>
-              {floors.map(floor => <option key={floor.id} value={floor.id}>{floor.name}</option>)}
+            <PlanFloorSelect floors={floors} floorId={editingFloor.id} roofView={isRoofView} onChange={onSelectFloor} />
+          </label>}
+          {isRoofView && !isRoofMode && roofs.length > 1 && <label className="viewport-floor-selector">
+            <span>Roof</span>
+            <select aria-label="Select roof" value={selectedRoofId ?? ''} onChange={event => onSelectRoof(event.target.value || null)}>
+              <option value="">Select roof</option>
+              {roofs.map((roof, index) => <option key={roof.id} value={roof.id}>{index + 1} · {ROOF_TYPE_LABELS[roof.type]}</option>)}
             </select>
           </label>}
           <span className="viewport-caption" title={`${projectFileName} / ${isRoofMode ? 'Roof on' : 'Editing'} ${activeFloor.name}`}>
@@ -7261,7 +7280,7 @@ export function FloorplanCanvas({
         className={`canvas-host${isMiddlePanning ? ' panning' : ''}${placementModel || isMeasuring || isSplittingWall ? ' placing-opening' : ''}`}
       >
         {walls.length === 0 && !activeFloor.floorFootprints?.length && activeFloor.models.length === 0 &&
-          !activeFloor.roofs?.length && !draftWall && !isRoofMode && !placementModel && !planPreview && (
+          !activeFloor.roofs?.length && !draftWall && !showingRoofs && !placementModel && !planPreview && (
             <p className="floorplan-empty-hint">
               {isAddingWall
                 ? 'Click a start point, then click an end point. Esc to stop.'
@@ -7391,7 +7410,7 @@ export function FloorplanCanvas({
             ))}
           </Layer>
 
-          <Layer name="existing-plan-rooms" opacity={existingPlanOpacity} listening={!isRoofMode && !groundImageEditing}>
+          <Layer name="existing-plan-rooms" opacity={existingPlanOpacity} listening={!showingRoofs && !groundImageEditing}>
             {activeFloor.floorFootprints?.map((ring, index) => (
               <Line key={`floor-boundary-${index}`} closed
                 points={ring.flatMap(point => {
@@ -7408,7 +7427,7 @@ export function FloorplanCanvas({
             image={displayedGroundImage} editing={false} zoom={viewport.scale} opacityMultiplier={planPreview && !importedPlan ? existingPlanOpacity : 1}
             onChange={image => onGroundImageChange?.(image)} />}
 
-          <Layer name="existing-plan-geometry" opacity={existingPlanOpacity} listening={!isRoofMode && !groundImageEditing}>
+          <Layer name="existing-plan-geometry" opacity={existingPlanOpacity} listening={!showingRoofs && !groundImageEditing}>
 
             {referenceFloors.map(floor => <ReferenceFloorWalls key={floor.id} walls={floor.walls} />)}
 
@@ -8190,7 +8209,7 @@ export function FloorplanCanvas({
               {selectedRoofId ? roofFootprints : null}
             </Layer>
           ) : null}
-          {!isRoofMode && selectedRoofId ? <Layer listening={false}>{roofFootprints}</Layer> : null}
+          {!isRoofMode && (isRoofView || selectedRoofId) ? <Layer listening={isRoofView && !isMeasuring}>{roofFootprints}</Layer> : null}
           {planPreview ? <AssistantPlanOverlay proposal={{ ...planPreview.proposal, ...planPreview.overlays?.[activeFloor.id] }} floor={planPreview.floor}
             scale={viewport.scale} originalWalls={walls} stair={planPreview.stair?.definition} modelDefinitions={planPreview.modelDefinitions} /> : null}
           {!!proposedStairOpening.length && <Layer listening={false} name="assistant-stair-opening">
@@ -8285,6 +8304,7 @@ export function FloorplanCanvas({
             )}
               </>}
               onChange={(updates) => {
+                if ('leanToProjection' in updates) setLeanToProjection(updates.leanToProjection)
                 if (updates.clipsGeometry !== undefined) setRoofPlacementClipsGeometry(updates.clipsGeometry)
                 if (updates.heightOffset !== undefined) setRoofPlacementHeightOffset(updates.heightOffset)
                 if (updates.fitSupportingWalls !== undefined) setRoofPlacementFitSupportingWalls(updates.fitSupportingWalls)
@@ -8361,7 +8381,7 @@ export function FloorplanCanvas({
                   />
                 </label>
               </>
-            ) : (
+            ) : roofPlacementType === 'lean-to' && leanToProjection !== undefined ? null : (
               <label>
                 <span>{roofPlacementType === 'bay' ? 'Eaves overhang' : 'Side overhang'}</span>
                 <input

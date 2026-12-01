@@ -1,6 +1,6 @@
 import type { Point, RoofEndConnection, RoofStructure } from './types.ts'
 import { getBayRoofPolygon, getBaySupportPolygon } from './bayRoof.ts'
-import { buildRoofProfileFaces, getGableRidgeX, type RoofBounds, type RoofProfileVertex as Vertex } from './roofProfile.ts'
+import { buildRoofProfileFaces, getGableRidgeX, withLeanToProjection, type RoofBounds, type RoofProfileVertex as Vertex } from './roofProfile.ts'
 import { getRoofThickness } from './roofThickness.ts'
 import { footprintPlanes, type ClipPlane } from './wallEngine/wallRoofClip.ts'
 import { alignRoofEaveExtents } from './roofEaveExtents.ts'
@@ -76,7 +76,7 @@ export function roofJunctionInput(roof: RoofStructure, floorId: string, elevatio
   }
   const extents = roof.type === 'hip' ? { minX: -halfW, maxX: halfW, minY: -halfD, maxY: halfD }
     : { minX: support.minX - negative, maxX: support.maxX + (roof.type === 'lean-to' ? 0 : positive), minY: support.minY - end, maxY: support.maxY + end }
-  return { roof, floorId, elevation, support, extents }
+  return { roof, floorId, elevation, support, extents: withLeanToProjection(roof, extents) }
 }
 
 export function roofToWorld(roof: RoofStructure, elevation: number, [x, y, z]: Vertex): Vertex {

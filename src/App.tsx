@@ -721,6 +721,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     setRailPanel('wall')
   }, [])
   const [isRoofMode, setIsRoofMode] = useState(false)
+  const [roofViewFloorId, setRoofViewFloorId] = useState<string | null>(null)
   const [projectFileName, setProjectFileName] = useState(initialProjectSource === undefined ? PROJECT_FILE_NAME : 'colin_house_v2.json')
   //const [projectFileName, setProjectFileName] = useState('sharrose_road_2.json')
   //const [projectFileName, setProjectFileName] = useState('red_house_3.json')
@@ -1481,6 +1482,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   }
 
   const addRoof = ({
+    leanToProjection,
     asymmetricSides,
     mountSide,
     ridgeOffset,
@@ -1566,6 +1568,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
             y: roofPosition.y + fallbackSupportOffset.y,
           }
     const roof: RoofStructure = {
+      leanToProjection: type === 'lean-to' ? leanToProjection : undefined,
       asymmetricSides: type === 'up-and-over' && asymmetricSides === true,
       mountSide: type === 'up-and-over' ? mountSide : undefined,
       ridgeOffset: type === 'up-and-over' ? ridgeOffset : undefined,
@@ -1667,6 +1670,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     }
     if (definition) setRecentObjectIds(ids => addRecentObjectId(ids, modelId))
     const targetFloorId = activeFloorForPlacement.id
+    setRoofViewFloorId(null)
 
     setFloors((currentFloors) =>
       currentFloors.map((floor) => {
@@ -1698,6 +1702,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
 
     if (definition && (isOpeningModel(definition) || definition.placement === 'wall-mounted' || definition.placement === 'ceiling-mounted')) {
       setPendingModelId(modelId)
+      setRoofViewFloorId(null)
       setWallTool(null)
       setIsRoofMode(false)
       setIsModelSelectorOpen(false)
@@ -2584,6 +2589,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       )
 
       setActiveFloorId(loadedActiveFloorId)
+      setRoofViewFloorId(null)
+      setIsRoofMode(false)
       setThreeDNavigationFloorId(loadedActiveFloorId)
       setSelectedFloorViewId(loadedThreeDView.floorViewId)
       setDiffuseProbeResolution(normalizeDiffuseProbeResolution(loadedThreeDView.diffuseProbeResolution ?? parsedProject.indirectLighting?.settings.diffuseProbeResolution))
@@ -2666,6 +2673,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     setLoadedLightingCache(undefined)
     bakedLightingRef.current = undefined
     setActiveFloorId(project.activeFloorId)
+    setRoofViewFloorId(null)
+    setIsRoofMode(false)
     setThreeDNavigationFloorId(project.activeFloorId)
     setSelectedFloorViewId(project.threeDView.floorViewId)
     setDiffuseProbeResolution(normalizeDiffuseProbeResolution(project.threeDView.diffuseProbeResolution))
@@ -2698,6 +2707,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
 
   const activeFloor =
     floors.find((floor) => floor.id === activeFloorId) ?? floors[0]
+  const isRoofView = roofViewFloorId === activeFloor.id && !!activeFloor.roofs?.length
   const contextFloor = getSelectionContextFloor(floors, activeFloor, {
     modelId: selectedModelId, wallId: selectedWallId, roofId: selectedRoofId, surface: selectedSurface,
   })
@@ -3192,8 +3202,16 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const selectModelFromThreeD = (modelId: string, _floorId: string, keepSelected = false, additive = false) =>
     selectModel(modelId, additive, keepSelected)
 
+  // The 3D scene can still have an older pick handler while a new frame is
+  // being prepared. Toggle against the selection currently shown in the editor.
+  const latestSelection = useRef({ selectedRoofId, selectedSurface })
+  useLayoutEffect(() => {
+    latestSelection.current = { selectedRoofId, selectedSurface }
+  }, [selectedRoofId, selectedSurface])
   const selectRoofFromThreeD = (roofId: string, floorId: string, keepSelected = false) => {
-    const shouldDeselect = !keepSelected && selectedRoofId === roofId && selectedSurface?.type === 'roof' && !selectedSurface.part
+    setIsRoofMode(false)
+    const current = latestSelection.current
+    const shouldDeselect = !keepSelected && current.selectedRoofId === roofId && current.selectedSurface?.type === 'roof' && !current.selectedSurface.part
 
     setSelectedRoofId(shouldDeselect ? null : roofId)
     setSelectedModelId(null)
@@ -3214,7 +3232,12 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   }
 
   const selectRoofFromFloorplan = (roofId: string | null) => {
+    if (roofId) setIsRoofMode(false)
     const roofFloor = roofId ? floors.find(floor => floor.roofs?.some(roof => roof.id === roofId)) : undefined
+    if (roofFloor) {
+      setRoofViewFloorId(roofFloor.id)
+      setActiveFloorId(roofFloor.id)
+    }
     setSelectedRoofId(roofId)
     setSelectedModelId(null)
     setSelectedModelIds([])
@@ -3244,8 +3267,11 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     setWallTool(null)
   }
 
-  const selectEditingFloor = (floorId: string) => {
+  const selectEditingFloor = (floorId: string, roofView = false) => {
     setActiveFloorId(floorId)
+    setRoofViewFloorId(roofView ? floorId : null)
+    setIsRoofMode(false)
+    if (roofView) setPendingModelId(null)
     clearThreeDSelection()
     setRoofPlacementPreview(null)
   }
@@ -3276,6 +3302,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     setAssistantPreview({ proposal, previewFloors, floors, revision, stair: edits.stair, overlays: edits.overlays,
       modelDefinitions: edits.modelDefinitions })
     if (activeFloorId !== proposal.floorId) selectEditingFloor(proposal.floorId)
+    setRoofViewFloorId(null)
     if (isRoofMode) setIsRoofMode(false)
   }
 
@@ -3313,7 +3340,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   }
 
   const selectSurfaceFromThreeD = (surface: SelectableSurface, keepSelected = false) => {
-    if (selectableSurfacesMatch(selectedSurface, surface)) {
+    if (surface.type === 'roof') setIsRoofMode(false)
+    if (selectableSurfacesMatch(latestSelection.current.selectedSurface, surface)) {
       if (!keepSelected) clearThreeDSelection()
       return
     }
@@ -3546,6 +3574,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       )}
       <LeftToolRail
         activeFloorId={activeFloor.id}
+        isRoofView={isRoofView}
         floors={floors}
         internalWallThickness={internalWallThickness}
         isAddingWall={isAddingWall}
@@ -3573,6 +3602,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           setIsRoofMode(nextIsRoofMode)
 
           if (nextIsRoofMode) {
+            setSelectedRoofId(null)
+            setSelectedSurface(current => current?.type === 'roof' ? null : current)
             setWallTool(null)
             setPendingModelId(null)
           }
@@ -3581,10 +3612,12 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         onSlabThicknessChange={updateActiveFloorSlabThickness}
         onCeilingModeChange={updateActiveFloorCeilingMode}
         onToggleAddWall={() => {
+          setRoofViewFloorId(null)
           setIsRoofMode(false)
           setWallTool(value => value === 'add' ? null : 'add')
         }}
         onToggleSplitWall={() => {
+          setRoofViewFloorId(null)
           setIsRoofMode(false)
           setPendingModelId(null)
           setWallTool(value => value === 'split' ? null : 'split')
@@ -3649,6 +3682,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           modelTransformPreviewRef={modelTransformPreviewRef}
           activeFloor={activeFloor}
           onSelectFloor={selectEditingFloor}
+          isRoofView={isRoofView}
           floors={floors}
           initialViewport={floorplanViewportsRef.current[activeFloor.id]}
           internalWallThickness={internalWallThickness}

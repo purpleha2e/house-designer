@@ -1054,6 +1054,8 @@ export function normalizeFloor(
             roof.type === 'up-and-over' || roof.type === 'bay'
             ? [{
                 ...roof,
+                leanToProjection: roof.type === 'lean-to' && Number.isFinite(roof.leanToProjection) && roof.leanToProjection! >= 0.3
+                  ? roof.leanToProjection : undefined,
                 bayOutline: roof.type === 'bay' ? normalizeBayOutline(roof.bayOutline) : undefined,
                 bayRoofStyle: roof.type === 'bay' && (roof.bayRoofStyle === 'classic-lean-to' || roof.bayRoofStyle === 'fan')
                   ? roof.bayRoofStyle : undefined,

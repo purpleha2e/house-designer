@@ -192,6 +192,99 @@ try {
   await waitFor('document.body.textContent.includes("roundtrip")')
   await waitForCreatedSurface()
   console.log('Full app creates the exact roof preview on the chosen floor and preserves the editing floor through Save and Load')
+  // A canopy needs only its mounting wall. Measure the 3D roof in world
+  // coordinates so a centreline offset or a second eave extension is visible.
+  await evaluate(`${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{getFile:async()=>new File([${JSON.stringify(JSON.stringify(project))}],'canopy.house.json')}]`)
+  await menu('Load')
+  await waitFor('document.body.textContent.includes("canopy")')
+  if (!await evaluate(`!!document.querySelector('[aria-label="Roof shape"]')`)) {
+    await evaluate(`document.querySelector('[aria-label="Roof tools"]').click()`)
+  }
+  await change('Roof shape', 'lean-to')
+  await evaluate(`[...document.querySelectorAll('.roof-settings-panel label')].find(l=>l.textContent.includes('Set projection from wall')).querySelector('input').click()`)
+  await change('Wall to front edge (m)', 1.25)
+  for (const point of groundPoints.slice(0, 2)) await selectPoint(point)
+  const checkCanopy = async (role, projection) => {
+    await waitFor(`(()=>{const zs=[];const scene=roofCreateScene();scene.updateMatrixWorld(true);
+      scene.traverse(o=>{if(o.userData.houseDesignerRole!==${JSON.stringify(role)})return;
+        const p=o.geometry.attributes.position,v=o.position.clone();for(let i=0;i<p.count;i++)zs.push(v.fromBufferAttribute(p,i).applyMatrix4(o.matrixWorld).z)});
+      return zs.length>0&&Math.abs(Math.min(...zs)+0.1+${projection})<0.001&&Math.abs(Math.max(...zs)+0.1)<0.001})()`)
+  }
+  await checkCanopy('roof-placement-preview', 1.25)
+  await evaluate(`[...document.querySelectorAll('.roof-placement-actions button')].find(el=>el.textContent.trim()==='Create').click()`)
+  await checkCanopy('roof-top', 1.25)
+  const checkPlanWidth = async projection => waitFor(`roofCreateStage().find('Rect').some(n=>n.fill()==='#dbeafe'&&Math.abs(n.width()/60-${projection})<0.001)`)
+  await checkPlanWidth(1.25)
+  await menu('Save')
+  await waitFor('window.savedCreationProject.floors[0].roofs[0]?.leanToProjection===1.25')
+  await evaluate(`${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{getFile:async()=>new File([JSON.stringify(window.savedCreationProject)],'reopened-canopy.house.json')}]`)
+  await menu('Load')
+  await waitFor('document.body.textContent.includes("reopened-canopy")')
+  await checkCanopy('roof-top', 1.25)
+  assert.equal(await evaluate(`roofCreateStage().find('.roof-footprint').length`), 0)
+  assert.deepEqual(await evaluate(`[...document.querySelector('${editingFloor}').options].map(o=>o.value)`),
+    [ground.id,'roof:' + ground.id,floor.id])
+  await change('2D editing floor', 'roof:' + ground.id)
+  assert.equal(await evaluate(`!!document.querySelector('[aria-label="Roof shape"]')`), false)
+  const clickCanopy = async () => {
+    const point = await evaluate(`(() => {
+      const stage=roofCreateStage(), content=stage.getContent(), rect=content.getBoundingClientRect();
+      for (let x=0.2;x<8;x+=0.2) {
+        const p=stage.getAbsoluteTransform().point({x:x*60,y:-0.5*60});
+        const client={x:p.x+rect.left,y:p.y+rect.top};
+        if(content.contains(document.elementFromPoint(client.x,client.y)) && stage.getIntersection(p)?.findAncestor('.roof-footprint')) return client;
+      }
+    })()`)
+    assert.ok(point, 'the canopy is clickable in the roof view')
+    await call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point })
+    await call('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point })
+    await waitFor(`!!document.querySelector('[aria-label="Selected roof settings"] [aria-label="Wall to front edge (m)"]') && !document.querySelector('[aria-label="Roof shape"]')`)
+  }
+  await clickCanopy()
+  await change('Wall to front edge (m)', 0.75)
+  await checkCanopy('roof-top', 0.75)
+  await checkPlanWidth(0.75)
+  await evaluate(`document.querySelector('button[aria-label="Roof tools"]').click()`)
+  await waitFor(`!!document.querySelector('[aria-label="Roof shape"]')`)
+  await clickCanopy()
+  assert.equal(await evaluate(`document.querySelector('[aria-label="Wall to front edge (m)"]').value`), '0.75')
+  await evaluate(`document.querySelector('button[aria-label="Roof tools"]').click()`)
+  await waitFor(`!!document.querySelector('[aria-label="Roof shape"]')`)
+  const pick = await evaluate(`(() => {
+    const view=roofCreateStates().find(s=>s.scene===roofCreateScene()), canvas=view.gl.domElement;
+    let roof;view.scene.traverse(o=>{if(o.userData.houseDesignerRole==='roof-top')roof=o});
+    roof.geometry.computeBoundingBox();
+    const target=roof.localToWorld(roof.geometry.boundingBox.getCenter(roof.position.clone()));
+    view.camera.position.copy(target);view.camera.position.y+=3;view.camera.position.z-=1;
+    view.camera.lookAt(target);view.camera.updateMatrixWorld();
+    const rect=canvas.getBoundingClientRect(), coords={clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2,
+      button:0,pointerId:1,pointerType:'mouse',bubbles:true};
+    canvas.dispatchEvent(new PointerEvent('pointerdown',{...coords,buttons:1}));
+    canvas.dispatchEvent(new PointerEvent('pointerup',{...coords,buttons:0}));
+    return {canvas:rect.toJSON(),target:target.toArray()}
+  })()`)
+  try {
+    await waitFor(`!!document.querySelector('[aria-label="Selected roof settings"] [aria-label="Wall to front edge (m)"]') && !document.querySelector('[aria-label="Roof shape"]')`)
+  } catch (error) {
+    console.error(pick, await evaluate(`window.houseDesignerEngineLog?.entries.filter(e=>e.type.includes('pick')||e.type==='activity').slice(-8)`))
+    throw error
+  }
+  await change('2D editing floor', ground.id)
+  assert.equal(await evaluate(`roofCreateStage().find('.roof-footprint').length`), 0)
+  await menu('Save')
+  await waitFor('window.savedCreationProject.floors[0].roofs[0]?.leanToProjection===0.75')
+  const upperRoofs = structuredClone(saved)
+  upperRoofs.floors.find(f=>f.id===floor.id).roofs.push({ ...roof, id:'overlapping-roof' })
+  upperRoofs.floors.push({ ...floor, id:'loft', name:'Loft', elevation:6, roofs:[], walls:[] })
+  await evaluate(`${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{getFile:async()=>new File([${JSON.stringify(JSON.stringify(upperRoofs))}],'overlapping.house.json')}]`)
+  await menu('Load')
+  await waitFor(`document.querySelector('${editingFloor} option[value="loft"]') !== null`)
+  assert.deepEqual(await evaluate(`[...document.querySelector('${editingFloor}').options].map(o=>o.value)`),
+    [ground.id,floor.id,'roof:' + floor.id,'loft'])
+  await change('2D editing floor', 'roof:' + floor.id)
+  await change('Select roof', 'overlapping-roof')
+  await waitFor(`document.querySelector('[aria-label="Selected roof settings"] h2')?.textContent.includes('Roof 2')`)
+  console.log('Floor roof views support selection, editing and overlapping roofs. Creation, save/load and 3D picking passed.')
 } finally {
   if (send && ws?.readyState === WebSocket.OPEN) {
     try { await send('Browser.close') } catch { child.kill() }

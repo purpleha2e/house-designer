@@ -11,8 +11,9 @@ import { MaterialCatalogueManagement } from './MaterialCatalogueManagement'
 import { MaterialCatalogueContext } from '../materials/materialCatalogueContext'
 import { getCatalogueFolderPaths, getMaterialCatalogueFolder, type MaterialCatalogueChange } from '../materials/materialCatalogueLayout'
 import { materialCategoryLabel } from '../materials/materialCatalogueMetadata'
-import { createPublicMaterialUpload, embedCatalogueMaterial, getPublicMaterialChoices, getPublicMaterialDetails, matchPublicMaterialDetails } from '../materials/materialTransfer'
+import { createPublicMaterialUpload, prepareLocalMaterialForSave, getPublicMaterialChoices, getPublicMaterialDetails, matchPublicMaterialDetails } from '../materials/materialTransfer'
 import { prepareMaterialVideo, VIDEO_MATERIAL_MAX_MIB } from '../materials/videoMaterial'
+import { defaultMaterialTextureSize } from '../materials/prepareMaterialImage'
 import './MaterialEditor.css'
 
 function newMaterial(folder = ''): SurfaceMaterialProduct {
@@ -43,6 +44,7 @@ type MaterialEditorProps = {
 
 export function MaterialEditor({ materials, onSave, onImported, publicCatalogue, onClose }: MaterialEditorProps) {
   const [draft, setDraft] = useState(() => newMaterial())
+  const [textureSize, setTextureSize] = useState(defaultMaterialTextureSize)
   const [catalogueSource, setCatalogueSource] = useState<SurfaceMaterialProduct | null>(null)
   const [publishing, setPublishing] = useState(false)
   const [adminFolder, setAdminFolder] = useState('')
@@ -129,6 +131,9 @@ export function MaterialEditor({ materials, onSave, onImported, publicCatalogue,
         delete copy.previewUrl
       }
     }
+    const savedSize = next.maxTextureSize ?? defaultMaterialTextureSize
+    setTextureSize(!publicCatalogue && isLocalMaterial(next) && [512, 1024, 2048].includes(savedSize)
+      ? savedSize : defaultMaterialTextureSize)
     setPublishing(false); setDraft(copy); setDirty(false); setMessage('')
     return true
   }
@@ -162,7 +167,7 @@ export function MaterialEditor({ materials, onSave, onImported, publicCatalogue,
     if (!/\.(png|jpe?g|webp)$/i.test(file.name)) { setMessage('Choose a PNG, JPEG or WebP image.'); return }
     const id = ++sequence.current
     jobs.current.set(id, key); latest.current[key] = id; setProcessing({ ...latest.current })
-    setDirty(true); setMessage('Preparing image...'); worker.current.postMessage({ id, file })
+    setDirty(true); setMessage('Preparing image...'); worker.current.postMessage({ id, file, maxEdge: textureSize })
   }
   const chooseVideo = async (file?: File) => {
     if (busy || pending || readOnly || isPublicBrowser || !file) return
@@ -204,8 +209,8 @@ export function MaterialEditor({ materials, onSave, onImported, publicCatalogue,
       const named = { ...draft, productName: draft.productName.trim(), folder: normalizeMaterialFolder(draft.folder ?? '') }
       if (!catalogueSource) validateLocalMaterial(named)
       const handle = await chooseMaterialSaveFile(named.productName)
-      if (catalogueSource) setMessage('Preparing the texture maps for your copy…')
-      const material = catalogueSource ? await embedCatalogueMaterial(named, catalogueSource) : named
+      setMessage('Preparing texture maps for the saved material…')
+      const material = await prepareLocalMaterialForSave(named, catalogueSource, textureSize)
       fileResult = await saveMaterialToDevice(material, handle)
       await onSave(material); setDraft(material); setCatalogueSource(null); setDirty(false)
       setMessage(fileResult === 'saved' ? 'Saved in My materials and in the file you chose.'
@@ -275,6 +280,13 @@ export function MaterialEditor({ materials, onSave, onImported, publicCatalogue,
     finally { setBusy(false) }
   }
   const close = () => { if (!busy && (!dirty && !pending || window.confirm('Discard unsaved material changes?'))) onClose() }
+  const textureSizeField = <label>{readOnly ? 'Maximum texture size for copy' : isPublicBrowser ? 'Maximum size for new maps' : 'Maximum saved texture size'}
+    <select value={textureSize} disabled={busy || publishing} onChange={event => {
+      setTextureSize(Number(event.target.value))
+      if (!isPublicBrowser) setDirty(true)
+    }}>
+      {[512, defaultMaterialTextureSize, 2048].map(size => <option key={size} value={size}>{size} px{size === defaultMaterialTextureSize ? ' (default)' : ''}</option>)}
+    </select></label>
   return <section ref={dialog} className="material-editor" role="dialog" aria-modal="true" aria-label={title} onKeyDown={event => {
     event.stopPropagation()
     if (event.key === 'Escape') { event.preventDefault(); close() }
@@ -335,6 +347,7 @@ export function MaterialEditor({ materials, onSave, onImported, publicCatalogue,
           onCancel={() => setPublishing(false)} onPublished={async () => {
             setDirty(false)
             setDraft(newMaterial())
+            setTextureSize(defaultMaterialTextureSize)
             setPublishing(false)
             setMessage('New material published to the public catalogue.')
             await publicCatalogue.onPublished()
@@ -365,6 +378,7 @@ export function MaterialEditor({ materials, onSave, onImported, publicCatalogue,
             <label>Preview lighting<select value={lighting} onChange={event => setLighting(event.target.value as MaterialPreviewLighting)}>
               <option value="studio">Studio</option><option value="daylight">Daylight</option><option value="grazing">Grazing light</option>
             </select></label></div>}
+          {readOnly && !draft.videoClip && materialMapSlots.some(({ key }) => draft.pbr[key]) && textureSizeField}
           <div className="material-editor-actions">
             {publicCatalogue ? (!publishing && <button className="material-save" type="submit"
               disabled={busy || pending || !draft.productName.trim() || (!!catalogueSource && !dirty)}>{catalogueSource ? 'Save changes' : 'Publish to catalogue'}</button>)
@@ -417,7 +431,8 @@ export function MaterialEditor({ materials, onSave, onImported, publicCatalogue,
             {(['realWorldWidthMeters', 'realWorldHeightMeters'] as const).map((key, index) => <label key={key}>{index === 0 ? 'Width (m)' : 'Height (m)'}<input required type="number" min="0.001" max="1000" step="any" value={draft.pbr[key] ?? 1} onChange={event => updatePbr({ [key]: event.target.value === '' ? undefined : Number(event.target.value) })} /></label>)}
           </div>
           <label>Rotation<select value={draft.pbr.rotation ?? 0} onChange={event => updatePbr({ rotation: Number(event.target.value) })}><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></label>
-          <h2>Texture maps</h2>{!readOnly && <p>PNG, JPEG or WebP. Images are prepared locally, up to 2048 px.</p>}
+          <h2>Texture maps</h2>{!readOnly && <>{textureSizeField}<p>{isPublicBrowser ? 'The limit applies when you add or replace a map.' :
+            'Save resizes every map whose longest edge exceeds this limit.'} PNG, JPEG or WebP.</p></>}
           <div className="material-map-list">
             {materialMapSlots.map(({ key, label, help }) => <div className="material-map" key={key} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); chooseImage(key, event.dataTransfer.files[0]) }}>
               <div className="material-map-thumbnail">{draft.pbr[key] ? /\.ktx2(?:[?#]|$)/i.test(draft.pbr[key]!)

@@ -7,6 +7,19 @@ import { RoofAlignmentFields } from './RoofAlignmentFields'
 import { RoofConnectionFields } from './RoofConnectionFields'
 import { ROOF_TYPE_LABELS } from '../roofLabels'
 
+function ProjectionField({ value, onChange }: { value: number; onChange: (value: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  return <label className="roof-pitch-field">
+    <span>Wall to front edge (m)</span>
+    <input aria-label="Wall to front edge (m)" type="number" min="0.3" step="0.01" value={draft ?? value}
+      onChange={event => {
+        setDraft(event.target.value)
+        const measurement = event.target.valueAsNumber
+        if (Number.isFinite(measurement) && measurement >= 0.3) onChange(measurement)
+      }} onBlur={() => setDraft(null)} />
+  </label>
+}
+
 export function RoofSettingsFields({ roof, floors, floorId, candidate, onChange, creating = false,
   shapeControls, overhangControls, actions, bayRidgeMaxLength, onPlacementFloorChange }: {
   roof: RoofStructure; floors: FloorLevel[]; floorId: string; candidate?: BuildingRoof
@@ -55,13 +68,27 @@ export function RoofSettingsFields({ roof, floors, floorId, candidate, onChange,
     <div className="roof-settings-body">
       <section role="tabpanel" id={`${id}-shape`} aria-labelledby={`${id}-shape-tab`} hidden={tab !== 'shape'}>
         {shapeControls}
+        {roof.type === 'lean-to' && <>
+          <label className="roof-pitch-link">
+            <input type="checkbox" checked={roof.leanToProjection !== undefined} onChange={event => {
+              const bounds = candidate?.resolved.extents
+              const current = bounds ? bounds.maxX - bounds.minX : creating && !roof.supportPosition ? 1 : roof.width
+              onChange({ leanToProjection: event.target.checked ? Math.max(0.3, Number(current.toFixed(3))) : undefined })
+            }} />
+            <span>Set projection from wall</span>
+          </label>
+          {roof.leanToProjection !== undefined && <ProjectionField value={roof.leanToProjection}
+            onChange={value => onChange({ leanToProjection: value })} />}
+          <small>Measured horizontally from the mounting wall to the free edge. Two points along the wall are enough to place a canopy.</small>
+        </>}
         <RoofPitchFields {...props} section="shape" />
         <RoofRidgeFields {...ridgeProps} section="shape" />
         <div className="roof-settings-group">
           <h3>Overhangs (m)</h3>
           <small>Distance the roof extends beyond the walls.</small>
           {overhangControls ?? <div className="roof-overhang-grid">
-            {(roof.type === 'bay' ? ['overhangSide'] : roof.type === 'up-and-over'
+            {(roof.type === 'lean-to' && roof.leanToProjection !== undefined ? ['overhangEnd']
+              : roof.type === 'bay' ? ['overhangSide'] : roof.type === 'up-and-over'
               ? ['overhangEnd', 'overhangSideNegative', 'overhangSidePositive'] : ['overhangEnd', 'overhangSide']).map(field => {
               const key = field as 'overhangEnd' | 'overhangSide' | 'overhangSideNegative' | 'overhangSidePositive'
               return <label key={key}><span>{key === 'overhangEnd' ? 'Ends (m)' : key === 'overhangSideNegative' ? 'Side 1 (m)'
@@ -69,7 +96,9 @@ export function RoofSettingsFields({ roof, floors, floorId, candidate, onChange,
                 <input aria-label={`Roof ${key}`} type="number" min="0" step="0.05"
                   value={roof[key] ?? roof.overhangSide ?? 0}
                   onChange={event => { const value = Number.parseFloat(event.target.value)
-                    if (Number.isFinite(value)) onChange({ [key]: Math.max(0, value) }) }} /></label>
+                    if (Number.isFinite(value)) onChange(key === 'overhangSide' && roof.type === 'lean-to'
+                      ? { overhangSide: Math.max(0, value), overhangSideNegative: Math.max(0, value) }
+                      : { [key]: Math.max(0, value) }) }} /></label>
             })}
           </div>}
         </div>

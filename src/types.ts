@@ -150,6 +150,8 @@ export type SurfaceMaterialPbr = {
 }
 
 export type SurfaceMaterialProduct = {
+  /** Maximum pixel dimension for maps when saving a personal material. */
+  maxTextureSize?: number
   /** User library path, independent of the technical surface category. */
   folder?: string
   category: SurfaceCategory
@@ -308,6 +310,8 @@ export type RoofEndChamfer = {
 }
 
 export type RoofStructure = {
+  /** Horizontal distance from the lean-to mounting face to its free edge, in metres. */
+  leanToProjection?: number
   // Bay outline in support-relative coordinates; the first edge is the rear.
   bayOutline?: Point[]
   /** Missing values preserve the original fan roof. */

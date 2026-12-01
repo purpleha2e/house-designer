@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { PlanFloorSelect } from './PlanFloorSelect'
 import type { ModelLibrarySection } from '../models/modelLibrarySections'
 import { MaterialLibraryTree } from './MaterialLibraryTree'
 import { useMaterialFolders } from '../materials/useMaterialFolders'
@@ -47,6 +48,7 @@ const parseTextureScaleInput = (value: string) => {
 }
 
 type LeftToolRailProps = {
+  isRoofView?: boolean
   activeFloorId: string
   floors: FloorLevel[]
   internalWallThickness: number
@@ -81,7 +83,7 @@ type LeftToolRailProps = {
   onOpenMaterialEditor?: () => void
   onPanelChange: (panel: RailPanel | null) => void
   onRoofModeChange: (isRoofMode: boolean) => void
-  onSelectFloor: (floorId: string) => void
+  onSelectFloor: (floorId: string, roofView?: boolean) => void
   onSlabThicknessChange: (thickness: number) => void
   onCeilingModeChange: (mode: NonNullable<FloorLevel['ceilingMode']>) => void
   onToggleAddWall: () => void
@@ -279,6 +281,7 @@ export function LeftToolRail({
   isAddingWall,
   isSplittingWall,
   isRoofMode,
+  isRoofView = false,
   materials,
   openPanel,
   selectedSurface,
@@ -612,18 +615,7 @@ export function LeftToolRail({
               </header>
               <label className="flyout-select">
                 <span>Editing floor (2D)</span>
-                <select
-                  value={activeFloorId}
-                  onChange={(event) => onSelectFloor(event.target.value)}
-                >
-                  {floors.map((floor) => (
-                    <option key={floor.id} value={floor.id}>
-                      {floor.id === activeFloorId
-                        ? `${floor.name} (editing)`
-                        : floor.name}
-                    </option>
-                  ))}
-                </select>
+                <PlanFloorSelect floors={floors} floorId={activeFloorId} roofView={isRoofView} onChange={onSelectFloor} />
               </label>
               <small className="flyout-field-help">
                 Choose which floor to edit in 2D. Use the 3D toolbar to control which floors are visible there.

@@ -1,26 +1,29 @@
 import type { SurfaceMaterialProduct } from '../types.ts'
 import { isLocalMaterial, localMaterialPrefix, materialMapSlots, validateLocalMaterial } from './localMaterials.ts'
-import { prepareMaterialImage } from './prepareMaterialImage.ts'
+import { defaultMaterialTextureSize, prepareMaterialImage } from './prepareMaterialImage.ts'
 import { materialCategoryLabel, materialLabelChoices, normalizeMaterialLabel, parseSurfaceCategory, surfaceCategoryLabels } from './materialCatalogueMetadata.ts'
 
-/** Embed the chosen preview maps so the personal copy can travel with a house. */
-export async function embedCatalogueMaterial(draft: SurfaceMaterialProduct, source: SurfaceMaterialProduct) {
-  const copy = structuredClone(draft)
-  delete copy.originalTextureUrls
-  delete copy.previewUrl
+/** Apply the saved size limit to every map, including maps already embedded in older materials. */
+export async function prepareLocalMaterialForSave(draft: SurfaceMaterialProduct, source: SurfaceMaterialProduct | null, maxEdge = defaultMaterialTextureSize) {
+  const copy = { ...draft, maxTextureSize: maxEdge, pbr: { ...draft.pbr } }
+  if (source) {
+    delete copy.originalTextureUrls
+    delete copy.previewUrl
+  }
   const hashes = copy.pbr.textureSourceHashes = { ...copy.pbr.textureSourceHashes }
   for (const { key, label } of materialMapSlots) {
     const preview = copy.pbr[key]
-    if (!preview || preview.startsWith('data:')) continue
-    const original = preview === source.pbr[key] ? source.originalTextureUrls?.[key] ?? preview : preview
+    if (!preview) continue
+    const original = source && preview === source.pbr[key] ? source.originalTextureUrls?.[key] ?? preview : preview
     try {
       const response = await fetch(original)
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const image = await prepareMaterialImage(await response.blob())
+      const embedded = original === preview && preview.startsWith('data:') ? { url: preview, hash: hashes[key] } : undefined
+      const image = await prepareMaterialImage(await response.blob(), maxEdge, embedded)
       copy.pbr[key] = image.url
       hashes[key] = image.hash
     } catch {
-      throw new Error(`Could not copy the ${label.toLowerCase()} map. Choose a replacement image or remove the map to save a copy.`)
+      throw new Error(`Could not prepare the ${label.toLowerCase()} map. Choose a replacement image or remove the map to save the material.`)
     }
   }
   validateLocalMaterial(copy)

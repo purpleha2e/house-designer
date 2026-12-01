@@ -66,6 +66,31 @@ function fixture(name: string): FloorLevel[] {
   return JSON.parse(readFileSync(new URL(`./fixtures/roof-junctions/${name}.json`, import.meta.url), 'utf8')).floors
 }
 
+test('measured lean-to keeps its mounting edge and pitch on a diagonal wall in either direction', () => {
+  const rotation = Math.PI / 4
+  const point = (x: number, z: number) => ({ x: x * Math.cos(rotation) + z * Math.sin(rotation),
+    y: -x * Math.sin(rotation) + z * Math.cos(rotation) })
+  const position = point(-0.6, 0)
+  const roof = { id: 'canopy', type: 'lean-to' as const, rotation, position, supportPosition: position,
+    width: 1.2, supportWidth: 1, depth: 2, supportDepth: 2, pitchDegrees: 30, overhangSide: 0.2 }
+  for (const sign of [-1, 1]) {
+    const floor: FloorLevel = { id: 'floor', name: 'Floor', elevation: 0, roomHeight: 2.4, slabThickness: 0.2,
+      models: [], rooms: [], walls: [{ id: 'wall', kind: 'external', height: 2.4, thickness: 0.2,
+        start: point(0, -2 * sign), end: point(0, 2 * sign) }] }
+    for (const projection of [0.6, 1.8]) {
+      const [{ resolved }] = resolveBuildingRoofs([{ ...floor, roofs: [{ ...roof, leanToProjection: projection }] }])
+      const vertices = resolved.exteriorFaces.flat()
+      const xs = vertices.map(([x, , z]) => x * Math.cos(rotation) - z * Math.sin(rotation))
+      const ys = vertices.map(([, y]) => y)
+      assert.ok(Math.abs(Math.max(...xs) + 0.1) < 1e-6)
+      assert.ok(Math.abs(Math.min(...xs) + 0.1 + projection) < 1e-6)
+      const slope = Math.tan(Math.PI / 6)
+      assert.ok(Math.abs(Math.max(...ys) - floor.roomHeight - slope) < 1e-6)
+      assert.ok(Math.abs(Math.max(...ys) - Math.min(...ys) - slope * projection) < 1e-6)
+    }
+  }
+})
+
 test('a roof does not terminate at a wall that allows roof height clipping', () => {
   const wall = { id: 'side', kind: 'external' as const, height: 3.4, thickness: 0.3,
     start: { x: 0, y: -2 }, end: { x: 0, y: 2 } }

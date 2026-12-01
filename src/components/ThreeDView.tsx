@@ -1132,6 +1132,7 @@ function getFloorRenderResetKey(
         roof.position.x,
         roof.position.y,
         roof.heightOffset ?? '',
+        roof.leanToProjection ?? '',
         roof.overhangEnd ?? '',
         roof.overhangSide ?? '',
         roof.overhangSideNegative ?? '',

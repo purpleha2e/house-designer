@@ -2,7 +2,7 @@ import type { FloorLevel, Point, RoofStructure, Wall } from './types.ts'
 import { buildBayRoofFaces, getBayRoofPolygon, getBaySupportPolygon, getBayRoofWithWallSupport } from './bayRoof.ts'
 import { getRenderedWalls, getWallPolygon } from './wallGeometry.ts'
 import { buildWallTopology, type DetectedRoom } from './wallTopology.ts'
-import { buildRoofProfileFaces, getGableRidgeHeight } from './roofProfile.ts'
+import { buildRoofProfileFaces, getGableRidgeHeight, withLeanToProjection } from './roofProfile.ts'
 import { resolveRoofRidgeHeights, type RoofRidgeHeightLink } from './roofRidgeHeight.ts'
 import type { RoofHeightAlignmentStatus } from './roofHeightAlignment.ts'
 import { getRoofThickness } from './roofThickness.ts'
@@ -177,6 +177,12 @@ export function getLeanToPanelLocalExtents(
         return []
       }
 
+      // A measured canopy projects along negative local X, even on a lone wall
+      // where room detection cannot distinguish the inside from the outside.
+      if (roof.leanToProjection !== undefined) {
+        if (Math.abs(wallEnd.x - wallStart.x) > 0.001) return []
+        return [(wallStart.x + wallEnd.x - wall.thickness) / 2]
+      }
       const exteriorSide = getExteriorWallSide(wall, rooms)
       const unit = {
         x: (wall.end.x - wall.start.x) / wallLength,
@@ -203,10 +209,10 @@ export function getLeanToPanelLocalExtents(
     )[0]
 
   return typeof wallFaceX === 'number' && Number.isFinite(wallFaceX)
-    ? {
+    ? withLeanToProjection(roof, {
         ...extents,
         maxX: wallFaceX,
-      }
+      })
     : extents
 }
 
@@ -293,7 +299,7 @@ export function getRoofPanelLocalExtents(roof: RoofStructure) {
   const endOverhang = Math.max(0, roof.overhangEnd ?? 0)
   const sideOverhangs = getRoofSideOverhangs(roof)
 
-  return {
+  return withLeanToProjection(roof, {
     maxX:
       roof.type === 'lean-to'
         ? supportBounds.maxX
@@ -301,7 +307,15 @@ export function getRoofPanelLocalExtents(roof: RoofStructure) {
     maxY: supportBounds.maxY + endOverhang,
     minX: supportBounds.minX - sideOverhangs.negative,
     minY: supportBounds.minY - endOverhang,
-  }
+  })
+}
+
+/** Plan outline of a measured canopy, using the same wall face as the 3D panels. */
+export function getLeanToPlanFootprint(source: RoofStructure, walls: Wall[], rooms: DetectedRoom[]) {
+  const roof = getRoofWithExternalWallSupportExtents(source, walls)
+  const { minX, maxX, minY, maxY } = getLeanToPanelLocalExtents(roof, walls, rooms)
+  return { width: maxX - minX, depth: maxY - minY,
+    position: getRoofWorldPointFromLocal(roof, { x: (minX + maxX) / 2, y: (minY + maxY) / 2 }) }
 }
 
 export function getRoofRenderPosition(roof: RoofStructure) {

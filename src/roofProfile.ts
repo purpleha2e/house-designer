@@ -6,6 +6,11 @@ export { DEFAULT_ROOF_THICKNESS_METERS as ROOF_TILE_THICKNESS_METERS } from './r
 export type RoofBounds = { minX: number; maxX: number; minY: number; maxY: number }
 export type RoofProfileVertex = [number, number, number]
 
+export function withLeanToProjection(roof: RoofStructure, extents: RoofBounds): RoofBounds {
+  return roof.type === 'lean-to' && roof.leanToProjection !== undefined
+    ? { ...extents, minX: extents.maxX - roof.leanToProjection } : extents
+}
+
 export function buildRoofProfileFaces(roof: RoofStructure, extents: RoofBounds, support: RoofBounds): RoofProfileVertex[][] {
   if (roof.type === 'bay') return buildBayRoofFaces(roof)
   if (roof.type === 'hip') return buildHipRoofProfileFaces(roof, extents, support)
