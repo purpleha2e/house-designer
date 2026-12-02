@@ -9,7 +9,9 @@ export function usePortalSession() {
     if (!token) return
     let active = true
     void portalRequest<Omit<PortalSession, 'token'>>('/api/portal/session', { token }).then(session => {
-      if (active) setChecked({ token, session: { ...session, token } })
+      if (!active) return
+      if (session.user.role === 'admin') setChecked({ token, session: { ...session, token } })
+      else if (readPortalToken() === token) setPortalToken(null)
     }).catch(error => {
       if (!active) return
       setChecked({ token, session: null })

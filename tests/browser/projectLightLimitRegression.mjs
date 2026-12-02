@@ -54,7 +54,7 @@ try {
   assert.equal((await state()).find(m=>m.id==='lamp-0-0').enabled,false)
   assert.equal((await state()).find(m=>m.id==='lamp-0-12').enabled,false)
 
-  await browser.evaluate(`propsFor('LeftToolRail').onOpenModelSelector('objects')`)
+  await browser.evaluate(`propsFor('LeftToolRail').onOpenModelSelector()`)
   await browser.wait(`!!propsFor('ModelSelector')`)
   await browser.evaluate(`propsFor('ModelSelector').onSelectModel('point-light')`)
   // Ordinary objects are placed immediately; only wall openings enter the

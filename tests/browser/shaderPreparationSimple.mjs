@@ -82,7 +82,7 @@ try {
     }
     await click('.floorplan-stop-adding-walls', 'Stop adding walls'); await click('[aria-label="Wall tools"]'); await shot('seven-walls-initial')
     await observe(4); await shot('seven-walls-preparing')
-    await click('[aria-label="Add windows or doors"]')
+    await click('[aria-label="Add object"]')
     report.openings = await b.evaluate(`[...document.querySelectorAll('.model-option')].map(e=>e.textContent)`)
     const windowName = await b.evaluate(`[...document.querySelectorAll('.model-option')].find(e=>/window/i.test(e.textContent)&&!/build/i.test(e.textContent))?.textContent.trim()`)
     if (!windowName) throw Error('No window available through the model selector')

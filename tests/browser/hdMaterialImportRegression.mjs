@@ -35,7 +35,7 @@ try {
   `})
   await b.call('Page.navigate',{url:`http://localhost:${process.argv[2]??4173}/`})
   await b.wait(`!!hdProps(p=>p?.onOpenModelSelector)`)
-  await b.evaluate(`hdProps(p=>p?.onOpenModelSelector).onOpenModelSelector('objects')`)
+  await b.evaluate(`hdProps(p=>p?.onOpenModelSelector).onOpenModelSelector()`)
   await b.wait(`hdProps(p=>p?.onSelectModel&&p.models)?.models.some(m=>m.id==='portal-model-hd-bed')`)
   // Close the picker via its own callback; load placements against the real catalogue.
   await b.evaluate(`hdProps(p=>p?.onSelectModel&&p.models).onClose()`)

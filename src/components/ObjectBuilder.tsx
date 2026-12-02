@@ -1,5 +1,22 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, type ReactNode } from 'react'
 import './ObjectBuilder.css'
+
+export const CatalogueBuilderContext = createContext(false)
+
+export function BuilderSaveActions({ editing, saveLabel, disabled, onSave }: {
+  editing: boolean
+  saveLabel: string
+  disabled: boolean
+  onSave: (place: boolean) => void
+}) {
+  const catalogue = useContext(CatalogueBuilderContext)
+  const primarySave = editing || catalogue
+  const save = <button type="button" disabled={disabled} className={primarySave ? 'primary' : undefined}
+    data-default-save={primarySave || undefined} onClick={() => onSave(false)}>{catalogue && !editing ? 'Save to catalogue' : saveLabel}</button>
+  const place = <button type="button" disabled={disabled} className={primarySave ? undefined : 'primary'}
+    onClick={() => onSave(true)}>Save and place</button>
+  return primarySave ? <>{place}{save}</> : <>{save}{place}</>
+}
 
 export function BuilderDialog({ title, onClose, expanded, busy, children }: {
   title: string
@@ -13,6 +30,7 @@ export function BuilderDialog({ title, onClose, expanded, busy, children }: {
   useEffect(() => {
     const element = dialog.current
     if (element && !element.open) element.showModal()
+    element?.querySelector<HTMLButtonElement>('[data-default-save]:enabled')?.focus()
   }, [])
 
   return <dialog ref={dialog} className={`object-builder${expanded ? ' object-builder-expanded' : ''}`}

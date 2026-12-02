@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -11,6 +12,12 @@ import { createPublicMaterialUpload } from '../src/materials/materialTransfer.ts
 import { getMaterialCatalogueFolder } from '../src/materials/materialCatalogueLayout.ts'
 import { createRuntimePortalCatalog } from '../src/portalCatalog.ts'
 import { portalRequest } from '../src/assetPortalClient.ts'
+import { createPictureFrameDesign, pictureFrameDefinition } from '../src/pictureFrameDesign.ts'
+import { createDoorDesign, createGarageDoorDesign } from '../src/doorDesign.ts'
+import { createKitchenUnitDesign } from '../src/kitchenUnitDesign.ts'
+import { createWindowDesign } from '../src/windowDesign.ts'
+import { createStairDesign } from '../src/stairDesign.ts'
+import { getModelLibraryRoot } from '../src/models/modelLibrarySections.ts'
 
 test('public material writes report a missing route as an outdated asset portal', async t => {
   t.mock.method(globalThis, 'fetch', async () => Response.json({ error: 'Not found' }, { status: 404 }))
@@ -60,15 +67,46 @@ test('public catalogue mutations require admin approval and preserve model recor
   const json = (path: string, body: unknown, token?: string, method = 'POST') => request(path, { method,
     headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body) })
   const owner = { name: 'Test fixtures', email: 'owner@example.invalid', password: 'supplier-test-password' }
-  assert.equal((await json('signup', owner)).status, 201)
-  const supplier = await (await json('login', owner)).json()
+  assert.equal((await json('signup', owner)).status, 404)
   assert.equal((await json('login', { email: 'admin@housedesigner.local', password: 'admin' })).status, 401)
   const login = await json('login', { email: 'admin@housedesigner.local', password })
   assert.equal(login.status, 200)
   const admin = await login.json()
+  // Simulate an installation with a previously registered supplier and their stored assets.
+  const dbPath = join(directory, 'portal-db.json')
+  const db = JSON.parse(await readFile(dbPath, 'utf8'))
+  const legacyOwner = { id: 'legacy-owner', name: owner.name, slug: 'legacy-owner' }
+  db.manufacturers.push(legacyOwner)
+  db.users.push({ ...db.users.find((user: { role: string }) => user.role === 'admin'),
+    id: 'former-supplier', manufacturerId: legacyOwner.id, role: 'manufacturer', email: owner.email })
+  await writeFile(dbPath, JSON.stringify(db))
+  assert.equal((await json('login', { email: owner.email, password })).status, 401)
+  assert.equal((await request('assets', { headers: { authorization: `Bearer ${admin.token}` } })).status, 404)
+  const expiredUpload = new FormData()
+  expiredUpload.set('baseColor', new Blob([new Uint8Array(12 * 1024 * 1024)]), 'texture.png')
+  const expiredResponse = await request('materials/publish', { method: 'POST', headers: {
+    authorization: 'Bearer expired-test-session', connection: 'close',
+  }, body: expiredUpload })
+  assert.equal(expiredResponse.status, 401)
+  assert.deepEqual(await expiredResponse.json(), { error: 'Not signed in' })
+  const oversized = await new Promise<{ status?: number; error: string }>((resolve, reject) => {
+    const upload = httpRequest(`http://127.0.0.1:${port}/api/portal/materials/publish`, { method: 'POST', headers: {
+      authorization: `Bearer ${admin.token}`, 'content-length': 251 * 1024 * 1024,
+    } }, response => {
+      let body = ''
+      response.setEncoding('utf8')
+      response.on('data', chunk => { body += chunk })
+      response.on('end', () => resolve({ status: response.statusCode, error: JSON.parse(body).error }))
+      response.on('error', reject)
+    })
+    upload.on('error', reject)
+    upload.setTimeout(5000, () => upload.destroy(new Error('Timed out waiting for the upload limit response.')))
+    upload.end()
+  })
+  assert.equal(oversized.status, 413)
+  assert.match(oversized.error, /250 MB limit/)
   const change = (id: string, entry: object, token?: string) => json('catalogue-layout', { id, entry }, token, 'PATCH')
   assert.equal((await change('sofa', { folder: 'Furniture/Seating' })).status, 401)
-  assert.equal((await change('sofa', { removed: true }, supplier.token)).status, 403)
   assert.equal((await change('sofa', { folder: ' Furniture / Seating ' }, admin.token)).status, 200)
   assert.equal((await change('sofa', { removed: true }, admin.token)).status, 200)
   const restored = await change('sofa', { removed: false }, admin.token)
@@ -76,6 +114,56 @@ test('public catalogue mutations require admin approval and preserve model recor
   assert.deepEqual(JSON.parse(await readFile(join(directory, 'catalogue-layout.json'), 'utf8')).sofa,
     { folder: 'Furniture/Seating', removed: false })
 
+  const paint = { id: 'local-material-kitchen-paint', folder: 'Private/Paint', manufacturer: 'My materials', productName: 'Kitchen paint',
+    category: 'paint', pbr: { baseColor: '#3a624b', roughness: .42, imageBasedLighting: true,
+      baseColorTextureUrl: 'data:image/png;base64,' + (await sharp({ create: { width: 1, height: 1, channels: 3, background: '#3a624b' } }).png().toBuffer()).toString('base64') } }
+  const door = { id: 'portal-model-built-painted-door', name: 'Green door', doorDesign: { ...createDoorDesign(),
+    oakMaterialId: paint.id, handleMaterialId: paint.id } }
+  const publishDoor = (finishes: unknown[]) => json('catalogue-layout', { id: door.id, entry: { model: door }, finishes }, admin.token, 'PATCH')
+  assert.equal((await publishDoor([])).status, 400)
+  assert.equal((await publishDoor([paint, { ...paint, id: 'local-material-unused' }])).status, 400)
+  const publishedDoor = await publishDoor([paint])
+  assert.equal(publishedDoor.status, 200)
+  const painted = (await publishedDoor.json()).entry.model
+  const [copy] = painted.catalogueFinishes
+  assert.equal(painted.catalogueFinishes.length, 1)
+  assert.match(copy.id, /^object-finish-/)
+  assert.equal(painted.doorDesign.oakMaterialId, copy.id)
+  assert.equal(painted.doorDesign.handleMaterialId, copy.id)
+  assert.equal(copy.pbr.roughness, .42)
+  assert.equal(copy.pbr.imageBasedLighting, true)
+  assert.equal(copy.folder, undefined)
+  assert.equal(JSON.stringify(painted).includes(paint.id), false)
+  assert.deepEqual(Buffer.from(await (await readAsset(copy.pbr.baseColorTextureUrl)).arrayBuffer()),
+    Buffer.from(paint.pbr.baseColorTextureUrl.split(',')[1], 'base64'))
+  assert.deepEqual((await (await publishDoor([paint])).json()).entry.model, painted)
+  assert.equal((await change(door.id, { model: { ...painted, name: 'Renamed green door' } }, admin.token)).status, 200)
+  assert.deepEqual(createRuntimePortalCatalog(await (await request('catalog')).json()).models.find(m => m.id === door.id)?.catalogueFinishes, [copy])
+
+  const frame = pictureFrameDefinition('portal-model-built-frame-test', 'Oak frame', createPictureFrameDesign())
+  assert.equal((await change(frame.id, { model: frame, folder: 'Decoration/Frames' })).status, 401)
+  assert.equal((await change(frame.id, { model: frame, folder: 'Decoration/Frames' }, admin.token)).status, 200)
+  assert.equal((await change(frame.id, { folder: 'Furniture' }, admin.token)).status, 200)
+  const revised = { ...frame, name: 'Wide frame', pictureFrameDesign: { ...frame.pictureFrameDesign!, openingWidth: .9 } }
+  const frameEdit = await change(frame.id, { model: revised }, admin.token)
+  assert.equal(frameEdit.status, 200)
+  assert.equal((await frameEdit.json()).entry.folder, 'Furniture')
+  assert.equal((await change('sofa', { model: revised }, admin.token)).status, 400)
+  const built = createRuntimePortalCatalog(await (await request('catalog')).json()).models.find(model => model.id === frame.id)!
+  assert.equal(built.name, 'Wide frame')
+  assert.equal(built.pictureFrameDesign?.openingWidth, .9)
+  assert.equal(getModelLibraryRoot(built), 'public')
+  assert.equal((await change('sofa', { name: 'Green sofa', tags: ['seating'] }, admin.token)).status, 200)
+  for (const [label, design] of Object.entries({
+    window: { windowDesign: createWindowDesign() }, stairs: { stairDesign: createStairDesign() },
+    door: { doorDesign: createDoorDesign() }, garage: { doorDesign: createGarageDoorDesign() },
+    kitchen: { kitchenUnitDesign: createKitchenUnitDesign() },
+  })) {
+    const id = 'portal-model-built-' + label
+    const response = await change(id, { model: { id, name: label, ...design } }, admin.token)
+    assert.equal(response.status, 200, label)
+    assert.equal((await response.json()).entry.model.name, label)
+  }
   const modelForm = new FormData()
   modelForm.set('assetKind', 'model')
   modelForm.set('productName', 'Catalogue test chair')
@@ -87,7 +175,7 @@ test('public catalogue mutations require admin approval and preserve model recor
   const publishModel = (token: string) => request('models/publish', {
     method: 'POST', body: modelForm, headers: { authorization: `Bearer ${token}` },
   })
-  assert.equal((await publishModel(supplier.token)).status, 403)
+  assert.equal((await publishModel('former-session')).status, 401)
   const publishedModel = await publishModel(admin.token)
   assert.equal(publishedModel.status, 201)
   const { asset: modelAsset } = await publishedModel.json()
@@ -96,26 +184,15 @@ test('public catalogue mutations require admin approval and preserve model recor
   assert.equal(publicModel?.catalogueFolder, 'Furniture/Test models')
   assert.equal(publicModel?.category, 'Living room')
   assert.equal(publicModel?.catalogueDetails?.brand, 'Studio fixtures')
-  modelForm.delete('model')
-  modelForm.set('brand', 'Updated fixtures')
-  const editedModel = await request(`assets/${modelAsset.manufacturer.slug}/models/${modelAsset.id}`, {
-    method: 'PATCH', body: modelForm, headers: { authorization: `Bearer ${admin.token}` },
-  })
-  assert.equal(editedModel.status, 200)
-  assert.equal((await editedModel.json()).asset.metadata.brand, 'Updated fixtures')
-
-  const form = new FormData()
-  form.set('assetKind', 'material')
-  form.set('productName', 'Test matte')
-  form.set('baseColor', '#ccddee')
-  const uploaded = await request('assets', { method: 'POST', body: form, headers: { authorization: `Bearer ${supplier.token}` } })
-  assert.equal(uploaded.status, 201)
-  const { asset } = await uploaded.json()
+  const asset = { id: '1'.repeat(32), manufacturer: legacyOwner }
   const assetDirectory = join(directory, asset.manufacturer.slug, 'materials', asset.id)
   const assetMetadataPath = join(assetDirectory, 'metadata.json')
-  const legacyAsset = JSON.parse(await readFile(assetMetadataPath, 'utf8'))
-  delete legacyAsset.previewUrl
-  Object.assign(legacyAsset.metadata, { roughness: '0.7', metalness: '0' })
+  await mkdir(assetDirectory, { recursive: true })
+  const legacyAsset = { ...asset, assetKind: 'material', published: false, category: 'paint', collection: '',
+    createdAt: '2025-01-01', updatedAt: '2025-01-01', conversion: { status: 'complete' },
+    files: [{ fieldName: 'displacement', url: '/legacy-height.png' }],
+    processedFiles: [{ fieldName: 'displacement', url: '/legacy-height.ktx2' }],
+    metadata: { productName: 'Test matte', baseColor: '#ccddee', roughness: '0.7', metalness: '0', displacementScale: '0.012' } }
   await writeFile(assetMetadataPath, JSON.stringify(legacyAsset))
   const appearsInCatalogue = async () => {
     const catalogue = await (await request('catalog')).json()
@@ -123,9 +200,17 @@ test('public catalogue mutations require admin approval and preserve model recor
   }
   assert.equal(await appearsInCatalogue(), false)
   await assert.rejects(readFile(join(assetDirectory, 'thumbnail.webp')), { code: 'ENOENT' })
-  assert.equal((await change(`portal-material-${asset.id}`, { published: true }, supplier.token)).status, 403)
-  assert.equal((await change(`portal-material-${asset.id}`, { published: true }, admin.token)).status, 200)
+  assert.equal((await change(`portal-material-${asset.id}`, { published: true }, admin.token)).status, 400)
+  // A catalogue approval recorded by older versions still exposes the same asset.
+  const layoutPath = join(directory, 'catalogue-layout.json')
+  const layout = JSON.parse(await readFile(layoutPath, 'utf8'))
+  layout[`portal-material-${asset.id}`] = { published: true }
+  await writeFile(layoutPath, JSON.stringify(layout))
   assert.equal(await appearsInCatalogue(), true)
+  const publicAssets = (await (await request('catalog')).json()).manufacturers.flatMap((group: { assets: typeof legacyAsset[] }) => group.assets)
+  const publicRecord = publicAssets.find((record: typeof legacyAsset) => record.id === asset.id)
+  assert.ok(publicRecord)
+  assert.equal(JSON.stringify(publicRecord).includes('displacement'), false)
   let legacyPreview: string | undefined
   for (let attempt = 0; attempt < 40 && !legacyPreview; attempt++) {
     const { materials } = createRuntimePortalCatalog(await (await request('catalog')).json())
@@ -138,15 +223,16 @@ test('public catalogue mutations require admin approval and preserve model recor
   assert.equal(createRuntimePortalCatalog(await (await request('catalog')).json()).materials
     .find(material => material.id === `portal-material-${asset.id}`)?.previewUrl, legacyPreview)
   const protectedPath = `assets/${asset.manufacturer.slug}/materials/${asset.id}`
-  const authorization = `Bearer ${supplier.token}`
-  assert.equal((await request(protectedPath, { method: 'PATCH', headers: { authorization }, body: form })).status, 403)
-  assert.equal((await request(protectedPath, { method: 'DELETE', headers: { authorization } })).status, 403)
+  for (const [method, path] of [['POST', 'assets'], ['PATCH', protectedPath], ['DELETE', protectedPath],
+    ['POST', `process/${legacyOwner.slug}/materials/${asset.id}`]]) {
+    assert.equal((await request(path, { method, headers: { authorization: `Bearer ${admin.token}` } })).status, 404)
+  }
   assert.equal(await appearsInCatalogue(), true)
 
   const workingCopy = { id: 'local-material-sample', productName: 'Personal paint', manufacturer: 'My materials', category: 'paint' as const,
     materialType: 'Decorative paint',
-    pbr: { baseColor: '#ab9876', roughness: .25, normalStrength: 1.5, normalFlipY: true, rotation: 90,
-      displacementScale: .012, repeatX: 2, realWorldWidthMeters: 1.4 } }
+    pbr: { baseColor: '#ab9876', roughness: .25, roughnessInvert: true, normalStrength: 1.5, normalFlipY: true, rotation: 90,
+      repeatX: 2, realWorldWidthMeters: 1.4 } }
   const publishing = await createPublicMaterialUpload(workingCopy, {
     name: 'Published paint', brand: ' Test  Brand ', collection: 'Test collection',
     category: 'Heritage finishes',
@@ -155,7 +241,10 @@ test('public catalogue mutations require admin approval and preserve model recor
   const publish = (token?: string) => request('materials/publish', { method: 'POST', body: publishing,
     headers: token ? { authorization: `Bearer ${token}` } : undefined })
   assert.equal((await publish()).status, 401)
-  assert.equal((await publish(supplier.token)).status, 403)
+  assert.equal((await publish('former-session')).status, 401)
+  publishing.set('displacement', new Blob(['retired']), 'old-height.png')
+  assert.equal((await publish(admin.token)).status, 400)
+  publishing.delete('displacement')
   const published = await publish(admin.token)
   assert.equal(published.status, 201)
   const { asset: publicCopy } = await published.json()
@@ -198,7 +287,7 @@ test('public catalogue mutations require admin approval and preserve model recor
   const editMaterials = (body: unknown, token?: string) => json('material-catalogue', body, token, 'PATCH')
   const createFolder = { action: 'create-folder', path: 'New arrivals' }
   assert.equal((await editMaterials(createFolder)).status, 401)
-  assert.equal((await editMaterials(createFolder, supplier.token)).status, 403)
+  assert.equal((await editMaterials(createFolder, 'former-session')).status, 401)
   assert.equal((await editMaterials(createFolder, admin.token)).status, 200)
   const moveFolder = { action: 'move-folder', from: 'Samples', to: 'New arrivals/Samples' }
   assert.equal((await editMaterials(moveFolder, admin.token)).status, 200)
@@ -223,10 +312,10 @@ test('public catalogue mutations require admin approval and preserve model recor
   const editedDetails = { name: 'Renamed paint', brand: 'New Brand', category: 'Traditional finishes', collection: 'New collection' }
   const image = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#8181ff' } }).png().toBuffer()
   const normal = `data:image/png;base64,${image.toString('base64')}`
-  const appearance = { ...material, pbr: { ...material.pbr, roughness: .72, normalTextureUrl: normal, baseColorTextureUrl: albedoUrl } }
+  const appearance = { ...material, pbr: { ...material.pbr, roughness: .72, roughnessInvert: false, normalTextureUrl: normal, baseColorTextureUrl: albedoUrl } }
   const edit = await createPublicMaterialUpload(appearance, editedDetails, material)
   assert.equal((await editMaterial(material.id, edit)).status, 401)
-  assert.equal((await editMaterial(material.id, edit, supplier.token)).status, 403)
+  assert.equal((await editMaterial(material.id, edit, 'former-session')).status, 401)
   const editResponse = await editMaterial(material.id, edit, admin.token)
   assert.equal(editResponse.status, 200)
   const { material: edited } = await editResponse.json()
@@ -236,6 +325,7 @@ test('public catalogue mutations require admin approval and preserve model recor
   assert.equal(edited.catalogueCategory, editedDetails.category)
   assert.equal(edited.materialType, material.materialType)
   assert.equal(edited.pbr.roughness, .72)
+  assert.equal(edited.pbr.roughnessInvert, false)
   assert.equal(edited.pbr.rotation, 90)
   assert.match(edited.pbr.normalTextureUrl, /normal-[a-f0-9]+\.ktx2$/)
   assert.deepEqual(Buffer.from(await (await readAsset(edited.originalTextureUrls.normalTextureUrl)).arrayBuffer()), image)

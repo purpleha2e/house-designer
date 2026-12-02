@@ -37,7 +37,9 @@ export function ObjectPreviewLighting({ fromBehind = false }: { fromBehind?: boo
       camera.near = .1 * radius
       camera.far = 7 * radius
       camera.updateProjectionMatrix()
-      light.shadow.normalBias = .0004 * radius
+      // Offset receivers by the filtered shadow footprint as the preview changes scale.
+      const shadowTexel = (camera.right - camera.left) / light.shadow.mapSize.x
+      light.shadow.normalBias = 1.5 * shadowTexel
     }
     ground.current.position.set(centre.x, bounds.min.y - radius * .001, centre.z)
     ground.current.scale.setScalar(8 * radius)

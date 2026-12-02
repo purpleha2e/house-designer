@@ -5,11 +5,9 @@ import sharp from 'sharp'
 import { encodeToKTX2 } from 'ktx2-encoder'
 
 const MATERIAL_TEXTURE_MAX_SIZE = 2048
-const MATERIAL_DISPLACEMENT_MAX_SIZE = 1024
 const MATERIAL_TEXTURE_FIELDS = new Set([
   'ambientOcclusion',
   'baseColor',
-  'displacement',
   'metalness',
   'normal',
   'roughness',
@@ -53,15 +51,12 @@ function publicAssetUrl(manufacturerSlug, kind, assetId, fileName) {
 function getMaterialTextureOptions(fieldName) {
   const isNormal = fieldName === 'normal'
   const isBaseColor = fieldName === 'baseColor'
-  const isDisplacement = fieldName === 'displacement'
 
   return {
     isNormal,
     isPerceptual: isBaseColor,
     isUASTC: isNormal,
-    maxSize: isDisplacement
-      ? MATERIAL_DISPLACEMENT_MAX_SIZE
-      : MATERIAL_TEXTURE_MAX_SIZE,
+    maxSize: MATERIAL_TEXTURE_MAX_SIZE,
   }
 }
 

@@ -49,6 +49,8 @@
   font-weight: 400;
 }
 .object-builder-settings input[type="color"] { height: 35px; padding: 3px; }
+.object-builder-settings .door-toggle { display: flex; align-items: center; gap: 8px; }
+.door-toggle input[type="checkbox"] { width: auto; min-height: 0; margin: 0; }
 .object-builder-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .object-builder-material { display: grid; gap: 5px; }
 .object-builder-material .context-material-choice { text-align: left; }
@@ -71,8 +73,8 @@
   gap: 8px;
 }
 .object-builder-footer [role="status"] { flex: 1; min-width: min(100%, 200px); font-size: 13px; color: #96332d; }
-.object-builder button.object-builder-primary { background: #156e9f; color: white; border-color: #156e9f; }
-.object-builder button.object-builder-primary:hover:not(:disabled) { background: #115b84; }
+.object-builder button.primary { background: #156e9f; color: white; border-color: #156e9f; }
+.object-builder button.primary:hover:not(:disabled) { background: #115b84; }
 .door-width-options { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
 .door-width-options button { padding: 6px 2px; font-size: 12px; }
 .door-width-options button[aria-pressed="true"] { border-color: #156e9f; background: #e7f4fb; }
@@ -82,8 +84,11 @@
 .door-panel-toolbar button, .door-panel-fields button { font-size: 12px; }
 .door-panel-controls { display: grid; gap: 10px; grid-template-columns: 62px minmax(0, 1fr); align-items: start; }
 .door-panel-diagram { position: relative; height: 150px; border: 1px solid #aa8157; border-radius: 3px; background: #e3c69e; }
-.door-panel-diagram button { position: absolute; padding: 0; border-radius: 1px; background: #f3e0c4; border-color: #a67a4e; }
+.door-panel-diagram button { position: absolute; overflow: hidden; padding: 0; border-radius: 1px; background: #f3e0c4; border-color: #a67a4e; }
 .door-panel-diagram button[aria-pressed="true"] { background: #b9e2f7; border-color: #156e9f; z-index: 1; }
+.door-panel-divider-vertical, .door-panel-divider-horizontal { position: absolute; pointer-events: none; background: #926b43; }
+.door-panel-divider-vertical { inset-block: 0; width: 1px; }
+.door-panel-divider-horizontal { inset-inline: 0; height: 1px; }
 .door-panel-fields { display: grid; gap: 8px; }
 .door-builder-preview { align-self: start; position: sticky; top: 0; height: min(680px, calc(100dvh - 170px)); }
 .door-builder-preview .object-builder-viewport { min-height: 280px; }

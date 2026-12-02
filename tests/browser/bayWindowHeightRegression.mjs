@@ -100,7 +100,7 @@ try {
   await checkPreviewLayout()
   await click('3D preview')
   await browser.wait("!!document.querySelector('.window-builder canvas')")
-  await click('Save variety')
+  await click('Save')
   await browser.wait("!document.querySelector('.window-builder')")
   await browser.wait(atHeight(.63))
   await browser.wait(`plan().activeFloor.models.every(m=>{
@@ -138,7 +138,7 @@ try {
   await browser.wait(`document.querySelector('[aria-label="Inside paintwork texture scale"]')?.value==='2'`)
   await setScale('Inside paintwork', .5)
   await setScale('Internal sill', 4)
-  await click('Save variety')
+  await click('Save')
   await browser.wait(`!document.querySelector('.window-builder') && plan().activeFloor.models.every(m=>{
     const g=perfScene().scene.getObjectByName('model-transform-'+m.id)
     return g?.getObjectByName('frame-top')?.material.map?.repeat.x===.5 &&
@@ -160,7 +160,7 @@ try {
   await click('Use original finish')
   await browser.wait(`field('Frame colour').value==='${design.color}'`)
   await browser.evaluate(`field('Match outside finish').click()`)
-  await click('Save variety')
+  await click('Save')
   await browser.wait(`!document.querySelector('.window-builder') && plan().activeFloor.models.every(m=>{
     const frame=perfScene().scene.getObjectByName('model-transform-'+m.id)?.getObjectByName('frame-top')?.material
     const g=perfScene().scene.getObjectByName('model-transform-'+m.id)
@@ -172,7 +172,7 @@ try {
   await browser.evaluate("field('Join the windows').click()")
   await browser.wait("field('Corner to frame').value==='300'")
   await browser.evaluate(`const gapField=field('Corner to frame');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(gapField,'250');gapField.dispatchEvent(new Event('input',{bubbles:true}))`)
-  await click('Save variety')
+  await click('Save')
   await browser.wait("!document.querySelector('.window-builder')")
   const gaps = await browser.evaluate(`(async()=>{
     const {getWallBodyFaceRange}=await import('/src/wallEngine/wallBodyPerimeter.ts')
@@ -189,7 +189,7 @@ try {
   await browser.wait("field('Corner to frame').value==='250'")
   await browser.evaluate("field('Join the windows').click()")
   assert.equal(await browser.evaluate("field('Corner to frame').value"), '250')
-  await click('Save variety')
+  await click('Save')
   await browser.wait("!document.querySelector('.window-builder')")
   const joinedGaps = await browser.evaluate(`(async()=>{
     const {getWallBodyFaceRange}=await import('/src/wallEngine/wallBodyPerimeter.ts')

@@ -21,7 +21,7 @@ export function ParametricObjectMesh({ group, castsShadow = false, onObject, chi
   useEffect(() => {
     group.traverse(child => {
       if (child instanceof Mesh) {
-        child.castShadow = castsShadow
+        child.castShadow = castsShadow && !child.userData.skipCastShadow
         child.receiveShadow = true
       }
     })

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { collectLocalMaterialDefinitions, validateLocalMaterial } from '../src/materials/localMaterials.ts'
+import { collectLocalMaterialDefinitions, materialMapSlots, readLocalMaterial, remapHouseMaterialReferences, validateLocalMaterial } from '../src/materials/localMaterials.ts'
 import type { SurfaceMaterialProduct } from '../src/types.ts'
 
 const material = (id: string): SurfaceMaterialProduct => ({
@@ -10,16 +10,26 @@ const material = (id: string): SurfaceMaterialProduct => ({
 })
 
 test('portable houses include local materials used by surfaces, roofs and model overrides, excluding unrelated library items', () => {
-  const paint = material('paint'), roof = material('roof'), chair = material('chair'), stairs = material('stairs'), unused = material('unused')
+  const paint = material('paint'), roof = material('roof'), chair = material('chair'), stairs = material('stairs'), handle = material('handle'), unused = material('unused')
   const project = { floors: [{ models: [{ materialOverrides: { seat: chair.id } }], roofs: [{ materialId: roof.id }] }],
     surfaceAssignments: [{ materialId: paint.id }, { materialId: paint.id }],
-    modelDefinitions: [{ stairDesign: { finishes: { treads: { materialId: stairs.id } } } }] }
-  const saved = collectLocalMaterialDefinitions(project, [unused, roof, paint, chair, stairs])
-  assert.deepEqual(saved.map(value => value.id), [chair.id, paint.id, roof.id, stairs.id])
+    modelDefinitions: [{ stairDesign: { finishes: { treads: { materialId: stairs.id } } } }, { doorDesign: { handleMaterialId: handle.id } }] }
+  const saved = collectLocalMaterialDefinitions(project, [unused, roof, paint, chair, stairs, handle])
+  assert.deepEqual(saved.map(value => value.id), [chair.id, handle.id, paint.id, roof.id, stairs.id])
   const restored = JSON.parse(JSON.stringify(saved)) as SurfaceMaterialProduct[]
   restored.forEach(validateLocalMaterial)
-  assert.equal(restored[1].pbr.baseColorTextureUrl, paint.pbr.baseColorTextureUrl)
-  assert.equal(restored[1].pbr.normalStrength, 1.4)
+  const restoredHandle = restored.find(value => value.id === handle.id)!
+  assert.equal(restoredHandle.pbr.baseColorTextureUrl, handle.pbr.baseColorTextureUrl)
+  assert.equal(restoredHandle.pbr.normalStrength, 1.4)
+})
+
+test('house finish revisions update nested assignments and overrides without changing object IDs or names', () => {
+  const id = 'local-material-brass', revision = id + '-house-2'
+  const project = { id, name: id, surfaceAssignments: [{ materialId: id }], models: [{ materialOverrides: { knob: id } }],
+    doorDesign: { handleMaterialId: id, letterbox: { materialId: id } }, kitchenUnitDesign: { worktopMaterialId: id } }
+  remapHouseMaterialReferences(project, new Map([[id, revision]]))
+  assert.deepEqual(project, { id, name: id, surfaceAssignments: [{ materialId: revision }], models: [{ materialOverrides: { knob: revision } }],
+    doorDesign: { handleMaterialId: revision, letterbox: { materialId: revision } }, kitchenUnitDesign: { worktopMaterialId: revision } })
 })
 
 test('local material files reject session URLs and external resources that cannot travel with the house', () => {
@@ -27,6 +37,22 @@ test('local material files reject session URLs and external resources that canno
     assert.throws(() => validateLocalMaterial({ ...material('test'), pbr: { normalTextureUrl: url } }), /image data/)
   }
   assert.throws(() => validateLocalMaterial({ ...material('test'), pbr: { normalStrength: NaN } }), /setting/)
+})
+
+test('older finishes shed displacement on load and save while preserving their other texture data', () => {
+  const current = material('legacy')
+  const normal = 'data:image/png;base64,YWJj'
+  current.pbr.normalTextureUrl = normal
+  current.pbr.textureSourceHashes = { normalTextureUrl: 'a'.repeat(64) }
+  current.originalTextureUrls = { normalTextureUrl: normal }
+  const legacy = { ...current, pbr: { ...current.pbr, displacementScale: .012, displacementTextureUrl: normal,
+    textureSourceHashes: { ...current.pbr.textureSourceHashes, displacementTextureUrl: 'b'.repeat(64) } },
+    originalTextureUrls: { ...current.originalTextureUrls, displacementTextureUrl: normal } }
+  const restored = readLocalMaterial(legacy)
+  assert.deepEqual(restored, current)
+  assert.deepEqual(collectLocalMaterialDefinitions({ materialId: current.id }, [restored]), [current])
+  assert.equal(legacy.pbr.displacementTextureUrl, normal)
+  assert.deepEqual(materialMapSlots.map(slot => slot.field), ['baseColor', 'normal', 'roughness', 'metalness', 'ambientOcclusion'])
 })
 
 test('a movie assigned to an Image slot travels in the saved house with its material', () => {

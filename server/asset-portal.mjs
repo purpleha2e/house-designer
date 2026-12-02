@@ -22,6 +22,12 @@ import { changeMaterialCatalogue, emptyMaterialCatalogue, getMaterialCatalogueFo
 import { normalizeMaterialFolder } from '../src/materials/materialFolderPath.ts'
 import { normalizeMaterialLabel, parseSurfaceCategory } from '../src/materials/materialCatalogueMetadata.ts'
 import { createRuntimePortalCatalog } from '../src/portalCatalog.ts'
+import { attachDoorFinishes } from './catalogue-door-finishes.mjs'
+import { doorDefinition } from '../src/doorDesign.ts'
+import { windowDefinition } from '../src/windowDesign.ts'
+import { pictureFrameDefinition } from '../src/pictureFrameDesign.ts'
+import { kitchenUnitDefinition } from '../src/kitchenUnitDesign.ts'
+import { stairDefinition } from '../src/stairDefinition.ts'
 
 const PORT = Number(process.env.ASSET_PORTAL_PORT ?? 5174)
 const ROOT_DIR = resolve(import.meta.dirname, '..')
@@ -42,7 +48,6 @@ const modelDimensionIo = new NodeIO().registerExtensions(ALL_EXTENSIONS)
 const MATERIAL_TEXTURE_FIELDS = new Set([
   'ambientOcclusion',
   'baseColor',
-  'displacement',
   'metalness',
   'normal',
   'roughness',
@@ -122,6 +127,17 @@ async function readJson(path, fallback) {
   }
 }
 
+async function readAssetMetadata(path) {
+  const asset = await readJson(path, null)
+  if (asset?.assetKind === 'material') {
+    // Omit retired maps from catalogue responses and subsequent metadata writes.
+    if (asset.files) asset.files = asset.files.filter(file => file.fieldName !== 'displacement')
+    if (asset.processedFiles) asset.processedFiles = asset.processedFiles.filter(file => file.fieldName !== 'displacement')
+    if (asset.metadata) delete asset.metadata.displacementScale
+  }
+  return asset
+}
+
 async function writeJson(path, data) {
   await mkdir(resolve(path, '..'), { recursive: true })
   await writeFile(path, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
@@ -177,18 +193,26 @@ function sendError(response, status, message) {
   sendJson(response, status, { error: message })
 }
 
-async function readRequestBody(request) {
+class UploadTooLargeError extends Error {
+  constructor() {
+    super(`The upload exceeds the ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB limit. Choose smaller files.`)
+  }
+}
+
+async function readRequestBody(request, { discard = false } = {}) {
+  if (Number(request.headers['content-length']) > MAX_UPLOAD_BYTES) throw new UploadTooLargeError()
   const chunks = []
   let size = 0
 
-  for await (const chunk of request) {
+  // Keep the socket open long enough to report the limit to the uploader.
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length
 
     if (size > MAX_UPLOAD_BYTES) {
-      throw new Error('Upload is too large')
+      throw new UploadTooLargeError()
     }
 
-    chunks.push(chunk)
+    if (!discard) chunks.push(chunk)
   }
 
   return Buffer.concat(chunks)
@@ -290,7 +314,7 @@ async function getCurrentUser(request) {
   const db = await readDb()
   const user = db.users.find((candidate) => candidate.id === session.userId)
 
-  return user ? { db, user } : null
+  return user?.role === 'admin' ? { db, user } : null
 }
 
 function safeStoragePath(...segments) {
@@ -340,7 +364,7 @@ function getMaterialBaseColorField(fields, fallback = '') {
 }
 
 function getMaterialMappingFields(fields, previous = {}) {
-  return Object.fromEntries(['normalStrength', 'normalFlipY', 'displacementScale', 'repeatX', 'repeatY', 'rotation']
+  return Object.fromEntries(['normalStrength', 'normalFlipY', 'roughnessInvert', 'repeatX', 'repeatY', 'rotation']
     .map(key => [key, fields[key] ?? previous[key] ?? '']))
 }
 
@@ -409,7 +433,7 @@ async function listAssetsForManufacturer(manufacturer, assetKinds = ['materials'
       }
 
       const metadataPath = join(root, assetDir.name, 'metadata.json')
-      const metadata = await readJson(metadataPath, null)
+      const metadata = await readAssetMetadata(metadataPath)
 
       if (metadata) {
         if (normalizeSimpleMaterialMetadata(metadata)) {
@@ -569,7 +593,7 @@ function queueMissingMaterialThumbnails(manufacturers) {
       pendingMaterialThumbnails.add(assetDir)
       materialThumbnailWrites = materialThumbnailWrites.then(() => mutateAsset(asset.id, async () => {
         const thumbnail = join(assetDir, LEGACY_MATERIAL_THUMBNAIL)
-        const current = await readJson(join(assetDir, 'metadata.json'), null)
+        const current = await readAssetMetadata(join(assetDir, 'metadata.json'))
         if (!current || current.previewUrl || await pathExists(thumbnail)) return
         // Keep the backfill independent of metadata writes by a texture conversion worker.
         const temporary = `${thumbnail}.${createId()}.tmp`
@@ -829,7 +853,7 @@ async function inferModelDimensions(filePath) {
 }
 
 async function markProcessingStartFailed(metadataPath, error) {
-  const metadata = await readJson(metadataPath, null)
+  const metadata = await readAssetMetadata(metadataPath)
 
   if (!metadata) {
     return
@@ -884,7 +908,7 @@ function queueMaterialProcessing(metadataPath, assetDir) {
   })
   worker.on('error', async (error) => {
     processingJobs.delete(jobKey)
-    const metadata = await readJson(metadataPath, null)
+    const metadata = await readAssetMetadata(metadataPath)
 
     if (metadata) {
       metadata.conversion = {
@@ -941,7 +965,7 @@ function queueModelProcessing(metadataPath, assetDir) {
   })
   worker.on('error', async (error) => {
     processingJobs.delete(jobKey)
-    const metadata = await readJson(metadataPath, null)
+    const metadata = await readAssetMetadata(metadataPath)
 
     if (metadata) {
       metadata.conversion = {
@@ -964,59 +988,6 @@ function queueModelProcessing(metadataPath, assetDir) {
   })
 }
 
-async function handleSignup(request, response) {
-  const payload = await readJsonBody(request)
-  const name = String(payload.name ?? '').trim()
-  const email = String(payload.email ?? '').trim().toLowerCase()
-  const password = String(payload.password ?? '')
-
-  if (!name || !email || password.length < 6) {
-    sendError(response, 400, 'Name, email and a password of at least 6 characters are required')
-    return
-  }
-
-  const db = await readDb()
-
-  if (db.users.some((user) => user.email === email)) {
-    sendError(response, 409, 'A user with that email already exists')
-    return
-  }
-
-  const baseSlug = slugify(name) || `manufacturer-${Date.now()}`
-  let slug = baseSlug
-  let suffix = 2
-
-  while (db.manufacturers.some((manufacturer) => manufacturer.slug === slug)) {
-    slug = `${baseSlug}-${suffix}`
-    suffix += 1
-  }
-
-  const manufacturer = {
-    createdAt: new Date().toISOString(),
-    id: createId(),
-    name,
-    slug,
-  }
-  const { hash, salt } = hashPassword(password)
-  const user = {
-    email,
-    id: createId(),
-    manufacturerId: manufacturer.id,
-    name,
-    passwordHash: hash,
-    passwordSalt: salt,
-    role: 'manufacturer',
-  }
-
-  db.manufacturers.push(manufacturer)
-  db.users.push(user)
-  await writeDb(db)
-  await mkdir(safeStoragePath(slug, 'materials'), { recursive: true })
-  await mkdir(safeStoragePath(slug, 'models'), { recursive: true })
-
-  sendJson(response, 201, { manufacturer })
-}
-
 async function handleLogin(request, response) {
   const payload = await readJsonBody(request)
   const email = String(payload.email ?? '').trim().toLowerCase()
@@ -1024,19 +995,14 @@ async function handleLogin(request, response) {
   const db = await readDb()
   const user = db.users.find((candidate) => candidate.email === email)
 
-  if (!user || !verifyPassword(password, user) ||
-    (process.env.NODE_ENV === 'production' && user.role === 'admin' && password === defaultAdminPassword)) {
+  if (user?.role !== 'admin' || !verifyPassword(password, user) ||
+    (process.env.NODE_ENV === 'production' && password === defaultAdminPassword)) {
     sendError(response, 401, 'Invalid email or password')
     return
   }
 
   const token = createId()
-  const manufacturer =
-    user.manufacturerId
-      ? db.manufacturers.find((candidate) => candidate.id === user.manufacturerId)
-      : user.role === 'admin'
-        ? await getOrCreateAdminManufacturer(db)
-        : null
+  const manufacturer = await getOrCreateAdminManufacturer(db)
 
   sessions.set(token, { userId: user.id })
   sendJson(response, 200, {
@@ -1059,14 +1025,7 @@ async function handleSession(request, response) {
     return
   }
 
-  const manufacturer =
-    current.user.manufacturerId
-      ? current.db.manufacturers.find(
-          (candidate) => candidate.id === current.user.manufacturerId,
-        )
-      : current.user.role === 'admin'
-        ? await getOrCreateAdminManufacturer(current.db)
-        : null
+  const manufacturer = await getOrCreateAdminManufacturer(current.db)
 
   sendJson(response, 200, {
     manufacturer,
@@ -1076,33 +1035,6 @@ async function handleSession(request, response) {
       name: current.user.name,
       role: current.user.role,
     },
-  })
-}
-
-async function handleListAssets(request, response) {
-  const current = await getCurrentUser(request)
-
-  if (!current) {
-    sendError(response, 401, 'Not signed in')
-    return
-  }
-
-  const manufacturers =
-    current.user.role === 'admin'
-      ? current.db.manufacturers
-      : current.db.manufacturers.filter(
-          (manufacturer) => manufacturer.id === current.user.manufacturerId,
-        )
-  const layout = await readCatalogueLayout()
-  const assetsByManufacturer = await Promise.all(
-    manufacturers.map(async (manufacturer) => ({
-      assets: (await listAssetsForManufacturer(manufacturer)).map(asset => ({ ...asset, published: isPublishedAsset(asset, layout) })),
-      manufacturer,
-    })),
-  )
-
-  sendJson(response, 200, {
-    manufacturers: assetsByManufacturer,
   })
 }
 
@@ -1151,7 +1083,6 @@ function getBundledCatalogueMaterials() {
 async function handleMaterialCatalogueUpdate(request, response) {
   const current = await getCurrentUser(request)
   if (!current) return sendError(response, 401, 'Not signed in')
-  if (current.user.role !== 'admin') return sendError(response, 403, 'An administrator account is required')
   const change = await readJsonBody(request).catch(() => null)
   const write = materialCatalogueWrites.catch(() => undefined).then(async () => {
     const [layout, objectLayout, bundled] = await Promise.all([readMaterialCatalogue(), readCatalogueLayout(), getBundledCatalogueMaterials()])
@@ -1179,33 +1110,47 @@ async function handleMaterialCatalogueUpdate(request, response) {
 async function handleCatalogueUpdate(request, response) {
   const current = await getCurrentUser(request)
   if (!current) return sendError(response, 401, 'Not signed in')
-  if (current.user.role !== 'admin') return sendError(response, 403, 'An administrator account is required')
 
   const payload = await readJsonBody(request).catch(() => null)
   const entry = readObjectCatalogueEntry(payload?.entry)
   const id = payload?.id
   if (!isObjectCatalogueId(id) || !entry || !Object.keys(entry).length) return sendError(response, 400, 'Invalid catalogue change')
-  const publishedAsset = entry.published !== undefined && /^portal-(?:model|material)-([a-f\d]{32})$/.exec(id)
-  if (entry.published !== undefined && !publishedAsset) return sendError(response, 400, 'Invalid asset to publish')
-
-  const update = () => {
-    const write = catalogueWrites.catch(() => undefined).then(async () => {
-      const layout = await readCatalogueLayout()
-      layout[id] = { ...layout[id], ...entry }
-      const temporary = `${CATALOGUE_PATH}.${createId()}.tmp`
-      try {
-        await writeJson(temporary, layout)
-        await rename(temporary, CATALOGUE_PATH)
-      } finally { await rm(temporary, { force: true }) }
-      return layout[id]
-    })
-    catalogueWrites = write
-    return write
+  if (entry.published !== undefined) return sendError(response, 400, 'Use the public catalogue to publish a new item')
+  if (entry.model) {
+    const model = entry.model
+    const builders = { doorDesign: doorDefinition, windowDesign: windowDefinition, pictureFrameDesign: pictureFrameDefinition,
+      kitchenUnitDesign: kitchenUnitDefinition, stairDesign: stairDefinition }
+    const parts = Object.keys(builders).filter(key => model[key])
+    if (model.id !== id || typeof model.name !== 'string' || !model.name.trim() || model.name.length > 160 || parts.length !== 1)
+      return sendError(response, 400, 'Choose a valid catalogue object and name')
+    try {
+      const key = parts[0]
+      entry.model = builders[key](id, model.name, model[key])
+      if (key !== 'doorDesign' && JSON.stringify(model[key]).includes('"local-material-')) throw new Error('Choose catalogue materials for a public object.')
+    } catch (error) { return sendError(response, 400, error.message) }
   }
-  sendJson(response, 200, { entry: await (publishedAsset ? mutateAsset(publishedAsset[1], update) : update()) })
+
+  const write = catalogueWrites.catch(() => undefined).then(async () => {
+    const layout = await readCatalogueLayout()
+    if (entry.model?.doorDesign) {
+      try { await attachDoorFinishes(entry.model, payload.finishes, layout[id]?.model, STORAGE_DIR) }
+      catch (error) { return { error: error.message } }
+    }
+    layout[id] = { ...layout[id], ...entry }
+    const temporary = `${CATALOGUE_PATH}.${createId()}.tmp`
+    try {
+      await writeJson(temporary, layout)
+      await rename(temporary, CATALOGUE_PATH)
+    } finally { await rm(temporary, { force: true }) }
+    return layout[id]
+  })
+  catalogueWrites = write
+  const result = await write
+  if (result.error) return sendError(response, 400, result.error)
+  sendJson(response, 200, { entry: result })
 }
 
-// Approval and manufacturer changes to the same upload must see the latest role restrictions.
+// Serialize concurrent edits to the same public material.
 async function mutateAsset(id, operation) {
   const task = (assetMutations.get(id) ?? Promise.resolve()).catch(() => undefined).then(operation)
   assetMutations.set(id, task)
@@ -1213,16 +1158,12 @@ async function mutateAsset(id, operation) {
   finally { if (assetMutations.get(id) === task) assetMutations.delete(id) }
 }
 
-async function mayEditAsset(current, asset, response) {
-  if (current.user.role === 'admin' || !isPublishedAsset(asset, await readCatalogueLayout())) return true
-  sendError(response, 403, 'Only an administrator can change a published asset')
-  return false
-}
-
 async function handleEditPublicMaterial(request, response, materialId) {
   const current = await getCurrentUser(request)
-  if (!current) return sendError(response, 401, 'Not signed in')
-  if (current.user.role !== 'admin') return sendError(response, 403, 'An administrator account is required')
+  if (!current) {
+    await readRequestBody(request, { discard: true })
+    return sendError(response, 401, 'Not signed in')
+  }
   const uploadedId = /^portal-material-([a-f\d]{32})$/.exec(materialId)?.[1]
   const bundled = uploadedId ? undefined : (await getBundledCatalogueMaterials()).find(material => material.id === materialId)
   if (!uploadedId && !bundled) return sendError(response, 404, 'That public material is no longer available')
@@ -1247,7 +1188,7 @@ async function handleEditPublicMaterial(request, response, materialId) {
     let asset, assetDir
     if (bundled) {
       assetDir = safeStoragePath(BUNDLED_MATERIAL_OWNER.slug, 'materials', assetId)
-      asset = await readJson(join(assetDir, 'metadata.json'), null) ?? {
+      asset = await readAssetMetadata(join(assetDir, 'metadata.json')) ?? {
         id: assetId, bundledMaterialId: materialId, manufacturer: BUNDLED_MATERIAL_OWNER,
         assetKind: 'material', published: true, files: [], createdAt: new Date().toISOString(),
         conversion: { status: 'complete', target: 'ktx2-2048' }, metadata: {},
@@ -1255,7 +1196,7 @@ async function handleEditPublicMaterial(request, response, materialId) {
     } else {
       for (const manufacturer of current.db.manufacturers) {
         const directory = safeStoragePath(manufacturer.slug, 'materials', assetId)
-        asset = await readJson(join(directory, 'metadata.json'), null)
+        asset = await readAssetMetadata(join(directory, 'metadata.json'))
         if (asset) { assetDir = directory; break }
       }
       if (asset?.assetKind !== 'material' || !isPublishedAsset(asset, await readCatalogueLayout())) {
@@ -1334,10 +1275,11 @@ async function handleUpload(request, response, publishingKind) {
   const current = await getCurrentUser(request)
 
   if (!current) {
+    // Drain the upload before sending the rejection so the proxy can finish writing.
+    await readRequestBody(request, { discard: true })
     sendError(response, 401, 'Not signed in')
     return
   }
-  if (publishingKind && current.user.role !== 'admin') return sendError(response, 403, 'An administrator account is required')
 
   const body = await readRequestBody(request)
   const { fields, files } = parseMultipart(request, body)
@@ -1358,28 +1300,16 @@ async function handleUpload(request, response, publishingKind) {
     try { catalogueFolder = normalizeMaterialFolder(fields.catalogueFolder) }
     catch (error) { return sendError(response, 400, error.message) }
   }
-  if (fields.assetKind === 'model' && current.user.role === 'admin' && Object.hasOwn(fields, 'catalogueFolder')) {
+  if (fields.assetKind === 'model' && Object.hasOwn(fields, 'catalogueFolder')) {
     const entry = readObjectCatalogueEntry({ folder: fields.catalogueFolder })
     if (!entry) return sendError(response, 400, 'Choose a valid catalogue folder')
     catalogueFolder = entry.folder
   }
   const assetKind = fields.assetKind === 'model' ? 'models' : 'materials'
-  let manufacturer =
-    current.user.role === 'admin'
-      ? fields.manufacturerId
-        ? current.db.manufacturers.find(
-            (candidate) => candidate.id === fields.manufacturerId,
-          )
-        : await getOrCreateAdminManufacturer(current.db)
-      : current.db.manufacturers.find(
-          (candidate) => candidate.id === current.user.manufacturerId,
-        )
-
-  if (!manufacturer) {
-    sendError(response, 400, 'Manufacturer is required')
-    return
+  if (assetKind === 'materials' && files.some(file => file.fieldName === 'displacement')) {
+    return sendError(response, 400, 'Displacement maps are no longer supported')
   }
-
+  const manufacturer = await getOrCreateAdminManufacturer(current.db)
   const assetId = createId()
   const assetDir = safeStoragePath(manufacturer.slug, assetKind, assetId)
   await mkdir(assetDir, { recursive: true })
@@ -1408,7 +1338,7 @@ async function handleUpload(request, response, publishingKind) {
       : null
   const metadata = {
     assetKind: metadataAssetKind,
-    published: current.user.role === 'admin',
+    published: true,
     category: fields.category ?? '',
     collection: fields.collection ?? '',
     conversion: {
@@ -1478,288 +1408,6 @@ async function handleUpload(request, response, publishingKind) {
   sendJson(response, 201, { asset: metadata })
 }
 
-async function handleProcessAsset(request, response, pathname) {
-  const current = await getCurrentUser(request)
-
-  if (!current) {
-    sendError(response, 401, 'Not signed in')
-    return
-  }
-
-  const [, , , , manufacturerSlug, kind, assetId] = pathname.split('/')
-  const manufacturer = current.db.manufacturers.find(
-    (candidate) => candidate.slug === manufacturerSlug,
-  )
-
-  if (!manufacturer) {
-    sendError(response, 404, 'Manufacturer was not found')
-    return
-  }
-
-  if (
-    current.user.role !== 'admin' &&
-    current.user.manufacturerId !== manufacturer.id
-  ) {
-    sendError(response, 403, 'You cannot process assets for this manufacturer')
-    return
-  }
-
-  if (!['materials', 'models'].includes(kind)) {
-    sendError(response, 400, 'Invalid asset kind')
-    return
-  }
-
-  const assetDir = safeStoragePath(manufacturerSlug, kind, assetId)
-  const metadataPath = join(assetDir, 'metadata.json')
-  const metadata = await readJson(metadataPath, null)
-
-  if (!metadata) {
-    sendError(response, 404, 'Asset was not found')
-    return
-  }
-  if (!await mayEditAsset(current, metadata, response)) return
-
-  if (kind === 'materials' && !hasMaterialTextureFiles(metadata)) {
-    metadata.processedFiles = []
-    metadata.conversion = {
-      ...metadata.conversion,
-      completedAt: new Date().toISOString(),
-      status: 'complete',
-    }
-    metadata.updatedAt = new Date().toISOString()
-    await writeJson(metadataPath, metadata)
-    sendJson(response, 200, { asset: metadata })
-    return
-  }
-
-  metadata.conversion = {
-    ...metadata.conversion,
-    queuedAt: new Date().toISOString(),
-    status: 'queued',
-  }
-  metadata.updatedAt = new Date().toISOString()
-  await writeJson(metadataPath, metadata)
-  if (kind === 'materials') {
-    queueMaterialProcessing(metadataPath, assetDir)
-  } else {
-    queueModelProcessing(metadataPath, assetDir)
-  }
-  sendJson(response, 202, { asset: metadata })
-}
-
-async function handleUpdateAsset(request, response, pathname) {
-  const current = await getCurrentUser(request)
-
-  if (!current) {
-    sendError(response, 401, 'Not signed in')
-    return
-  }
-
-  const [, , , , manufacturerSlug, kind, assetId] = pathname.split('/')
-  const manufacturer = current.db.manufacturers.find(
-    (candidate) => candidate.slug === manufacturerSlug,
-  )
-
-  if (!manufacturer) {
-    sendError(response, 404, 'Manufacturer was not found')
-    return
-  }
-
-  if (
-    current.user.role !== 'admin' &&
-    current.user.manufacturerId !== manufacturer.id
-  ) {
-    sendError(response, 403, 'You cannot modify assets for this manufacturer')
-    return
-  }
-
-  if (!['materials', 'models'].includes(kind)) {
-    sendError(response, 400, 'Invalid asset kind')
-    return
-  }
-
-  const assetDir = safeStoragePath(manufacturerSlug, kind, assetId)
-  const metadataPath = join(assetDir, 'metadata.json')
-  const metadata = await readJson(metadataPath, null)
-
-  if (!metadata) {
-    sendError(response, 404, 'Asset was not found')
-    return
-  }
-  if (!await mayEditAsset(current, metadata, response)) return
-
-  const body = await readRequestBody(request)
-  const { fields, files } = parseMultipart(request, body)
-  const expectedAssetKind = kind === 'models' ? 'model' : 'material'
-
-  if (fields.assetKind && fields.assetKind !== expectedAssetKind) {
-    sendError(response, 400, 'Asset kind cannot be changed')
-    return
-  }
-
-  const previousBaseColor = metadata.metadata?.baseColor
-  const replacementFields = new Set(files.map((file) => file.fieldName))
-  if (expectedAssetKind === 'model' && replacementFields.has('model')) {
-    replacementFields.add('generatedPreview')
-    await rm(join(assetDir, MODEL_THUMBNAIL), { force: true })
-  }
-  const retainedFiles = (metadata.files ?? []).filter(
-    (file) => !replacementFields.has(file.fieldName),
-  )
-  const storedFiles = []
-
-  for (const file of files) {
-    const extension = extname(file.filename).toLowerCase()
-    const safeName = `${slugify(file.fieldName)}${extension || '.bin'}`
-    const filePath = join(assetDir, safeName)
-    const previousFile = metadata.files?.find(
-      (candidate) => candidate.fieldName === file.fieldName,
-    )
-    const previousFileName = previousFile?.url.split('/').pop()
-
-    if (previousFileName && previousFileName !== safeName) {
-      await rm(join(assetDir, previousFileName), { force: true })
-    }
-
-    await writeFile(filePath, file.data)
-    storedFiles.push({
-      contentType: file.contentType,
-      fieldName: file.fieldName,
-      originalName: file.filename,
-      size: file.data.length,
-      url: publicAssetUrl(manufacturer.slug, kind, assetId, safeName),
-    })
-  }
-
-  metadata.category = fields.category ?? ''
-  metadata.collection = fields.collection ?? ''
-  metadata.files = [...retainedFiles, ...storedFiles]
-  const placement = getMultipartField(fields, 'placement', metadata.metadata?.placement)
-  metadata.metadata = {
-    ...metadata.metadata,
-    ...(expectedAssetKind === 'model' && Object.hasOwn(fields, 'brand') && { brand: fields.brand }),
-    ...getMaterialVariationMetadata(fields, metadata.metadata),
-    ...(expectedAssetKind === 'material' && getMaterialMappingFields(fields, metadata.metadata)),
-    baseColor: getMaterialBaseColorField(
-      fields,
-      metadata.metadata?.baseColor ?? '',
-    ),
-    colourFamily: fields.colourFamily ?? '',
-    depth: fields.depth ?? '',
-    doorLeafCount: fields.doorLeafCount === undefined ? metadata.metadata?.doorLeafCount ?? '' :
-      ['1', '2'].includes(fields.doorLeafCount) ? fields.doorLeafCount : '',
-    finish: fields.finish ?? '',
-    height: fields.height ?? '',
-    imageBasedLighting:
-      fields.imageBasedLighting ??
-      metadata.metadata?.imageBasedLighting ??
-      'false',
-    materialType: fields.materialType ?? '',
-    metalness: fields.pbrMetalness ??
-      getMultipartField(fields, 'metalness', metadata.metadata?.metalness ?? ''),
-    modelBehavior: fields.modelBehavior ?? '',
-    objectType: fields.objectType ?? '',
-    openingWidth: fields.openingWidth ?? '',
-    placement: ['floor', 'wall-mounted', 'ceiling-mounted'].includes(placement) ? placement : '',
-    productName: fields.productName ?? '',
-    productUrl: fields.productUrl ?? '',
-    realWorldHeightMeters: fields.realWorldHeightMeters ?? '',
-    realWorldWidthMeters: fields.realWorldWidthMeters ?? '',
-    roughness: fields.pbrRoughness ??
-      getMultipartField(fields, 'roughness', metadata.metadata?.roughness ?? ''),
-    sku: fields.sku ?? '',
-    tags: fields.tags ?? '',
-    width: fields.width ?? '',
-  }
-  metadata.updatedAt = new Date().toISOString()
-
-  if (files.length > 0) {
-    await rm(join(assetDir, 'processed'), { force: true, recursive: true })
-    metadata.processedFiles = []
-    metadata.conversion = {
-      ...metadata.conversion,
-      queuedAt: new Date().toISOString(),
-      status: 'queued',
-    }
-
-    if (expectedAssetKind === 'model' && replacementFields.has('model')) {
-      const modelFile = metadata.files.find((file) => file.fieldName === 'model')
-      metadata.inferredDimensions = modelFile
-        ? await inferModelDimensions(join(assetDir, modelFile.url.split('/').pop() ?? ''))
-        : null
-      metadata.materialNames = modelFile
-        ? await inferModelMaterialNames(join(assetDir, modelFile.url.split('/').pop() ?? '')) : []
-    }
-  }
-
-  if (expectedAssetKind === 'material' && !hasMaterialTextureFiles(metadata)) {
-    metadata.processedFiles = []
-    metadata.conversion = {
-      ...metadata.conversion,
-      completedAt: new Date().toISOString(),
-      status: 'complete',
-    }
-  }
-  if (expectedAssetKind === 'material' && (!metadata.previewUrl || replacementFields.has('baseColor') ||
-    metadata.metadata.baseColor !== previousBaseColor)) {
-    metadata.previewUrl = await createMaterialThumbnail(metadata, assetDir)
-  }
-
-  await writeJson(metadataPath, metadata)
-
-  if (files.length > 0) {
-    if (expectedAssetKind === 'material' && hasMaterialTextureFiles(metadata)) {
-      queueMaterialProcessing(metadataPath, assetDir)
-    } else if (expectedAssetKind === 'model') {
-      queueModelProcessing(metadataPath, assetDir)
-    }
-  }
-
-  sendJson(response, 200, { asset: metadata })
-}
-
-async function handleDeleteAsset(request, response, pathname) {
-  const current = await getCurrentUser(request)
-
-  if (!current) {
-    sendError(response, 401, 'Not signed in')
-    return
-  }
-
-  const [, , , , manufacturerSlug, kind, assetId] = pathname.split('/')
-  const manufacturer = current.db.manufacturers.find(
-    (candidate) => candidate.slug === manufacturerSlug,
-  )
-
-  if (!manufacturer) {
-    sendError(response, 404, 'Manufacturer was not found')
-    return
-  }
-
-  if (
-    current.user.role !== 'admin' &&
-    current.user.manufacturerId !== manufacturer.id
-  ) {
-    sendError(response, 403, 'You cannot delete assets for this manufacturer')
-    return
-  }
-
-  if (!['materials', 'models'].includes(kind)) {
-    sendError(response, 400, 'Invalid asset kind')
-    return
-  }
-
-  const assetDir = safeStoragePath(manufacturerSlug, kind, assetId)
-  const metadata = await readJson(join(assetDir, 'metadata.json'), null)
-  if (!metadata) return sendError(response, 404, 'Asset was not found')
-  if (!await mayEditAsset(current, metadata, response)) return
-  await rm(assetDir, {
-    force: true,
-    recursive: true,
-  })
-  sendJson(response, 200, { deleted: true })
-}
-
 async function serveStoredAsset(request, response, pathname) {
   const relativePath = decodeURIComponent(pathname.replace(/^\/manufacturer-assets\//, ''))
   const target = safeStoragePath(...relativePath.split('/'))
@@ -1797,11 +1445,6 @@ async function route(request, response) {
       return
     }
 
-    if (request.method === 'POST' && pathname === '/api/portal/signup') {
-      await handleSignup(request, response)
-      return
-    }
-
     if (request.method === 'POST' && pathname === '/api/portal/login') {
       await handleLogin(request, response)
       return
@@ -1809,11 +1452,6 @@ async function route(request, response) {
 
     if (request.method === 'GET' && pathname === '/api/portal/session') {
       await handleSession(request, response)
-      return
-    }
-
-    if (request.method === 'GET' && pathname === '/api/portal/assets') {
-      await handleListAssets(request, response)
       return
     }
 
@@ -1829,11 +1467,6 @@ async function route(request, response) {
 
     if (request.method === 'PATCH' && pathname === '/api/portal/material-catalogue') {
       await handleMaterialCatalogueUpdate(request, response)
-      return
-    }
-
-    if (request.method === 'POST' && pathname === '/api/portal/assets') {
-      await handleUpload(request, response)
       return
     }
 
@@ -1853,24 +1486,6 @@ async function route(request, response) {
       return
     }
 
-    if (request.method === 'PATCH' && pathname.startsWith('/api/portal/assets/')) {
-      await mutateAsset(pathname.split('/')[6], () => handleUpdateAsset(request, response, pathname))
-      return
-    }
-
-    if (
-      request.method === 'POST' &&
-      pathname.startsWith('/api/portal/process/')
-    ) {
-      await mutateAsset(pathname.split('/')[6], () => handleProcessAsset(request, response, pathname))
-      return
-    }
-
-    if (request.method === 'DELETE' && pathname.startsWith('/api/portal/assets/')) {
-      await mutateAsset(pathname.split('/')[6], () => handleDeleteAsset(request, response, pathname))
-      return
-    }
-
     if (request.method === 'GET' && pathname.startsWith('/manufacturer-assets/')) {
       await serveStoredAsset(request, response, pathname)
       return
@@ -1878,6 +1493,11 @@ async function route(request, response) {
 
     sendError(response, 404, 'Not found')
   } catch (error) {
+    if (error instanceof UploadTooLargeError) {
+      response.setHeader('Connection', 'close')
+      sendError(response, 413, error.message)
+      return
+    }
     sendError(response, 500, error instanceof Error ? error.message : String(error))
   }
 }

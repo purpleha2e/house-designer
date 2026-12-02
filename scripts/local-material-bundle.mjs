@@ -2,18 +2,17 @@ import { createHash } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { convertMaterialTextureToKtx2 } from '../server/material-conversion-worker.mjs'
-import { materialMapSlots, validateLocalMaterial } from '../src/materials/localMaterials.ts'
+import { materialMapSlots, readLocalMaterial } from '../src/materials/localMaterials.ts'
 
 const signature = Buffer.from([0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a])
 
 /** Reuse the established KTX2 encoder; never put editable source images in the tour. */
 export async function bundleLocalMaterialTextures(materials, publicDir, cacheDir) {
-  const bundled = structuredClone(materials)
+  const bundled = structuredClone(materials.map(readLocalMaterial))
   if (!bundled.length) return bundled
   await mkdir(cacheDir, { recursive: true })
   await mkdir(join(publicDir, 'local-materials'), { recursive: true })
   for (const material of bundled) {
-    validateLocalMaterial(material)
     for (const { key } of materialMapSlots) {
       const url = material.pbr[key]
       if (!url) continue

@@ -103,7 +103,7 @@ export async function createPublicMaterialUpload(material: SurfaceMaterialProduc
   if (material.tags?.length) form.set('tags', material.tags.join(', '))
   if (material.pbr.roughness !== undefined) form.set('pbrRoughness', String(material.pbr.roughness))
   if (material.pbr.metalness !== undefined) form.set('pbrMetalness', String(material.pbr.metalness))
-  for (const key of ['normalStrength', 'normalFlipY', 'displacementScale', 'realWorldHeightMeters', 'realWorldWidthMeters',
+  for (const key of ['normalStrength', 'normalFlipY', 'roughnessInvert', 'realWorldHeightMeters', 'realWorldWidthMeters',
     'repeatX', 'repeatY', 'rotation', 'imageBasedLighting'] as const) {
     const value = material.pbr[key]
     if (value !== undefined) form.set(key, String(value))
@@ -112,9 +112,14 @@ export async function createPublicMaterialUpload(material: SurfaceMaterialProduc
   for (const { field, key } of materialMapSlots) {
     const url = pbr[key]
     if (!url) continue
-    const image = await (await fetch(url)).blob()
-    const extension = image.type === 'image/jpeg' ? 'jpg' : image.type.slice('image/'.length)
-    form.append(field, image, `${field}.${extension}`)
+    // Validation guarantees an embedded base64 image. Decode its bytes directly.
+    const comma = url.indexOf(',')
+    const type = url.slice('data:'.length, url.indexOf(';'))
+    const decoded = atob(url.slice(comma + 1))
+    const bytes = new Uint8Array(decoded.length)
+    for (let index = 0; index < decoded.length; index++) bytes[index] = decoded.charCodeAt(index)
+    const extension = type === 'image/jpeg' ? 'jpg' : type.slice('image/'.length)
+    form.append(field, new Blob([bytes], { type }), `${field}.${extension}`)
   }
   return form
 }

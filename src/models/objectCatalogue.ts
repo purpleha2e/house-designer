@@ -1,6 +1,6 @@
 import type { ModelDefinition } from './modelLibrary'
 
-export type ObjectCatalogueEntry = { folder?: string; removed?: boolean; published?: boolean }
+export type ObjectCatalogueEntry = { folder?: string; removed?: boolean; published?: boolean; name?: string; tags?: string[]; model?: ModelDefinition }
 export type ObjectCatalogue = Record<string, ObjectCatalogueEntry>
 
 export const objectBuilderOptions = [
@@ -14,6 +14,8 @@ export const objectBuilderOptions = [
 export type ObjectBuilderType = typeof objectBuilderOptions[number]['type']
 export const personalCatalogueKey = 'houseDesignerPersonalObjectCatalogue'
 export const localModelIdPrefix = 'local-model-'
+export const catalogueDesignPrefix = 'portal-model-built-'
+export const catalogueFinishPrefix = 'object-finish-'
 
 export function getModelBuilderType(model?: ModelDefinition): ObjectBuilderType | undefined {
   if (model?.windowDesign) return 'windows'
@@ -29,12 +31,16 @@ export function normalizeObjectFolder(value: string) {
 
 export function readObjectCatalogueEntry(value: unknown): ObjectCatalogueEntry | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const { folder, removed, published } = value as ObjectCatalogueEntry
+  const { folder, removed, published, name, tags, model } = value as ObjectCatalogueEntry
   if ((folder !== undefined && (typeof folder !== 'string' || folder.length > 240)) ||
+    (name !== undefined && (typeof name !== 'string' || !name.trim() || name.length > 160)) ||
+    (tags !== undefined && (!Array.isArray(tags) || tags.length > 50 || tags.some(tag => typeof tag !== 'string' || !tag.trim() || tag.length > 100))) ||
+    (model !== undefined && (!model || typeof model !== 'object' || typeof model.id !== 'string' || !model.id.startsWith(catalogueDesignPrefix))) ||
     (removed !== undefined && typeof removed !== 'boolean') ||
     (published !== undefined && typeof published !== 'boolean')) return undefined
   return { ...(folder !== undefined && { folder: normalizeObjectFolder(folder) }),
-    ...(removed !== undefined && { removed }), ...(published !== undefined && { published }) }
+    ...(removed !== undefined && { removed }), ...(published !== undefined && { published }),
+    ...(name !== undefined && { name: name.trim() }), ...(tags && { tags: tags.map(tag => tag.trim()) }), ...(model && { model }) }
 }
 
 export function readObjectCatalogue(value: unknown): ObjectCatalogue {

@@ -191,6 +191,57 @@ export function linkSavedBayWindows(floor: FloorLevel, definitions: ReadonlyMap<
     ? { ...model, bayWindow: linked.get(model.id) } : model) } : floor
 }
 
+/** Repair stale frame widths only when the saved cutout and attachment still match the wall fit. */
+export function repairSavedBayFaceWidths(floors: FloorLevel[], definitions: ReadonlyMap<string, ModelDefinition>) {
+  const uses = new Map<string, number>()
+  for (const { models } of floors) for (const model of models) {
+    uses.set(model.modelId, (uses.get(model.modelId) ?? 0) + 1)
+  }
+  const repaired: ModelDefinition[] = []
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-6
+  for (const floor of floors) {
+    const groups = new Map<string, PlacedModel[]>()
+    for (const model of floor.models) {
+      if (!model.bayWindow || !model.wallOpeningFit) continue
+      const id = model.bayWindow.id
+      const group = groups.get(id)
+      if (group) group.push(model)
+      else groups.set(id, [model])
+    }
+    for (const parts of groups.values()) {
+      const centre = parts.find(part => part.bayWindow?.face === 'centre')
+      if (parts.length !== 3 || !centre?.wallAttachment || !centre.bayWindow) continue
+      const variety = definitions.get(centre.bayWindow.varietyId)?.windowDesign
+      if (!variety || !hasJoinedBayCorners(variety)) continue
+      const walls = clearFittedBayOpenings(floor.walls, new Set(parts.map(part => part.id)))
+      const fit = fitBayWindowToWalls({ ...variety, baySillHeight: centre.wallOpeningBottom ?? variety.baySillHeight },
+        walls, centre.wallAttachment.wallId)
+      for (const face of fit ?? []) {
+        const model = parts.find(part => part.bayWindow?.face === face.face)
+        const attachment = model?.wallAttachment
+        const opening = model?.wallOpeningFit
+        if (!model || !attachment || !opening || uses.get(model.modelId) !== 1 ||
+          model.scale !== 1 || (model.widthScale ?? 1) !== 1 || (model.depthScale ?? 1) !== 1 || model.flipped || model.mirrored ||
+          attachment.wallId !== face.wallAttachment.wallId || attachment.side !== face.wallAttachment.side ||
+          !near(attachment.offset, face.wallAttachment.offset) || !near(opening.width, face.opening.width) ||
+          !near(opening.centerOffset, face.opening.centerOffset) || opening.junctions.start !== face.opening.junctions?.start ||
+          opening.junctions.end !== face.opening.junctions?.end) continue
+        const definition = definitions.get(model.modelId)
+        const design = definition?.windowDesign
+        if (!definition || !design?.frameMitres || near(design.width, face.design.width) ||
+          !near(design.depth, face.design.depth) || !near(design.height, face.design.height) ||
+          !near(design.frameMitres.left ?? 0, face.design.frameMitres?.left ?? 0) ||
+          !near(design.frameMitres.right ?? 0, face.design.frameMitres?.right ?? 0)) continue
+        const corrected = { ...design, width: face.design.width }
+        if (!validateWindowDesign(corrected)) {
+          repaired.push({ ...definition, ...windowDefinition(definition.id, definition.name, corrected) })
+        }
+      }
+    }
+  }
+  return repaired
+}
+
 export function refitBayVariety(floor: FloorLevel, variety: ModelDefinition, createId: () => string) {
   const groups = new Map<string, PlacedModel[]>()
   for (const model of floor.models) {

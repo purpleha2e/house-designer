@@ -1,15 +1,15 @@
 import { ObjectPreviewLighting } from './ObjectPreviewLighting'
-import { Component, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, useState } from 'react'
+import { Component, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { Html, OrbitControls, useGLTF } from '@react-three/drei'
-import { ACESFilmicToneMapping, Box3, InstancedMesh, Mesh, Sphere, Vector3, type Group, type Material, type Texture } from 'three'
+import { ACESFilmicToneMapping, Box3, InstancedMesh, Mesh, Sphere, Vector3, type Group, type Material } from 'three'
 import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { getDoorMaterialIds } from '../doorDesign'
 import { getModelAssetUrl, isBundledWindow, type ModelDefinition } from '../models/modelLibrary'
 import { CatalogueWindowSills } from './CatalogueWindowSills'
 import { CatalogueWindowGlazing } from './CatalogueWindowGlazing'
 import { getSharedSurfaceKtx2Loader } from '../materials/surfaceKtx2Loader'
-import { createStudioEnvironment } from '../materials/studioEnvironment'
+import { StudioPreviewEnvironment } from './StudioPreviewEnvironment'
 import { applyImportedPbrEnvironment, normalizeImportedPbrMaterial } from '../importedPbrMaterials'
 import { PbrEnvironmentContext } from '../pbrEnvironmentContext'
 import { DoorMesh } from './DoorMesh'
@@ -125,22 +125,6 @@ function ImportedPreview({ url, windowSills, onGeometry }: { url: string; window
     {sillBounds && <CatalogueWindowSills bounds={sillBounds} />}</FitPreview>
 }
 
-function ObjectPreviewEnvironment({ children }: { children: (ready: boolean) => ReactNode }) {
-  const { gl, invalidate } = useThree()
-  const [map, setMap] = useState<Texture | null>(null)
-  useEffect(() => {
-    let target: ReturnType<typeof createStudioEnvironment> | undefined
-    const timer = window.setTimeout(() => {
-      target = createStudioEnvironment(gl)
-      setMap(target.texture)
-      invalidate()
-    }, 0)
-    return () => { window.clearTimeout(timer); target?.dispose() }
-  }, [gl, invalidate])
-  const environment = useMemo(() => ({ map, intensity: .65 }), [map])
-  return <PbrEnvironmentContext.Provider value={environment}>{children(!!map)}</PbrEnvironmentContext.Provider>
-}
-
 function BuiltObjectPreview({ model }: { model: ModelDefinition }) {
   const { doorDesign, kitchenUnitDesign, pictureFrameDesign, stairDesign, windowDesign } = model
   if (doorDesign) return <DoorMesh design={doorDesign} wallThickness={.15}>
@@ -183,7 +167,7 @@ export function ObjectPreview({ model, modelAssetVersion, onThumbnail, onGeometr
         gl={{ toneMapping: ACESFilmicToneMapping }} fallback={fallback}>
         <color attach="background" args={['#242c38']} />
         <ObjectPreviewLighting />
-        <ObjectPreviewEnvironment>{ready =>
+        <StudioPreviewEnvironment intensity={.65}>{ready =>
           <Suspense fallback={<Html center><div className="object-preview-status" role="status">
             {model.previewUrl && <img src={model.previewUrl} alt="" width={144} height={144} />}
             <span>Loading 3D preview…</span>
@@ -193,7 +177,7 @@ export function ObjectPreview({ model, modelAssetVersion, onThumbnail, onGeometr
               <BuiltObjectPreview model={model} />
             </FitPreview>}
           </Suspense>}
-        </ObjectPreviewEnvironment>
+        </StudioPreviewEnvironment>
         <OrbitControls makeDefault enablePan={false} enableDamping={false} minDistance={1.4} maxDistance={5} />
       </Canvas>
     </PreviewBoundary>

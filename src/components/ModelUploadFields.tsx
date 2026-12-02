@@ -9,11 +9,10 @@ const objectTypes = [
   ['structural', 'Structural'], ['other', 'Other'],
 ] as const
 
-export function ModelUploadFields({ metadata, setMetadata, brands, editing, personal }: {
+export function ModelUploadFields({ metadata, setMetadata, brands, personal }: {
   metadata: Record<string, string>
   setMetadata: Dispatch<SetStateAction<Record<string, string>>>
   brands: string[]
-  editing?: boolean
   personal?: boolean
 }) {
   const setField = (key: string, value: string) => setMetadata(current => ({ ...current, [key]: value }))
@@ -62,7 +61,7 @@ export function ModelUploadFields({ metadata, setMetadata, brands, editing, pers
       {textField('productUrl', 'Product URL')}
     </div>
     <div className="portal-file-grid">
-      <label>Model file<input name="model" required={!editing} type="file" accept={personal ? '.glb,.gltf' : '.glb,.gltf,.fbx,.obj'} /></label>
+      <label>Model file<input name="model" required type="file" accept={personal ? '.glb,.gltf' : '.glb,.gltf,.fbx,.obj'} /></label>
       {!personal && <label>Texture archive<input name="textures" type="file" accept=".zip,image/*,.ktx2" /></label>}
       <label>Preview<input name="preview" type="file" accept="image/*" /></label>
     </div>

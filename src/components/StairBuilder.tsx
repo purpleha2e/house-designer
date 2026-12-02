@@ -1,5 +1,6 @@
 import { ObjectPreviewLighting } from './ObjectPreviewLighting'
 import { useEffect, useRef, useState } from 'react'
+import { BuilderSaveActions } from './ObjectBuilder'
 import { Canvas, useThree } from '@react-three/fiber'
 import { Bounds, OrbitControls, useBounds } from '@react-three/drei'
 import type { Object3D } from 'three'
@@ -93,7 +94,8 @@ export function StairBuilder({ definition, placement, instanceCount, floorRise, 
   const setFinish = (patch: Partial<typeof finish>) => update({ finishes: { ...design.finishes, [part]: { ...finish, ...patch } } })
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
-    dialog.current?.focus()
+    const initialFocus = dialog.current?.querySelector<HTMLButtonElement>('[data-default-save]:enabled') ?? dialog.current
+    initialFocus?.focus()
     return () => previous?.focus()
   }, [])
   const commit = async (copy: boolean, place: boolean) => {
@@ -286,8 +288,8 @@ export function StairBuilder({ definition, placement, instanceCount, floorRise, 
           finally { setBusy(false); setExporting(false) }
         }}>Download GLB</button>
           {definition && <button type="button" disabled={busy || !!validation || !name.trim()} onClick={() => void commit(true, false)}>Save as new variety</button>}
-          <button type="button" disabled={busy || !!validation || !name.trim()} onClick={() => void commit(false, false)}>{definition ? 'Save variety' : 'Save to My stairs'}</button>
-          <button type="button" className="primary" disabled={busy || !!validation || !name.trim()} onClick={() => void commit(false, true)}>Save &amp; place</button></div></footer>
+          <BuilderSaveActions editing={!!definition} saveLabel={definition ? 'Save' : 'Save to My stairs'}
+            disabled={busy || !!validation || !name.trim()} onSave={place => commit(false, place)} /></div></footer>
     </section>
   </div>
 }

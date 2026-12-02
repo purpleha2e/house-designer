@@ -1,5 +1,6 @@
 import { ObjectPreviewLighting } from './ObjectPreviewLighting'
 import { useEffect, useRef, useState } from 'react'
+import { BuilderSaveActions } from './ObjectBuilder'
 import { Canvas } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
 import type { ModelDefinition } from '../models/modelLibrary'
@@ -72,7 +73,8 @@ export function WindowBuilder({ definition, instanceCount, materials, onClose, o
     layout: updateWindowSection(design.layout, selected, callback) })
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
-    dialogRef.current?.focus()
+    const initialFocus = dialogRef.current?.querySelector<HTMLButtonElement>('[data-default-save]:enabled') ?? dialogRef.current
+    initialFocus?.focus()
     return () => previous?.focus()
   }, [])
   const commit = async (copy: boolean, place: boolean) => {
@@ -342,7 +344,7 @@ export function WindowBuilder({ definition, instanceCount, materials, onClose, o
       <footer><div role="status" className={validation||error?'window-builder-error':''}>{error||validation||(busy?'Saving your window…':`${paneCount} ${paneCount === 1 ? 'pane' : 'panes'} · Saved locally on this browser and in your house file`)}</div>
         <div className="window-builder-actions"><button type="button" disabled={busy||!!validation} onClick={async()=>{try{await downloadWindowGlb(design,name)}catch(e){setError(String(e))}}}>Download GLB</button>
           {definition?<button type="button" disabled={busy||!!validation||!name.trim()} onClick={()=>void commit(true,false)}>Save as new variety</button>:null}
-          <button type="button" disabled={busy||!!validation||!name.trim()} onClick={()=>void commit(false,false)}>{definition?'Save variety':'Save to My windows'}</button>
-          <button type="button" className="primary" disabled={busy||!!validation||!name.trim()} onClick={()=>void commit(false,true)}>Save &amp; place</button></div></footer>
+          <BuilderSaveActions editing={!!definition} saveLabel={definition ? 'Save' : 'Save to My windows'}
+            disabled={busy || !!validation || !name.trim()} onSave={place => commit(false, place)} /></div></footer>
     </section></div>
 }

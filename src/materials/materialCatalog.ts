@@ -67,9 +67,6 @@ function resolveMaterialTextureUrls(
       baseColorTextureUrl: resolveMaterialTextureUrl(
         material.pbr.baseColorTextureUrl,
       ),
-      displacementTextureUrl: resolveMaterialTextureUrl(
-        material.pbr.displacementTextureUrl,
-      ),
       metalnessTextureUrl: resolveMaterialTextureUrl(
         material.pbr.metalnessTextureUrl,
       ),

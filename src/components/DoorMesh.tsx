@@ -1,6 +1,8 @@
-import { useLayoutEffect, useMemo, useRef } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
-import type { Scene } from 'three'
+import { Mesh, MeshPhysicalMaterial, type Scene } from 'three'
+import { applyImportedPbrEnvironment } from '../importedPbrMaterials'
+import { PbrEnvironmentContext } from '../pbrEnvironmentContext'
 import { normalizeDoorAngles, type DoorAngles, type DoorDesign } from '../doorDesign'
 import { createDoorGeometry, setDoorLeafAngles } from '../doorGeometry'
 import { ParametricObjectMesh, type ParametricObjectMeshProps } from './ParametricObjectMesh'
@@ -17,6 +19,20 @@ export function DoorMesh({ design, wallThickness, depthScale, angles, ...props }
 }) {
   const group = useMemo(() => createDoorGeometry(design, wallThickness, depthScale), [design, wallThickness, depthScale])
   const { invalidate, scene } = useThree()
+  const { map, intensity } = useContext(PbrEnvironmentContext)
+  const hardware = useMemo(() => {
+    const materials = new Set<MeshPhysicalMaterial>()
+    group.traverse(child => {
+      if (child instanceof Mesh && child.material instanceof MeshPhysicalMaterial && child.material.userData.doorHardware)
+        materials.add(child.material)
+    })
+    return materials
+  }, [group])
+  useEffect(() => {
+    for (const material of hardware) {
+      if (!material.userData.houseDesignerSurfaceMaterialOverride && applyImportedPbrEnvironment(material, map, intensity)) invalidate()
+    }
+  }, [hardware, map, intensity, invalidate])
   const [left, right] = normalizeDoorAngles(angles)
   const pose = useRef<DoorAngles>([left, right])
   const target = useRef<DoorAngles>([left, right])

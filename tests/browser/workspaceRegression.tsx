@@ -12,7 +12,7 @@ export function Harness() {
     <button type="button" aria-label="Project menu" onClick={() => setMenu(value => !value)}>Project menu</button>
     <p>The editor remains available without signing in.</p>
     {menu && <Toolbar onClose={() => setMenu(false)} isEngineConsoleOpen={false} onEngineConsoleOpenChange={noop}
-      onNewProject={noop} onLoadProject={noop} onSaveProject={noop} onOpenManufacturerPortal={noop}
+      onNewProject={noop} onLoadProject={noop} onSaveProject={noop}
       onSaveToDevice={noop} onSaveToCloud={noop} canSave={false} isSaving={false}
       onOpenMaterialEditor={noop} onOpenAccount={() => setAccount(true)} />}
     {account && <AccountDialog onClose={() => setAccount(false)} />}

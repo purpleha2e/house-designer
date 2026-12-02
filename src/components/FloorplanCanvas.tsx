@@ -3483,7 +3483,7 @@ function AssistantPlanOverlay({ proposal, floor, scale, originalWalls, stair, mo
             x={position.x} y={position.y} rotation={(owner?.rotation ?? angle) * 180 / Math.PI + (owner?.flipped ? 180 : 0)}
             scaleX={owner?.mirrored ? -1 : 1}>
             <DoorPlanSymbol width={width} wallThickness={depth} leafCount={definition ? getDoorLeafCount(definition) : 1}
-              selected={newDoor} garage={!!definition?.doorDesign?.garage} bifold={!!definition?.windowDesign?.bifold} />
+              selected={newDoor} design={definition?.doorDesign} garage={!!definition?.doorDesign?.garage} bifold={!!definition?.windowDesign?.bifold} />
           </Group>
         }
         const newWindow = newWindows.has(opening.id)
@@ -6048,7 +6048,7 @@ export function FloorplanCanvas({
             <DoorPlanSymbol width={(doorMax - doorMin) * METERS_TO_PIXELS}
               wallThickness={(doorWall?.thickness ?? 0.13) * METERS_TO_PIXELS}
               leafCount={getDoorLeafCount(modelDefinition)} selected={isSelectedModel}
-              garage={!!modelDefinition.doorDesign?.garage} bifold={!!modelDefinition.windowDesign?.bifold}
+              design={modelDefinition.doorDesign} garage={!!modelDefinition.doorDesign?.garage} bifold={!!modelDefinition.windowDesign?.bifold}
               {...(modelDefinition.doorDesign && { angles: normalizeDoorAngles(model.doorLeafAngles),
                 hingeSide: getDoorHingeSide(modelDefinition.doorDesign, 0),
                 swingDirection: modelDefinition.doorDesign.swing === 'front' ? 1 : -1 })} />
@@ -7820,7 +7820,7 @@ export function FloorplanCanvas({
                     width={(placementModel.openingWidth ?? placementModel.width) * METERS_TO_PIXELS}
                     wallThickness={(activeFloor.walls.find(wall => wall.id === modelPlacementPreview.wallAttachment?.wallId)?.thickness ?? 0.13) * METERS_TO_PIXELS}
                     leafCount={getDoorLeafCount(placementModel)} garage={!!placementModel.doorDesign?.garage}
-                    bifold={!!placementModel.windowDesign?.bifold} selected /> : <><Rect
+                    design={placementModel.doorDesign} bifold={!!placementModel.windowDesign?.bifold} selected /> : <><Rect
                     x={-width / 2}
                     y={placementModel.roofMount === 'dormer' ? -depth : -depth / 2}
                     width={width}

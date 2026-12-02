@@ -123,7 +123,7 @@ export type SurfaceMaterialVariation = {
 }
 
 export type SurfaceMaterialMapKey = 'baseColorTextureUrl' | 'normalTextureUrl' | 'roughnessTextureUrl' |
-  'metalnessTextureUrl' | 'ambientOcclusionTextureUrl' | 'displacementTextureUrl'
+  'metalnessTextureUrl' | 'ambientOcclusionTextureUrl'
 
 export type SurfaceMaterialPbr = {
   /** Source-image hashes keep saved lighting portable across texture compression. */
@@ -132,8 +132,6 @@ export type SurfaceMaterialPbr = {
   ambientOcclusionTextureUrl?: string
   baseColor?: string
   baseColorTextureUrl?: string
-  displacementScale?: number
-  displacementTextureUrl?: string
   imageBasedLighting?: boolean
   metalness?: number
   metalnessTextureUrl?: string
@@ -146,6 +144,7 @@ export type SurfaceMaterialPbr = {
   repeatY?: number
   rotation?: number
   roughness?: number
+  roughnessInvert?: boolean
   roughnessTextureUrl?: string
 }
 

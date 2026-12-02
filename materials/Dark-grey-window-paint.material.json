@@ -1,0 +1,19 @@
+{
+  "id": "local-material-aa162c61-607f-474c-a4a7-fbaeb1b91967",
+  "manufacturer": "My materials",
+  "folder": "Paint",
+  "productName": "Dark grey window paint",
+  "category": "wall-covering",
+  "collection": "Local library",
+  "pbr": {
+    "baseColor": "#474747",
+    "roughness": 0.63,
+    "metalness": 0,
+    "normalStrength": 1,
+    "realWorldWidthMeters": 1,
+    "realWorldHeightMeters": 1,
+    "imageBasedLighting": true,
+    "textureSourceHashes": {}
+  },
+  "maxTextureSize": 1024
+}

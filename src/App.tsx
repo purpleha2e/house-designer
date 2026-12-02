@@ -35,7 +35,6 @@ import { DesignAssistant } from './components/DesignAssistant'
 import { makeSceneSource } from './assistant/scene'
 import { isFloorPlanImportModel } from './assistant/floorPlanOpeningDefaults.ts'
 import { materializeProposalFloors, type DesignOption, type DesignProposal, type FloorEdits } from './assistant/proposal'
-import { ManufacturerPortal } from './components/ManufacturerPortal'
 import { MaterialEditor } from './components/MaterialEditor'
 import { PortalAccountDialog } from './components/PortalAccountDialog'
 import { usePortalSession } from './components/usePortalSession'
@@ -43,18 +42,20 @@ import { MaterialCatalogueContext } from './materials/materialCatalogueContext'
 import { emptyMaterialCatalogue, type MaterialCatalogueChange, type MaterialCatalogueLayout } from './materials/materialCatalogueLayout'
 import { AccountDialog } from './components/AccountDialog'
 import { workspaceClient } from './workspace/workspaceClient'
-import { collectLocalMaterialDefinitions, loadLocalMaterials, saveLocalMaterial, validateLocalMaterial } from './materials/localMaterials'
+import { collectLocalMaterialDefinitions, isLocalMaterial, loadLocalMaterials, readLocalMaterial, remapHouseMaterialReferences,
+  restoreHouseMaterials, saveLocalMaterial, subscribeLocalMaterials } from './materials/localMaterials'
 import { ModelSelector } from './components/ModelSelector'
+import { CatalogueBuilderContext } from './components/ObjectBuilder'
 import { WindowBuilder } from './components/WindowBuilder'
 import { StairBuilder } from './components/StairBuilder'
 import { portalRequest, readPortalToken, setPortalToken } from './assetPortalClient'
-import { getModelBuilderType, localModelIdPrefix, personalCatalogueKey, readObjectCatalogue, type ObjectBuilderType, type ObjectCatalogue,
+import { catalogueDesignPrefix, getModelBuilderType, localModelIdPrefix, personalCatalogueKey, readObjectCatalogue, type ObjectBuilderType, type ObjectCatalogue,
   type ObjectCatalogueEntry } from './models/objectCatalogue'
 import { PictureFrameBuilder } from './components/PictureFrameBuilder'
 import { KitchenUnitBuilder } from './components/KitchenUnitBuilder'
 import { DoorBuilder } from './components/DoorBuilder'
 import { GarageDoorBuilder } from './components/GarageDoorBuilder'
-import { validateDoorDesign } from './doorDesign'
+import { getDoorMaterialIds, validateDoorDesign } from './doorDesign'
 import { loadDoorLibrary, registerDoorModels, removeDoorsFromLibrary, saveDoorToLibrary } from './doorLibrary'
 import { validatePictureFrameDesign } from './pictureFrameDesign'
 import { validateKitchenUnitDesign } from './kitchenUnitDesign'
@@ -67,7 +68,7 @@ import { stairGeometryKey } from './stairGeometry'
 import { validateStairDesign } from './stairDesign'
 import { loadWindowLibrary, removeWindowsFromLibrary, saveWindowToLibrary } from './windowLibrary'
 import { isFittedBayWindow, scaleWindowDesign, validateWindowDesign } from './windowDesign'
-import { clearFittedBayOpenings, fitBayWindowToWalls, getBaySillRange, linkSavedBayWindows, makeFittedBayParts, refitBayVariety } from './bayWindowPlacement'
+import { clearFittedBayOpenings, fitBayWindowToWalls, getBaySillRange, linkSavedBayWindows, makeFittedBayParts, refitBayVariety, repairSavedBayFaceWidths } from './bayWindowPlacement'
 import { Toolbar } from './components/Toolbar'
 import { ThreeDView, clearThreeDModelAssetCaches } from './components/ThreeDView'
 import type {
@@ -105,6 +106,7 @@ import {
 import {
   isOpeningModel,
   getModelCatalogueFolder,
+  getModelLibraryRoot,
   type ModelLibraryRoot,
 } from './models/modelLibrarySections'
 import { addRecentObjectId, readRecentObjectIds, saveRecentObjectIds } from './models/objectBrowserPreferences'
@@ -483,9 +485,10 @@ function serializeSavedProject(project: SavedProject) {
 
 function getSavedProjectModelDefinitions(floors: FloorLevel[]) {
   const modelIds = new Set(
-    floors.flatMap((floor) => (floor.models ?? []).map((model) => model.modelId)),
+    floors.flatMap(floor => (floor.models ?? []).flatMap(model =>
+      [model.modelId, model.bayWindow?.varietyId, model.dormerWindowModelId].filter((id): id is string => !!id))),
   )
-  modelLibrary.filter(model => !isFloorPlanImportModel(model.id) &&
+  modelLibrary.filter(model => !model.id.startsWith(catalogueDesignPrefix) && !isFloorPlanImportModel(model.id) &&
     (model.windowDesign || model.doorDesign || model.stairDesign || model.pictureFrameDesign || model.kitchenUnitDesign))
     .forEach(model => modelIds.add(model.id))
 
@@ -521,8 +524,7 @@ function normalizeSunPosition(sunPosition?: SunPosition): SunPosition {
 
 function normalizeSavedProject(project: SavedProject) {
   if (Array.isArray(project.materialDefinitions)) {
-    project.materialDefinitions.forEach(validateLocalMaterial)
-    registerLocalSurfaceMaterials(project.materialDefinitions)
+    registerLocalSurfaceMaterials(project.materialDefinitions.map(readLocalMaterial))
   }
   if (Array.isArray(project.modelDefinitions)) {
     registerRuntimeModels(project.modelDefinitions)
@@ -530,7 +532,7 @@ function normalizeSavedProject(project: SavedProject) {
 
   // Light switches are authored state; GPU light/shadow budgets belong to the
   // renderer and must never switch lamps off in the saved project.
-  const floors = project.floors.map(normalizeLoadedFloor)
+  const floors = normalizeLoadedFloors(project.floors)
   const activeFloorId = floors.some((floor) => floor.id === project.activeFloorId)
     ? project.activeFloorId
     : floors[0].id
@@ -571,6 +573,13 @@ function normalizeLoadedFloor(input: FloorLevel): FloorLevel {
       id: createId(), name: `Room ${index + 1}`, signature: room.signature,
     })
   return { ...floor, rooms }
+}
+
+function normalizeLoadedFloors(inputs: FloorLevel[]) {
+  const floors = inputs.map(normalizeLoadedFloor)
+  const repaired = repairSavedBayFaceWidths(floors, modelsById)
+  if (repaired.length) registerWindowModels(repaired)
+  return floors
 }
 
 function createFallbackProject(): SavedProject {
@@ -759,14 +768,16 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const [splitPercent, setSplitPercent] = useState(50)
   const [isResizingSplit, setIsResizingSplit] = useState(false)
   const [isModelSelectorOpen, setIsModelSelectorOpen] = useState(false)
-  type BuilderRequest = { definition: ModelDefinition | null; folder?: string }
+  type BuilderRequest = { definition: ModelDefinition | null; folder?: string; catalogue?: boolean }
   const [windowBuilder, setWindowBuilder] = useState<(BuilderRequest & { fromPlacement?: true }) | null>(null)
   const [doorBuilder, setDoorBuilder] = useState<(BuilderRequest & { garage?: boolean }) | null>(null)
   const ActiveDoorBuilder = doorBuilder?.garage || doorBuilder?.definition?.doorDesign?.garage ? GarageDoorBuilder : DoorBuilder
   const [stairBuilder, setStairBuilder] = useState<(BuilderRequest & { placement?: { floorId: string; model: PlacedModel } }) | null>(null)
   const [pictureFrameBuilder, setPictureFrameBuilder] = useState<BuilderRequest | null>(null)
   const [kitchenUnitBuilder, setKitchenUnitBuilder] = useState<BuilderRequest | null>(null)
-  type ModelSelectorOptions = { folder?: string; focusOpenings?: boolean }
+  const objectBuilderOpen = Boolean(windowBuilder || doorBuilder || stairBuilder || pictureFrameBuilder || kitchenUnitBuilder)
+  const catalogueBuilder = !!(windowBuilder ?? doorBuilder ?? stairBuilder ?? pictureFrameBuilder ?? kitchenUnitBuilder)?.catalogue
+  type ModelSelectorOptions = { folder?: string }
   const [modelSelectorLocation, setModelSelectorLocation] =
     useState<{ root?: ModelLibraryRoot } & ModelSelectorOptions>({})
   const [recentObjectIds, setRecentObjectIds] = useState(readRecentObjectIds)
@@ -778,15 +789,11 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     catch { return {} }
   })
   const [pendingModelId, setPendingModelId] = useState<string | null>(null)
-  type PortalAssetKind = 'model' | 'material'
-  type PortalView = { type: 'account'; assetKind?: PortalAssetKind } | { type: 'assets'; assetKind: PortalAssetKind }
-  const [portalView, setPortalView] = useState<PortalView | null>(null)
-  const [materialEditorView, setMaterialEditorView] = useState<'personal' | { token: string } | null>(null)
+  const [catalogueAccountOpen, setCatalogueAccountOpen] = useState(false)
+  const [isMaterialEditorOpen, setIsMaterialEditorOpen] = useState(false)
   const { session: portalSession, checking: checkingPortal } = usePortalSession()
   const portalAdminToken = portalSession?.user.role === 'admin' ? portalSession.token : null
-  const objectBrowserVisible = isModelSelectorOpen && !portalView
-  const publicMaterialsOpen = !!portalAdminToken && typeof materialEditorView === 'object' && materialEditorView?.token === portalAdminToken
-  const isMaterialEditorOpen = materialEditorView === 'personal' || publicMaterialsOpen
+  const objectBrowserVisible = isModelSelectorOpen && !catalogueAccountOpen
   const [isAccountOpen, setIsAccountOpen] = useState(false)
   const [saveDestination, setSaveDestination] = useState<ProjectSaveDestination | null>(null)
   const [isSavingProject, setIsSavingProject] = useState(false)
@@ -803,10 +810,30 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const [availableMaterials, setAvailableMaterials] = useState(
     () => [...surfaceMaterialCatalog],
   )
+  const [personalMaterials, setPersonalMaterials] = useState<SurfaceMaterialProduct[]>([])
+  const [personalLibraryStatus, setPersonalLibraryStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const personalLibraryRead = useRef(0)
+  const materialBrowserItems = useMemo(() => [
+    ...availableMaterials.filter(material => !isLocalMaterial(material)), ...personalMaterials,
+  ], [availableMaterials, personalMaterials])
   const stillMaterials = useMemo(() => availableMaterials.filter(material => !material.videoClip), [availableMaterials])
+  const builderMaterials = catalogueBuilder ? stillMaterials.filter(material => !isLocalMaterial(material)) : stillMaterials
+  const doorMaterials = useMemo(() => {
+    const choices = new Map(stillMaterials.map(material => [material.id, material]))
+    for (const material of personalMaterials) {
+      if (material.videoClip) choices.delete(material.id)
+      else choices.set(material.id, material)
+    }
+    for (const copy of doorBuilder?.definition?.catalogueFinishes ?? []) choices.set(copy.id, copy)
+    return [...choices.values()]
+  }, [stillMaterials, personalMaterials, doorBuilder?.definition])
   const [availableModels, setAvailableModels] = useState(() => [...modelLibrary])
   const browsableModels = useMemo(() => availableModels.filter(model => !isFloorPlanImportModel(model.id) &&
-    !model.windowDesign?.rebatedSashes), [availableModels])
+    !model.windowDesign?.rebatedSashes).map(model => {
+      const entry = (getModelLibraryRoot(model) === 'public' ? publicCatalogue : personalCatalogue)[model.id]
+      const source = entry?.model ?? model
+      return entry?.name || entry?.tags ? { ...source, name: entry.name ?? source.name, tags: entry.tags ?? source.tags } : source
+    }), [availableModels, publicCatalogue, personalCatalogue])
   const portalModelsRef = useRef<ModelDefinition[]>([])
   const [surfaceAssignments, setSurfaceAssignments] = useState<
     SurfaceMaterialAssignment[]
@@ -874,20 +901,37 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     void refreshPortalCatalog(true)
   }, [refreshPortalCatalog])
 
-  useEffect(() => {
-    let cancelled = false
-    void loadLocalMaterials().then(materials => {
-      if (cancelled) return
-      // Definitions embedded in the opened house take precedence over the library.
-      registerLocalSurfaceMaterials(materials.filter(material => !surfaceMaterialsById.has(material.id)))
-      setAvailableMaterials([...surfaceMaterialCatalog])
-    }).catch(error => {
-      if (cancelled) return
+  const refreshPersonalLibrary = useCallback(async () => {
+    const request = ++personalLibraryRead.current
+    setPersonalLibraryStatus('loading')
+    try {
+      const materials = await loadLocalMaterials()
+      if (request !== personalLibraryRead.current) return
+      setPersonalMaterials(materials)
+      setPersonalLibraryStatus('ready')
+      // Pickers can use new library items without changing a finish already rendered by this house.
+      const missing = materials.filter(material => !surfaceMaterialsById.has(material.id))
+      if (missing.length) {
+        registerLocalSurfaceMaterials(missing)
+        setAvailableMaterials([...surfaceMaterialCatalog])
+      }
+    } catch (error) {
+      if (request !== personalLibraryRead.current) return
       console.warn('Could not read My materials:', error)
-      setLoadFeedback({ error: true, message: 'House Designer could not read My materials from browser storage. Open the Material browser to import your backup folder.' })
-    })
-    return () => { cancelled = true }
+      setPersonalLibraryStatus('error')
+    }
   }, [])
+
+  useEffect(() => {
+    const unsubscribe = subscribeLocalMaterials(refreshPersonalLibrary)
+    void refreshPersonalLibrary()
+    return () => { unsubscribe(); personalLibraryRead.current++ }
+  }, [refreshPersonalLibrary])
+
+  const openMaterialEditor = () => {
+    void refreshPersonalLibrary()
+    setIsMaterialEditorOpen(true)
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -1024,39 +1068,41 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       setAvailableMaterials([...surfaceMaterialCatalog])
     }
     if (snapshot.modelDefinitions) {
-      const restoredIds = new Set(snapshot.modelDefinitions.map(model => model.id))
-      const removedWindows = modelLibrary.filter(model => model.windowDesign && !restoredIds.has(model.id)).map(model => model.id)
+      const personalDefinitions = snapshot.modelDefinitions.filter(model => getModelLibraryRoot(model) === 'mine')
+      const personalModels = modelLibrary.filter(model => getModelLibraryRoot(model) === 'mine')
+      const restoredIds = new Set(personalDefinitions.map(model => model.id))
+      const removedWindows = personalModels.filter(model => model.windowDesign && !restoredIds.has(model.id)).map(model => model.id)
       void removeWindowsFromLibrary(removedWindows).catch(error => console.warn('Could not undo local window:', error))
-      const removedStairs = modelLibrary.filter(model => model.stairDesign && !restoredIds.has(model.id)).map(model => model.id)
+      const removedStairs = personalModels.filter(model => model.stairDesign && !restoredIds.has(model.id)).map(model => model.id)
       void removeStairsFromLibrary(removedStairs).catch(error => console.warn('Could not undo local stairs:', error))
-      const removedFrames = modelLibrary.filter(model => model.pictureFrameDesign && !restoredIds.has(model.id)).map(model => model.id)
+      const removedFrames = personalModels.filter(model => model.pictureFrameDesign && !restoredIds.has(model.id)).map(model => model.id)
       void removePictureFramesFromLibrary(removedFrames).catch(error => console.warn('Could not undo local picture frames:', error))
-      const removedUnits = modelLibrary.filter(model => model.kitchenUnitDesign && !restoredIds.has(model.id)).map(model => model.id)
+      const removedUnits = personalModels.filter(model => model.kitchenUnitDesign && !restoredIds.has(model.id)).map(model => model.id)
       void removeKitchenUnitsFromLibrary(removedUnits).catch(error => console.warn('Could not undo local kitchen units:', error))
-      const removedDoors = modelLibrary.filter(model => model.doorDesign && !restoredIds.has(model.id)).map(model => model.id)
+      const removedDoors = personalModels.filter(model => model.doorDesign && !restoredIds.has(model.id)).map(model => model.id)
       void removeDoorsFromLibrary(removedDoors).catch(error => console.warn('Could not undo local doors:', error))
+      registerWindowModels(personalDefinitions.filter(model => model.windowDesign), true)
+      registerDoorModels(personalDefinitions.filter(model => model.doorDesign), true)
+      registerStairModels(personalDefinitions.filter(model => model.stairDesign), true)
+      registerPictureFrameModels(personalDefinitions.filter(model => model.pictureFrameDesign), true)
+      registerKitchenUnitModels(personalDefinitions.filter(model => model.kitchenUnitDesign), true)
       registerRuntimeModels(mergeProjectModelDefinitions(portalModelsRef.current,
-        snapshot.modelDefinitions.filter(model => !model.windowDesign && !model.doorDesign && !model.stairDesign && !model.pictureFrameDesign && !model.kitchenUnitDesign)))
-      registerWindowModels(snapshot.modelDefinitions.filter(model => model.windowDesign), true)
-      registerDoorModels(snapshot.modelDefinitions.filter(model => model.doorDesign), true)
-      registerStairModels(snapshot.modelDefinitions.filter(model => model.stairDesign), true)
-      registerPictureFrameModels(snapshot.modelDefinitions.filter(model => model.pictureFrameDesign), true)
-      registerKitchenUnitModels(snapshot.modelDefinitions.filter(model => model.kitchenUnitDesign), true)
+        snapshot.modelDefinitions.filter(model => model.id.startsWith(catalogueDesignPrefix) || !getModelBuilderType(model))))
       setAvailableModels([...modelLibrary])
       setSceneRevision(revision => revision + 1)
-      for (const model of snapshot.modelDefinitions.filter(model => model.windowDesign)) {
+      for (const model of personalDefinitions.filter(model => model.windowDesign)) {
         void saveWindowToLibrary(model).catch(error => console.warn('Could not restore local window:', error))
       }
-      for (const model of snapshot.modelDefinitions.filter(model => model.doorDesign)) {
+      for (const model of personalDefinitions.filter(model => model.doorDesign)) {
         void saveDoorToLibrary(model).catch(error => console.warn('Could not restore local door:', error))
       }
-      for (const model of snapshot.modelDefinitions.filter(model => model.stairDesign)) {
+      for (const model of personalDefinitions.filter(model => model.stairDesign)) {
         void saveStairToLibrary(model).catch(error => console.warn('Could not restore local stairs:', error))
       }
-      for (const model of snapshot.modelDefinitions.filter(model => model.pictureFrameDesign)) {
+      for (const model of personalDefinitions.filter(model => model.pictureFrameDesign)) {
         void savePictureFrameToLibrary(model).catch(error => console.warn('Could not restore local picture frames:', error))
       }
-      for (const model of snapshot.modelDefinitions.filter(model => model.kitchenUnitDesign)) {
+      for (const model of personalDefinitions.filter(model => model.kitchenUnitDesign)) {
         void saveKitchenUnitToLibrary(model).catch(error => console.warn('Could not restore local kitchen units:', error))
       }
     }
@@ -1717,19 +1763,16 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     setIsModelSelectorOpen(true)
   }
 
-  const openAssets = (assetKind: PortalAssetKind) => {
-    setPortalView({ type: portalSession || checkingPortal ? 'assets' : 'account', assetKind })
-  }
-
   const reopenPortalSignIn = (expiredToken: string) => {
     if (readPortalToken() === expiredToken) setPortalToken(null)
     setIsModelSelectorOpen(false)
-    setPortalView({ type: 'account' })
+    setCatalogueAccountOpen(true)
   }
 
-  const openModelBuilder = (type: ObjectBuilderType, definition: ModelDefinition | null, folder: string) => {
-    const request = { definition, folder }
-    setIsModelSelectorOpen(false)
+  const openModelBuilder = (type: ObjectBuilderType, definition: ModelDefinition | null, folder?: string, root: ModelLibraryRoot = 'mine') => {
+    if (root === 'public' && !portalAdminToken) return
+    const request = { definition, folder, catalogue: root === 'public' }
+    if (!definition && root === 'mine') setIsModelSelectorOpen(false)
     switch (type) {
       case 'stairs': setStairBuilder(request); break
       case 'windows': setWindowBuilder(request); break
@@ -1740,9 +1783,10 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     }
   }
 
-  const editModelVariety = (definition: ModelDefinition) => {
+  const editModelVariety = (definition: ModelDefinition, root: ModelLibraryRoot = 'mine') => {
     const type = getModelBuilderType(definition)
-    if (type) openModelBuilder(type, definition, getModelCatalogueFolder(definition, personalCatalogue[definition.id]))
+    if (type) openModelBuilder(type, definition, getModelCatalogueFolder(definition,
+      (root === 'public' ? publicCatalogue : personalCatalogue)[definition.id]), root)
   }
 
   const editPlacedModelVariety = (modelId: string) => {
@@ -1765,11 +1809,34 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     setPersonalCatalogue(next)
   }
 
-  const updatePublicCatalogue = async (id: string, entry: ObjectCatalogueEntry, token: string) => {
+  const updatePublicCatalogue = async (id: string, entry: ObjectCatalogueEntry, token: string, finishes?: SurfaceMaterialProduct[]) => {
     const result = await portalRequest<{ entry: ObjectCatalogueEntry }>('/api/portal/catalogue-layout', {
-      method: 'PATCH', token, body: JSON.stringify({ id, entry }),
+      method: 'PATCH', token, body: JSON.stringify({ id, entry, finishes }),
     })
     setPublicCatalogue(current => ({ ...current, [id]: result.entry }))
+    return result.entry
+  }
+
+  const saveBuilderDefinition = async (definition: ModelDefinition, request: BuilderRequest,
+    savePersonal: (value: ModelDefinition) => Promise<unknown>) => {
+    if (!request.catalogue) {
+      if (definition.doorDesign && request.definition?.catalogueFinishes) {
+        const used = new Set(Object.values(getDoorMaterialIds(definition.doorDesign)))
+        definition = { ...definition, catalogueFinishes: request.definition.catalogueFinishes.filter(copy => used.has(copy.id)) }
+      }
+      if (!definition.id.startsWith(catalogueDesignPrefix)) await savePersonal(definition)
+      return definition
+    }
+    if (!portalAdminToken) throw new Error('Sign in as a catalogue administrator to save this object.')
+    const id = definition.id.startsWith(catalogueDesignPrefix) ? definition.id : catalogueDesignPrefix + definition.id
+    const used = new Set(definition.doorDesign ? Object.values(getDoorMaterialIds(definition.doorDesign)) : [])
+    const finishes = doorMaterials.filter(material => used.has(material.id) && isLocalMaterial(material))
+      .map(({ id, category, productName, pbr }) => ({ id, category, productName, pbr, manufacturer: 'My materials' }))
+    const result = await updatePublicCatalogue(id, { model: { ...definition, id },
+      ...(request.definition?.id !== id && { folder: request.folder || getModelCatalogueFolder(definition) }) }, portalAdminToken, finishes.length ? finishes : undefined)
+    if (!result.model) throw new Error('Restart the asset portal to save objects built in the catalogue.')
+    portalModelsRef.current = [...portalModelsRef.current.filter(model => model.id !== id), result.model]
+    return result.model
   }
 
   const registerImportedModel = (model: ModelDefinition) => {
@@ -1801,9 +1868,11 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   }
 
   const finishObjectSave = (definition: ModelDefinition, place: boolean, folder?: string) => {
-    if (folder) updatePersonalCatalogue(definition.id, { folder })
+    const publicObject = definition.id.startsWith(catalogueDesignPrefix)
+    if (folder && !publicObject) updatePersonalCatalogue(definition.id, { folder })
     if (place) chooseModel(definition.id)
-    else openObjectBrowser('mine', { folder: folder ?? getModelCatalogueFolder(definition, personalCatalogue[definition.id]) })
+    else if (!isModelSelectorOpen) openObjectBrowser(publicObject ? 'public' : 'mine', { folder: folder ??
+      getModelCatalogueFolder(definition, (publicObject ? publicCatalogue : personalCatalogue)[definition.id]) })
   }
 
   const pendingModel = pendingModelId
@@ -2531,7 +2600,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       }
 
       if (Array.isArray(parsedProject.materialDefinitions)) {
-        parsedProject.materialDefinitions.forEach(validateLocalMaterial)
+        parsedProject.materialDefinitions = parsedProject.materialDefinitions.map(readLocalMaterial)
       }
       if (serializeSavedProject(getCurrentSavedProject()) !== lastCleanProjectRef.current) {
         setLoadFeedback(null)
@@ -2546,24 +2615,27 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         if (!discard) return
       }
       if (request !== projectLoadRequest.current) return
-      // Capture the current house's material values before an imported file
-      // replaces definitions with matching library IDs.
-      recordHistory()
       if (Array.isArray(parsedProject.materialDefinitions)) {
+        const { definitions, replacements, storageError } = await restoreHouseMaterials(parsedProject.materialDefinitions, surfaceMaterialsById)
+        if (request !== projectLoadRequest.current) return
+        parsedProject.materialDefinitions = definitions
+        for (const references of [parsedProject.floors, parsedProject.surfaceAssignments, parsedProject.modelDefinitions]) {
+          remapHouseMaterialReferences(references, replacements)
+        }
+        if (storageError) setLoadFeedback({ error: true, message: 'The house materials are available for this session. The browser could not save them to My materials.' })
+      }
+      recordHistory()
+      if (parsedProject.materialDefinitions) {
         registerLocalSurfaceMaterials(parsedProject.materialDefinitions)
         setAvailableMaterials([...surfaceMaterialCatalog])
-        // Keep the portable house available even if local storage is full.
-        for (const material of parsedProject.materialDefinitions) {
-          void saveLocalMaterial(material).catch(error => console.warn('Could not copy material to the local library:', error))
-        }
       }
 
       if (Array.isArray(parsedProject.modelDefinitions)) {
         registerRuntimeModels(mergeProjectModelDefinitions(portalModelsRef.current, parsedProject.modelDefinitions))
-        setAvailableModels([...modelLibrary])
       }
 
-      const loadedFloors = parsedProject.floors.map(normalizeLoadedFloor)
+      const loadedFloors = normalizeLoadedFloors(parsedProject.floors)
+      setAvailableModels([...modelLibrary])
 
       localLightControl.restore(loadedFloors.flatMap(floor => floor.models.filter(model => modelsById.get(model.modelId)?.isLight)
         .map(model => [model.id, model.lightEnabled !== false] as const)))
@@ -3409,7 +3481,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isMaterialEditorOpen || isAccountOpen || portalView || loadConfirmation ||
+      if (event.defaultPrevented || isMaterialEditorOpen || isAccountOpen || catalogueAccountOpen || loadConfirmation ||
           isTextEntryElement(event.target) || event.target instanceof Element && event.target.closest('.design-assistant')) {
         return
       }
@@ -3484,7 +3556,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   }, [
           isMaterialEditorOpen,
           isAccountOpen,
-          portalView,
+          catalogueAccountOpen,
           loadConfirmation,
           activeFloor,
           activeFloorId,
@@ -3520,9 +3592,10 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       </div>}
       {isAccountOpen && <AccountDialog onClose={() => { setIsAccountOpen(false); setCloudSaveRequested(false) }}
         onSignedIn={cloudSaveRequested ? () => { setIsAccountOpen(false); setCloudSaveRequested(false); void saveProject('cloud') } : undefined} />}
-      {publicMaterialsOpen && portalAdminToken ? <MaterialEditor key="public" materials={availableMaterials}
-        onClose={() => setMaterialEditorView(null)}
-        publicCatalogue={{ token: portalAdminToken, onPublished: refreshPortalCatalog, onUpdate: updateMaterialCatalogue,
+      {isMaterialEditorOpen ? <MaterialEditor materials={materialBrowserItems}
+        libraryStatus={personalLibraryStatus} onRetryLibrary={refreshPersonalLibrary}
+        onClose={() => setIsMaterialEditorOpen(false)}
+        catalogue={{ token: portalAdminToken, onPublished: refreshPortalCatalog, onUpdate: updateMaterialCatalogue,
           onSaved: material => {
             const previous = surfaceMaterialsById.get(material.id)
             const appearanceChanged = previous?.category !== material.category ||
@@ -3535,9 +3608,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
               setLoadedLightingCache(undefined)
             }
           },
-        }} /> :
-      materialEditorView === 'personal' ? <MaterialEditor key="personal" materials={availableMaterials}
-        onClose={() => setMaterialEditorView(null)}
+        }}
         onImported={materials => {
           registerLocalSurfaceMaterials(materials.filter(material => !surfaceMaterialsById.has(material.id)))
           setAvailableMaterials([...surfaceMaterialCatalog])
@@ -3559,19 +3630,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           }
           if (storageError) throw storageError
         }} /> : null}
-      {portalView?.type === 'assets' && portalSession ? (
-        <ManufacturerPortal
-          key={portalSession.token}
-          session={portalSession}
-          initialAssetKind={portalView.assetKind}
-          onCatalogChanged={refreshPortalCatalog}
-          onClose={() => setPortalView(null)}
-        />
-      ) : portalView && (
-        <PortalAccountDialog session={portalSession} checking={checkingPortal}
-          onClose={() => setPortalView(null)}
-          onSignedIn={() => setPortalView(portalView.assetKind ? { type: 'assets', assetKind: portalView.assetKind } : null)} />
-      )}
+      {catalogueAccountOpen && <PortalAccountDialog session={portalSession} checking={checkingPortal}
+        onClose={() => setCatalogueAccountOpen(false)} onSignedIn={() => setCatalogueAccountOpen(false)} />}
       <LeftToolRail
         activeFloorId={activeFloor.id}
         isRoofView={isRoofView}
@@ -3582,7 +3642,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         isRoofMode={isRoofMode}
         materials={stillMaterials}
         openPanel={isAddingWall && railPanel === 'wall' ? null : railPanel}
-        onOpenMaterialEditor={() => setMaterialEditorView('personal')}
+        onOpenMaterialEditor={openMaterialEditor}
         onPanelChange={setRailPanel}
         selectedSurface={selectedSurface}
         selectedModelCount={hasSelectedFittedBay ? 1 : selectedModelIds.length}
@@ -3597,7 +3657,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         onAlignModels={alignSelectedModels}
         onApplyMaterial={applyMaterialToSelectedSurface}
         onDeleteFloor={deleteActiveFloor}
-        onOpenModelSelector={section => openObjectBrowser(undefined, { focusOpenings: section === 'openings' })}
+        onOpenModelSelector={() => openObjectBrowser()}
         onRoofModeChange={(nextIsRoofMode) => {
           setIsRoofMode(nextIsRoofMode)
 
@@ -3657,11 +3717,9 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
                 if (entry) void loadProject(() => readRecentProject(entry), id)
               }}
               onNewProject={newProject}
-              onOpenManufacturerPortal={() => openAssets('material')}
-              onOpenMaterialEditor={() => setMaterialEditorView('personal')}
-              onOpenPublicMaterials={portalAdminToken ? () => setMaterialEditorView({ token: portalAdminToken }) : undefined}
+              onOpenMaterialEditor={openMaterialEditor}
               onOpenObjectBrowser={() => openObjectBrowser()}
-              onOpenPortalAccount={() => setPortalView({ type: 'account' })}
+              onOpenPortalAccount={() => setCatalogueAccountOpen(true)}
               isPortalSignedIn={!!portalSession}
               onOpenAccount={() => setIsAccountOpen(true)}
               onOpenDesignAssistant={() => setAssistantOpen(true)}
@@ -3750,7 +3808,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
                 selectedSurface={selectedSurface}
                 selectedWall={selectedWall ?? selectedSurfaceWall ?? undefined}
                 surfaceAssignments={surfaceAssignments}
-                surfaceMaterials={availableMaterials}
+                surfaceMaterials={selectedModel?.definition?.catalogueFinishes?.length
+                  ? [...availableMaterials, ...selectedModel.definition.catalogueFinishes] : availableMaterials}
                 onClose={() => setIsPropertiesOpen(false)}
                 onDeleteModel={deleteModelSelection}
                 onAddDormerWindow={addWindowToDormer}
@@ -3830,7 +3889,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           }}
         />
         <ThreeDView
-          suspended={isMaterialEditorOpen || isAccountOpen || !!portalView || objectBrowserVisible}
+          suspended={isMaterialEditorOpen || isAccountOpen || catalogueAccountOpen || objectBrowserVisible}
           lightControl={localLightControl}
           savedIndirectLighting={loadedLightingCache}
           lightingResetRevision={projectLoadRevision}
@@ -3890,9 +3949,9 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       </section>
       {objectBrowserVisible ? (
         <ModelSelector
+          inert={objectBuilderOpen}
           initialRoot={modelSelectorLocation.root}
           initialFolder={modelSelectorLocation.folder}
-          focusOpenings={modelSelectorLocation.focusOpenings}
           adminToken={portalAdminToken ?? undefined}
           modelAssetVersion={modelAssetVersion}
           models={browsableModels}
@@ -3902,8 +3961,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           onClose={() => setIsModelSelectorOpen(false)}
           onRefreshModels={refreshModelAssets}
           onSelectModel={chooseModel}
-          onBuild={(type, folder) => openModelBuilder(type, null, folder)}
-          onEdit={editModelVariety}
+          onBuild={(type, folder, root) => openModelBuilder(type, null, folder, root)}
+          onEdit={model => editModelVariety(model, getModelLibraryRoot(model))}
           onUploadPublicModel={uploadPublicModel}
           onImportPersonalModel={saveImportedPersonalModel}
           onSignIn={reopenPortalSignIn}
@@ -3911,7 +3970,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           onUpdatePersonal={updatePersonalCatalogue}
         />
       ) : null}
-      {!windowBuilder && !doorBuilder && !stairBuilder && !pictureFrameBuilder && !kitchenUnitBuilder && selectedModelId && (() => {
+      {!objectBuilderOpen && selectedModelId && (() => {
         const instance = floors.flatMap(floor => floor.models ?? []).find(model => model.id === selectedModelId)
         const definition = instance && modelsById.get(instance.modelId)
         const type = getModelBuilderType(definition)
@@ -3920,6 +3979,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           doors: 'Edit door', 'garage-door': 'Edit garage door', 'picture-frame': 'Edit picture frame', 'kitchen-unit': 'Edit kitchen unit' }
         return <button type="button" className="window-variety-edit" onClick={() => editPlacedModelVariety(selectedModelId)}>{instance?.bayWindow ? 'Edit bay variety' : labels[type]}</button>
       })()}
+      <CatalogueBuilderContext.Provider value={catalogueBuilder}>
       {pictureFrameBuilder && <PictureFrameBuilder definition={pictureFrameBuilder.definition}
         onClose={() => setPictureFrameBuilder(null)} onSave={async (definition, place) => {
           for (const floor of floors) for (const model of floor.models) {
@@ -3929,7 +3989,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
               throw new Error(`The frame is too large for its wall on ${floor.name}.`)
             }
           }
-          await savePictureFrameToLibrary(definition)
+          definition = await saveBuilderDefinition(definition, pictureFrameBuilder, savePictureFrameToLibrary)
           recordHistory()
           registerPictureFrameModels([definition])
           setAvailableModels([...modelLibrary])
@@ -3944,7 +4004,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           setPictureFrameBuilder(null)
           finishObjectSave(definition, place, pictureFrameBuilder.folder)
         }} />}
-      {kitchenUnitBuilder && <KitchenUnitBuilder definition={kitchenUnitBuilder.definition} materials={stillMaterials} models={availableModels}
+      {kitchenUnitBuilder && <KitchenUnitBuilder definition={kitchenUnitBuilder.definition} materials={builderMaterials}
+        models={catalogueBuilder ? browsableModels.filter(model => getModelLibraryRoot(model) === 'public') : availableModels}
         onClose={() => setKitchenUnitBuilder(null)} onSave={async (definition, place) => {
           const refitUnit = (floor: FloorLevel, model: PlacedModel) => {
             if (model.modelId !== definition.id || !model.wallAttachment) return undefined
@@ -3958,7 +4019,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
               }
             }
           }
-          await saveKitchenUnitToLibrary(definition)
+          definition = await saveBuilderDefinition(definition, kitchenUnitBuilder, saveKitchenUnitToLibrary)
           recordHistory()
           registerKitchenUnitModels([definition])
           setAvailableModels([...modelLibrary])
@@ -3980,9 +4041,9 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           const above = floors.filter(candidate => candidate.elevation > floor.elevation).sort((a, b) => a.elevation - b.elevation)[0]
           return above ? above.elevation - floor.elevation : floor.roomHeight + floor.slabThickness
         })()}
-        materials={stillMaterials} onClose={() => setStairBuilder(null)}
+        materials={builderMaterials} onClose={() => setStairBuilder(null)}
         onSave={async (definition, place) => {
-          await saveStairToLibrary(definition)
+          definition = await saveBuilderDefinition(definition, stairBuilder, saveStairToLibrary)
           recordHistory()
           const previous = modelsById.get(definition.id)?.stairDesign
           const geometryChanged = previous && stairGeometryKey(previous) !== stairGeometryKey(definition.stairDesign!)
@@ -3996,14 +4057,14 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
             finishObjectSave(definition, place, stairBuilder.folder)
           }
         }} /> : null}
-      {doorBuilder && <ActiveDoorBuilder definition={doorBuilder.definition} materials={stillMaterials}
+      {doorBuilder && <ActiveDoorBuilder definition={doorBuilder.definition} materials={doorMaterials}
         onClose={() => setDoorBuilder(null)} onSave={async (definition, place) => {
           for (const floor of floors) for (const model of floor.models) {
             if (model.modelId === definition.id && !doorPlacementFits(definition, floor.walls, model.wallAttachment, model)) {
               throw new Error(`The resized door would not fit its existing position on ${floor.name}.`)
             }
           }
-          await saveDoorToLibrary(definition)
+          definition = await saveBuilderDefinition(definition, doorBuilder, saveDoorToLibrary)
           recordHistory()
           registerDoorModels([definition])
           setAvailableModels([...modelLibrary])
@@ -4014,7 +4075,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           setDoorBuilder(null)
           finishObjectSave(definition, place, doorBuilder.folder)
         }} />}
-      {windowBuilder ? <WindowBuilder definition={windowBuilder.definition} materials={stillMaterials}
+      {windowBuilder ? <WindowBuilder definition={windowBuilder.definition} materials={builderMaterials}
         instanceCount={floors.flatMap(floor => floor.models ?? []).filter(model => model.modelId === windowBuilder.definition?.id ||
           (model.bayWindow?.face === 'centre' && model.bayWindow.varietyId === windowBuilder.definition?.id)).length}
         onClose={() => setWindowBuilder(null)}
@@ -4031,7 +4092,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           }
           const bays = floors.flatMap(floor => refitBayVariety(floor, definition, createId))
           const replacements = new Map(bays.map(({ instance }) => [instance.id, instance]))
-          await saveWindowToLibrary(definition)
+          definition = await saveBuilderDefinition(definition, windowBuilder, saveWindowToLibrary)
           recordHistory()
           registerWindowModels([definition, ...bays.map(part => part.definition)])
           setAvailableModels([...modelLibrary])
@@ -4046,6 +4107,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
             finishObjectSave(definition, place, windowBuilder.folder)
           }
         }} /> : null}
+      </CatalogueBuilderContext.Provider>
     </main></MaterialCatalogueContext.Provider>
   )
 }

@@ -22,7 +22,6 @@
 .account-storage progress { width: 100%; accent-color: #2563eb; }
 .portal-account-dialog { width: min(440px, calc(100vw - 24px)); }
 .portal-account-dialog .portal-account-error { color: #9f1239; }
-.portal-account-actions { margin-top: 12px; }
 @media (max-width: 480px) {
   .account-dialog { padding: 16px; }
   .account-dialog h1 { font-size: 18px; }

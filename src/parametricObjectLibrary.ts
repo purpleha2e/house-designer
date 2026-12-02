@@ -1,4 +1,4 @@
-import { modelLibrary, modelsById, type ModelDefinition } from './models/modelLibrary'
+import { modelLibrary, modelsById, registerModelFinishes, type ModelDefinition } from './models/modelLibrary'
 
 export function registerParametricModels(models: ModelDefinition[], remove?: (model: ModelDefinition) => boolean) {
   if (!models.length && !remove) return
@@ -9,7 +9,10 @@ export function registerParametricModels(models: ModelDefinition[], remove?: (mo
     return false
   })
   modelLibrary.splice(0, modelLibrary.length, ...remaining, ...models)
-  for (const model of models) modelsById.set(model.id, model)
+  for (const model of models) {
+    registerModelFinishes(model)
+    modelsById.set(model.id, model)
+  }
 }
 
 export function createParametricObjectLibrary<Design>(database: string, storeName: string,

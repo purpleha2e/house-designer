@@ -11,7 +11,6 @@ export const materialMapSlots = [
   { key: 'roughnessTextureUrl', field: 'roughness', label: 'Roughness', help: 'Black is smooth; white is rough. Multiplied by the roughness setting.' },
   { key: 'metalnessTextureUrl', field: 'metalness', label: 'Metalness', help: 'White is metal; black is non-metal. Multiplied by the metalness setting.' },
   { key: 'ambientOcclusionTextureUrl', field: 'ambientOcclusion', label: 'Ambient occlusion', help: 'Shading in small creases and cavities.' },
-  { key: 'displacementTextureUrl', field: 'displacement', label: 'Height', help: 'Moves surface vertices. Keep the height subtle; disabled on some house surfaces and in VR.' },
 ] as const
 export type MaterialMapKey = typeof materialMapSlots[number]['key']
 
@@ -56,7 +55,7 @@ export function validateLocalMaterial(value: unknown): asserts value is SurfaceM
     const hash = material.pbr.textureSourceHashes?.[key]
     if (hash !== undefined && !/^[a-f0-9]{64}$/.test(hash)) throw new Error('Invalid texture source hash.')
   }
-  for (const key of ['roughness', 'metalness', 'normalStrength', 'displacementScale',
+  for (const key of ['roughness', 'metalness', 'normalStrength',
     'realWorldWidthMeters', 'realWorldHeightMeters', 'repeatX', 'repeatY', 'rotation'] as const) {
     const number = material.pbr[key]
     if (number !== undefined && (typeof number !== 'number' || !Number.isFinite(number))) {
@@ -66,11 +65,35 @@ export function validateLocalMaterial(value: unknown): asserts value is SurfaceM
       (['realWorldWidthMeters', 'realWorldHeightMeters', 'repeatX', 'repeatY'].includes(key) && number === 0) ||
       (['roughness', 'metalness'].includes(key) && number > 1))) throw new Error(`Invalid material setting: ${key}.`)
   }
+  if (material.pbr.roughnessInvert !== undefined && typeof material.pbr.roughnessInvert !== 'boolean') {
+    throw new Error('Invalid material setting: roughness map inversion.')
+  }
   if (material.pbr.baseColor !== undefined && !/^#[\da-f]{6}$/i.test(material.pbr.baseColor)) throw new Error('Choose a valid base colour.')
 }
 
 function materialFileName(productName: string) {
   return `${productName.replace(/[^a-z0-9_-]+/gi, '-') || 'material'}.material.json`
+}
+
+/** Older material files and house definitions can contain an embedded height map. */
+export function readLocalMaterial(value: unknown): SurfaceMaterialProduct {
+  validateLocalMaterial(value)
+  const key = 'displacementTextureUrl'
+  const hasHash = Object.hasOwn(value.pbr.textureSourceHashes ?? {}, key)
+  const hasOriginal = Object.hasOwn(value.originalTextureUrls ?? {}, key)
+  if (!(key in value.pbr) && !('displacementScale' in value.pbr) && !hasHash && !hasOriginal) return value
+  const material = { ...value, pbr: { ...value.pbr } }
+  Reflect.deleteProperty(material.pbr, key)
+  Reflect.deleteProperty(material.pbr, 'displacementScale')
+  if (hasHash) {
+    material.pbr.textureSourceHashes = { ...material.pbr.textureSourceHashes }
+    Reflect.deleteProperty(material.pbr.textureSourceHashes, key)
+  }
+  if (hasOriginal) {
+    material.originalTextureUrls = { ...material.originalTextureUrls }
+    Reflect.deleteProperty(material.originalTextureUrls, key)
+  }
+  return material
 }
 
 /** Open the picker during the Save gesture, before fetching any catalogue textures. */
@@ -83,8 +106,7 @@ export function chooseMaterialSaveFile(productName: string) {
 }
 
 export async function saveMaterialToDevice(material: SurfaceMaterialProduct, handle: ProjectFileHandle | undefined): Promise<'saved' | 'downloaded'> {
-  validateLocalMaterial(material)
-  const contents = JSON.stringify(material, null, 2)
+  const contents = JSON.stringify(readLocalMaterial(material), null, 2)
   if (handle) {
     await writeProjectFile(handle, contents)
     return 'saved'
@@ -95,9 +117,8 @@ export async function saveMaterialToDevice(material: SurfaceMaterialProduct, han
   return 'downloaded'
 }
 
-export async function withLocalTextureHashes(material: SurfaceMaterialProduct) {
-  validateLocalMaterial(material)
-  const copy = structuredClone(material)
+export async function withLocalTextureHashes(material: unknown) {
+  const copy = structuredClone(readLocalMaterial(material))
   copy.pbr.textureSourceHashes = {}
   await Promise.all(materialMapSlots.map(async ({ key }) => {
     const url = copy.pbr[key]
@@ -131,8 +152,126 @@ function openLibrary(): Promise<IDBDatabase> {
 
 let loadingMaterials: Promise<SurfaceMaterialProduct[]> | undefined
 export function loadLocalMaterials() {
-  loadingMaterials ??= readLocalMaterials().finally(() => { loadingMaterials = undefined })
+  if (!loadingMaterials) {
+    const read = readLocalMaterials().finally(() => {
+      if (loadingMaterials === read) loadingMaterials = undefined
+    })
+    loadingMaterials = read
+  }
   return loadingMaterials
+}
+
+const libraryListeners = new Set<() => void>()
+const libraryChannelName = 'house-designer-material-library'
+let libraryChannel: BroadcastChannel | undefined
+function libraryChanged() {
+  loadingMaterials = undefined
+  for (const listener of libraryListeners) listener()
+}
+export function subscribeLocalMaterials(listener: () => void) {
+  libraryListeners.add(listener)
+  if (!libraryChannel && typeof BroadcastChannel !== 'undefined') {
+    libraryChannel = new BroadcastChannel(libraryChannelName)
+    libraryChannel.onmessage = libraryChanged
+  }
+  return () => {
+    libraryListeners.delete(listener)
+    if (!libraryListeners.size) { libraryChannel?.close(); libraryChannel = undefined }
+  }
+}
+function notifyMaterialWrite() {
+  libraryChanged()
+  if (typeof BroadcastChannel === 'undefined') return
+  const channel = libraryChannel ?? new BroadcastChannel(libraryChannelName)
+  channel.postMessage(null)
+  if (!libraryChannel) channel.close()
+}
+
+// Materials in a house are snapshots. A newer library finish (or its folder)
+// can have changed since the house was saved.
+function equalMaterialData(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false
+  const left = Object.entries(a).filter(([, value]) => value !== undefined)
+  const right = Object.entries(b).filter(([, value]) => value !== undefined)
+  return left.length === right.length && left.every(([key, value]) => Object.hasOwn(b, key) && equalMaterialData(value, Reflect.get(b, key)))
+}
+
+function sameLibraryFinish(a: SurfaceMaterialProduct, b: SurfaceMaterialProduct) {
+  // Hashes can be missing in old files. The maps themselves are compared.
+  return a === b || equalMaterialData({ ...a, id: b.id, folder: b.folder,
+    pbr: { ...a.pbr, textureSourceHashes: b.pbr.textureSourceHashes } }, b)
+}
+
+/** Checking and adding in one transaction protects a library shared by multiple open tabs. */
+async function readOrAddMaterial(db: IDBDatabase, material: SurfaceMaterialProduct, onAdded: () => void) {
+  const result = await new Promise<unknown>((resolve, reject) => {
+    const tx = db.transaction('materials', 'readwrite')
+    const store = tx.objectStore('materials')
+    const get = store.get(material.id)
+    get.onsuccess = () => {
+      if (get.result === undefined) store.add(material)
+    }
+    tx.oncomplete = () => {
+      if (get.result === undefined) onAdded()
+      resolve(get.result ?? material)
+    }
+    tx.onabort = () => reject(tx.error ?? new Error('Could not restore the house materials to the library.'))
+  })
+  return readLocalMaterial(result)
+}
+
+async function restoreMaterialRevision(material: SurfaceMaterialProduct, known: Map<string, SurfaceMaterialProduct>, db?: IDBDatabase, onAdded = () => {}) {
+  for (let revision = 1; ; revision++) {
+    const id = revision === 1 ? material.id : `${material.id}-house-${revision}`
+    const current = known.get(id)
+    if (current && !sameLibraryFinish(current, material)) continue
+    const candidate = current ?? (id === material.id ? material : { ...material, id })
+    const saved = db ? await readOrAddMaterial(db, candidate, onAdded) : candidate
+    if (sameLibraryFinish(saved, material)) return saved
+    // The disk record may have been saved by another tab.
+    if (!current) known.set(id, saved)
+  }
+}
+
+export async function restoreHouseMaterials(materials: SurfaceMaterialProduct[], library: ReadonlyMap<string, SurfaceMaterialProduct>) {
+  const definitions: SurfaceMaterialProduct[] = []
+  const replacements = new Map<string, string>()
+  const known = new Map(library)
+  let db: IDBDatabase | undefined
+  let storageError: unknown
+  let added = false
+  try {
+    if (materials.length) db = await openLibrary()
+  } catch (error) { storageError = error }
+  try {
+    for (const material of materials) {
+      let saved: SurfaceMaterialProduct
+      try { saved = await restoreMaterialRevision(material, known, db, () => { added = true }) }
+      catch (error) { storageError = error; saved = await restoreMaterialRevision(material, known) }
+      definitions.push(saved)
+      known.set(saved.id, saved)
+      if (saved.id !== material.id) replacements.set(material.id, saved.id)
+    }
+  } finally {
+    db?.close()
+    if (added) notifyMaterialWrite()
+  }
+  return { definitions, replacements, storageError }
+}
+
+/** Update material references only in the freshly parsed project, including model slots and nested hardware finishes. */
+export function remapHouseMaterialReferences(value: unknown, replacements: ReadonlyMap<string, string>) {
+  if (!replacements.size || !value || typeof value !== 'object') return
+  for (const [key, child] of Object.entries(value)) {
+    if (key === 'materialOverrides' && child && typeof child === 'object') {
+      for (const [slot, id] of Object.entries(child)) {
+        if (typeof id === 'string' && replacements.has(id)) Reflect.set(child, slot, replacements.get(id))
+      }
+    } else if (/materialId$/i.test(key) && typeof child === 'string' && replacements.has(child)) {
+      Reflect.set(value, key, replacements.get(child))
+    } else if (child && typeof child === 'object') remapHouseMaterialReferences(child, replacements)
+  }
 }
 
 async function readLocalMaterials(): Promise<SurfaceMaterialProduct[]> {
@@ -148,7 +287,7 @@ async function readLocalMaterials(): Promise<SurfaceMaterialProduct[]> {
         const cursor = request.result
         if (!cursor) return
         const record: unknown = cursor.value
-        try { validateLocalMaterial(record); records.push(record) }
+        try { records.push(readLocalMaterial(record)) }
         catch (error) { console.warn('Could not read local material', cursor.key, error) }
         cursor.continue()
       }
@@ -159,12 +298,13 @@ async function readLocalMaterials(): Promise<SurfaceMaterialProduct[]> {
 }
 
 /** Restore portable files by material ID. Keep the folder recorded in each file. */
-export async function importLocalMaterialFolder(files: File[], libraryIds: Iterable<string>) {
-  const known = new Set(libraryIds)
+export async function importLocalMaterialFolder(files: File[], library: SurfaceMaterialProduct[]) {
+  const known = new Map(library.map(material => [material.id, material]))
   const imported: SurfaceMaterialProduct[] = []
   const skippedFiles: string[] = []
   let existing = 0
   let storageError: string | undefined
+  let added = false
   const db = await openLibrary()
   try {
     for (const file of files) {
@@ -173,42 +313,38 @@ export async function importLocalMaterialFolder(files: File[], libraryIds: Itera
       try {
         const parsed: unknown = JSON.parse(await file.text())
         validateLocalMaterial(parsed)
-        if (known.has(parsed.id)) { existing++; continue }
         material = await withLocalTextureHashes(parsed)
       } catch {
         skippedFiles.push(file.webkitRelativePath || file.name)
         continue
       }
-      const added = await new Promise<boolean>((resolve, reject) => {
-        const tx = db.transaction('materials', 'readwrite')
-        const store = tx.objectStore('materials')
-        const check = store.getKey(material.id)
-        check.onsuccess = () => { if (check.result === undefined) store.add(material) }
-        tx.oncomplete = () => resolve(check.result === undefined)
-        tx.onabort = () => reject(tx.error ?? new Error('Could not store the imported materials.'))
-      }).catch(error => {
+      const saved = await restoreMaterialRevision(material, known, db, () => { added = true }).catch(error => {
         storageError = error instanceof Error ? error.message : 'Browser storage is unavailable.'
         return undefined
       })
-      if (added === undefined) break
-      known.add(material.id)
-      if (added) imported.push(material)
-      else existing++
+      if (!saved) break
+      if (known.has(saved.id)) existing++
+      else imported.push(saved)
+      known.set(saved.id, saved)
     }
-  } finally { db.close() }
+  } finally {
+    db.close()
+    if (added) notifyMaterialWrite()
+  }
   return { imported, existing, skippedFiles, storageError }
 }
 
 export async function saveLocalMaterial(material: SurfaceMaterialProduct) {
-  validateLocalMaterial(material)
+  const record = readLocalMaterial(material)
   const db = await openLibrary()
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction('materials', 'readwrite')
-      tx.objectStore('materials').put(material)
+      tx.objectStore('materials').put(record)
       tx.oncomplete = () => resolve()
       tx.onerror = () => reject(tx.error)
       tx.onabort = () => reject(tx.error ?? new Error('Could not save your local material.'))
     })
   } finally { db.close() }
+  notifyMaterialWrite()
 }

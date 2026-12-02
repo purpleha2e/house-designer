@@ -7,7 +7,7 @@ import { createWindowDesign, getBayElevationPanes, getBayFaceDesign, getBayWindo
   type WindowDesign } from '../src/windowDesign.ts'
 import { createWindowGeometry, disposeWindowGeometry, setSlidingSashOpening } from '../src/windowGeometry.ts'
 import { syncWallOpenings } from '../src/modelPlacement.ts'
-import { fitBayWindowToWalls, getBaySillRange, linkSavedBayWindows, refitBayVariety } from '../src/bayWindowPlacement.ts'
+import { fitBayWindowToWalls, getBaySillRange, linkSavedBayWindows, refitBayVariety, repairSavedBayFaceWidths } from '../src/bayWindowPlacement.ts'
 import { buildWallBodyPerimeterMeshFaces } from '../src/wallEngine/wallMesh.ts'
 import { getWallBodyFaceRange } from '../src/wallEngine/wallBodyPerimeter.ts'
 import { WINDOW_WALL_FACE_INSET_METERS } from '../src/wallMountedReveal.ts'
@@ -605,6 +605,22 @@ test('fitted bays create three matching windows inside the actual splayed wall o
       near(corner(fitted[0], 'start', z).distanceTo(corner(fitted[1], 'start', z)), 0)
       near(corner(fitted[1], 'end', z).distanceTo(corner(fitted[2], 'start', z)), 0)
     }
+
+    const savedVariety = windowDefinition('joined-variety', 'Joined bay', joinedDesign)
+    const savedDefinitions = new Map(varieties)
+    savedDefinitions.set(savedVariety.id, savedVariety)
+    const affectedFace = fitted[0]
+    const oldDefinition = savedDefinitions.get(affectedFace.face)!
+    savedDefinitions.set(oldDefinition.id, windowDefinition(oldDefinition.id, oldDefinition.name,
+      { ...oldDefinition.windowDesign!, width: affectedFace.design.width + .275, color: '#38393a' }))
+    const savedFloor: FloorLevel = { ...joined, models: joined.models.map(model => ({ ...model,
+      bayWindow: { id: 'joined-instance', varietyId: savedVariety.id, face: model.modelId as typeof affectedFace.face } })) }
+    const repaired = repairSavedBayFaceWidths([savedFloor], savedDefinitions)
+    assert.deepEqual(repaired.map(definition => definition.id), [affectedFace.face])
+    near(repaired[0].windowDesign!.width, affectedFace.design.width)
+    assert.equal(repaired[0].windowDesign!.color, '#38393a')
+    assert.deepEqual(repairSavedBayFaceWidths([{ ...savedFloor, models: savedFloor.models.map(model =>
+      model.modelId === affectedFace.face ? { ...model, wallOpeningFit: { ...model.wallOpeningFit!, width: 1.15 } } : model) }], savedDefinitions), [])
   }
   const variety = windowDefinition('saved-bay', 'Saved bay', { ...design, joinBayCorners: undefined })
   const legacyDefinitions = new Map(definitions)

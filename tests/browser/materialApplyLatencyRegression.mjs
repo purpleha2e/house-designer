@@ -96,7 +96,7 @@ try {
   await b.evaluate(`window.patioDrawAt=0;window.patioGeometry=null;const ps=roofState(),pr=ps.gl.renderBufferDirect.bind(ps.gl);ps.gl.renderBufferDirect=(...args)=>{const result=pr(...args),target=ps.gl.getRenderTarget();if(window.patioAt&&!patioDrawAt&&args[0]===ps.camera&&(!target||target.width>8)){
     if(!patioGeometry){const model=materialProps(p=>p?.onSelectSurface&&p.floors).floors[0].models.find(m=>m.modelId===window.patioId),root=model&&ps.scene.getObjectByName('model-transform-'+model.id),geometries=new Set();let vertices=0;root?.traverse(o=>{if(o.isMesh&&o.geometry){let decoration=false;for(let p=o;p;p=p.parent)decoration||=!!p.userData.selectionDecoration;if(!decoration){geometries.add(o.geometry);vertices+=o.geometry.attributes.position?.count??0}}});if(vertices>100)patioGeometry=geometries}
     if(patioGeometry?.has(args[4].geometry))patioDrawAt=performance.now();}return result}`)
-  await b.evaluate(`materialProps(p=>p?.onOpenModelSelector).onOpenModelSelector('objects')`)
+  await b.evaluate(`materialProps(p=>p?.onOpenModelSelector).onOpenModelSelector()`)
   await b.wait(`!!materialProps(p=>p?.onSelectModel&&p.models)`)
   await b.evaluate(`(()=>{const p=materialProps(p=>p?.onSelectModel&&p.models);window.patioId=p.models.find(m=>m.wallMount==='patio-door'&&m.id.includes('closed'))?.id??p.models.find(m=>m.wallMount==='patio-door')?.id;if(!patioId)throw Error('No patio door available');p.onSelectModel(patioId)})()`)
   await b.wait(`materialProps(p=>p?.onPlaceModel&&p.placementModel)?.placementModel?.id===patioId`)

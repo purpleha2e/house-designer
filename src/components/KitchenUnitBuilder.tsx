@@ -7,7 +7,7 @@ import type { SurfaceMaterialProduct } from '../types'
 import { copyKitchenUnitStyle, createKitchenUnitDesign, getKitchenUnitConstruction, getKitchenUnitDimensions, getKitchenUnitLayouts,
   getKitchenUnitMaterialRegions, getKitchenUnitSize, kitchenDoorStyles, kitchenHandleFinishes, kitchenHandleStyles, kitchenUnitDefinition, kitchenUnitLayouts, kitchenUnitTypes,
   validateKitchenUnitDesign, type KitchenUnitDesign, type KitchenUnitType } from '../kitchenUnitDesign'
-import { BuilderDialog } from './ObjectBuilder'
+import { BuilderDialog, BuilderSaveActions } from './ObjectBuilder'
 import { KitchenUnitMesh } from './KitchenUnitMesh'
 import { MaterialChoice } from './MaterialChoice'
 import { ParametricModelMaterials } from './ThreeDView'
@@ -166,11 +166,8 @@ export function KitchenUnitBuilder({ definition, materials, models, onClose, onS
     </div>
     <footer className="object-builder-footer">
       <div role="status">{error || validation || (busy ? 'Saving kitchen unit…' : '')}</div>
-      <button type="button" disabled={busy || !!validation || !name.trim()} onClick={() => void save(false)}>
-        {changingType ? 'Save as new unit' : definition ? 'Save changes' : 'Save to My objects'}
-      </button>
-      <button type="button" className="object-builder-primary" disabled={busy || !!validation || !name.trim()}
-        onClick={() => void save(true)}>Save &amp; place</button>
+      <BuilderSaveActions editing={!!definition} saveLabel={changingType ? 'Save as new unit' : definition ? 'Save' : 'Save to My objects'}
+        disabled={busy || !!validation || !name.trim()} onSave={save} />
     </footer>
   </BuilderDialog>
 }

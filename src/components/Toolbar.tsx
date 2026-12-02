@@ -6,9 +6,7 @@ type ToolbarProps = {
   onLoadRecentProject: (id: string) => void
   onEngineConsoleOpenChange: (isOpen: boolean) => void
   onNewProject: () => void
-  onOpenManufacturerPortal: () => void
   onOpenMaterialEditor: () => void
-  onOpenPublicMaterials?: () => void
   onOpenObjectBrowser?: () => void
   onOpenPortalAccount?: () => void
   isPortalSignedIn?: boolean
@@ -31,9 +29,7 @@ export function Toolbar({
   recentProjects,
   onLoadRecentProject,
   onNewProject,
-  onOpenManufacturerPortal,
   onOpenMaterialEditor,
-  onOpenPublicMaterials,
   onOpenObjectBrowser,
   onOpenPortalAccount,
   isPortalSignedIn,
@@ -53,7 +49,7 @@ export function Toolbar({
         <h1>House Designer</h1>
       </div>
       {onOpenPortalAccount && <button type="button" onClick={() => { onOpenPortalAccount(); onClose() }}>
-        {isPortalSignedIn ? 'Catalogue account' : 'Sign in'}
+        {isPortalSignedIn ? 'Catalogue account' : 'Catalogue admin sign-in'}
       </button>}
       {onOpenAccount && <button type="button" onClick={() => { onOpenAccount(); onClose() }}>Account &amp; workspace</button>}
       {onOpenDesignAssistant && <button type="button" onClick={() => { onOpenDesignAssistant(); onClose() }}>AI Design Assistant</button>}
@@ -107,16 +103,6 @@ export function Toolbar({
         }}
       >
         Material browser
-      </button>
-      {onOpenPublicMaterials && <button type="button" onClick={() => { onOpenPublicMaterials(); onClose() }}>Public Materials</button>}
-      <button
-        type="button"
-        onClick={() => {
-          onOpenManufacturerPortal()
-          onClose()
-        }}
-      >
-        Assets
       </button>
       <label className="project-menu-checkbox">
         <input

@@ -24,7 +24,7 @@ import { getModelMaterialTextureTransform } from '../modelMaterialOverrides'
 import { canMountObjectOnWall, fitWallMountedObject, getWallMountedObjectPlacement, isWallMountedDecoration, resolveWallCabinetPlacement } from '../modelPlacement'
 import { getStairFinish, stairParts } from '../stairDesign'
 import { getKitchenHandleFinish, kitchenHandleFinishes } from '../kitchenUnitDesign'
-import { DOOR_MAX_ANGLE, normalizeDoorAngles } from '../doorDesign'
+import { doorControls, DOOR_MAX_ANGLE, normalizeDoorAngles } from '../doorDesign'
 
 type ContextPanelProps = {
   lightControl?: LocalLightControl
@@ -539,28 +539,35 @@ export function ContextPanel({
                   : door && region.id === 'hd_frame' ? { materialId: door.frameMaterialId === undefined
                     ? selectedModel.model.materialOverrides?.hd_oak ?? door.oakMaterialId : door.frameMaterialId ?? undefined,
                   color: '#c99e68', label: door.frameMaterialId === undefined ? 'Match leaf finish' : 'Natural oak grain' }
-                  : door && region.id === 'hd_handle' ? kitchenHandleFinishes[door.handleFinish] : undefined
+                  : door && region.id === 'hd_handle' ? { ...kitchenHandleFinishes[door.handleFinish], materialId: door.handleMaterialId }
+                  : door && (region.id === 'hd_letterbox' || region.id === 'hd_knocker') ? { ...kitchenHandleFinishes[door.handleFinish],
+                    materialId: (region.id === 'hd_letterbox' ? door.letterbox : door.knocker)?.materialId ??
+                      selectedModel.model.materialOverrides?.hd_door_fittings ?? selectedModel.model.materialOverrides?.hd_handle } : undefined
           return <div className="context-field context-model-material" key={`${selectedModel.model.id}:${region.id}`}>
             <dt>{region.label}</dt>
             <dd>{renderModelMaterial(region.id, region.label, original)}</dd>
           </div>
         })}
         {transformControls && <div className="context-transform"><dt>Transform</dt><dd>{transformControls}</dd></div>}
-        {selectedModel?.definition.doorDesign && (selectedModel.definition.doorDesign.leafCount === 2
-          ? ['Left leaf angle', 'Right leaf angle'] : ['Door angle']).map((label, index) => {
+        {selectedModel?.definition.doorDesign && doorControls(selectedModel.definition.doorDesign).map((part, index) => {
+          const sliding = part === 'sliding door'
+          const label = sliding ? 'Opening' : part === 'folding doors' ? 'Fold angle' : part[0].toUpperCase() + part.slice(1) + ' angle'
+          const limit = sliding ? 100 : part === 'folding doors' ? 90 : DOOR_MAX_ANGLE
           const id = selectedModel.model.id
-          const angle = Math.round(normalizeDoorAngles(selectedModel.model.doorLeafAngles)[index])
+          const factor = sliding ? .9 : 1
+          const angle = Math.min(limit, Math.round(normalizeDoorAngles(selectedModel.model.doorLeafAngles)[index] / factor))
           return <div className="context-field" key={label}>
             <dt>{label}</dt>
-            <dd><input key={`${id}:${angle}`} aria-label={label} type="number" min={0} max={DOOR_MAX_ANGLE} step={1} defaultValue={angle}
+            <dd><input key={`${id}:${angle}`} aria-label={label} type="number" min={0} max={limit} step={1} defaultValue={angle}
               onBlur={event => {
                 const angles = normalizeDoorAngles(selectedModel.model.doorLeafAngles)
                 if (Number.isFinite(event.currentTarget.valueAsNumber)) {
-                  angles[index] = Math.max(0, Math.min(DOOR_MAX_ANGLE, event.currentTarget.valueAsNumber))
+                  angles[index] = factor * Math.max(0, Math.min(limit, event.currentTarget.valueAsNumber))
                 }
-                event.currentTarget.value = String(Math.round(angles[index]))
-                if (Math.round(angles[index]) !== angle) onUpdateModel(id, { doorLeafAngles: angles })
-              }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /><span>°</span></dd>
+                const value = Math.round(angles[index] / factor)
+                event.currentTarget.value = String(value)
+                if (value !== angle) onUpdateModel(id, { doorLeafAngles: angles })
+              }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /><span>{sliding ? '%' : '°'}</span></dd>
           </div>
         })}
         {canMountSelectedObject && selectedModel && <div className="context-actions">

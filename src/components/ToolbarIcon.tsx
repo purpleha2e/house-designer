@@ -1,4 +1,4 @@
-export type ToolbarIconName = 'menu' | 'move' | 'rotate' | 'scale' | 'ruler' | 'minus' | 'plus' | 'normal' | 'wide' | 'super-wide' | 'trash'
+export type ToolbarIconName = 'menu' | 'move' | 'rotate' | 'scale' | 'ruler' | 'minus' | 'plus' | 'normal' | 'wide' | 'super-wide' | 'pen' | 'trash' | 'sun'
 
 export function ToolbarIcon({ name }: { name: ToolbarIconName }) {
   const paths: Partial<Record<ToolbarIconName, string>> = {
@@ -9,7 +9,9 @@ export function ToolbarIcon({ name }: { name: ToolbarIconName }) {
     ruler: 'M3 16 16 3l5 5L8 21ZM7 12l2 2m1-5 3 3m0-6 2 2',
     minus: 'M5 12h14',
     plus: 'M5 12h14M12 5v14',
+    pen: 'M4 20l1-5L16 4a2.1 2.1 0 0 1 3 0l1 1a2.1 2.1 0 0 1 0 3L9 19ZM14 6l4 4',
     trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
+    sun: 'M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5',
   }
   const height = name === 'normal' ? 16 : name === 'wide' ? 11 : 7
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"

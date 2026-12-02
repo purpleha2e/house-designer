@@ -1,15 +1,147 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Box3, Mesh, Raycaster, Vector3, type MeshStandardMaterial } from 'three'
+import { Box3, Mesh, Raycaster, Vector3, type MeshPhysicalMaterial, type MeshStandardMaterial } from 'three'
 import { createDoorDesign, createGarageDoorDesign, DEFAULT_DOOR_GROOVE_COLOR, DOOR_CASING_WIDTH, doorDefinition, doorFrameProfiles, doorPresetPanels, doorStyles, getDoorMaterialIds,
   getDoorOpeningSize, getDoorPanelTextureValue, normalizeDoorAngles, spaceDoorPanels, validateDoorDesign, type DoorDesign,
-  type DoorFrameProfile } from '../src/doorDesign.ts'
+  doorTypePreset, doorControls, doorHandleStyles, exteriorDoorPanels, exteriorPanelLayouts, type DoorHandleStyle, type DoorFrameProfile } from '../src/doorDesign.ts'
 import { createDoorGeometry, setDoorLeafAngles } from '../src/doorGeometry.ts'
 import { doorPlacementFits, normalizeFloor } from '../src/modelPlacement.ts'
 import { getModelLibraryRoot } from '../src/models/modelLibrarySections.ts'
 import type { FloorLevel } from '../src/types.ts'
 
 const near = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-6)
+
+test('saved door presets rebuild their library type and full wall opening', () => {
+  for (const [type, mount, leaves] of [
+    ['interior', 'interior-door', 1], ['front', 'exterior-door', 1], ['back', 'exterior-door', 1],
+    ['patio', 'patio-door', 1], ['french', 'patio-door', 2], ['bifold', 'patio-door', 4], ['sliding', 'patio-door', 2],
+  ] as const) {
+    const design = doorTypePreset(type)
+    const saved = doorDefinition('example', 'Example', design)
+    const restored = doorDefinition('example', 'Example', JSON.parse(JSON.stringify(saved.doorDesign)))
+    assert.equal(restored.wallMount, mount)
+    assert.equal(restored.objectType, mount)
+    near(restored.openingWidth!, leaves * design.width + (leaves - 1) * .004 + 2 * design.jambWidth + .006)
+  }
+  for (const layout of Object.keys(exteriorPanelLayouts) as (keyof typeof exteriorPanelLayouts)[]) {
+    assert.equal(validateDoorDesign({ ...doorTypePreset('front'), panels: exteriorDoorPanels(layout) }), null)
+  }
+})
+
+test('shaped door lights have a 30 mm pane and an unobstructed opening on both faces', () => {
+  for (const shape of ['rectangle', 'arch', 'oval'] as const) for (const style of ['raised', 'vertical'] as const) {
+    const panel = { left: .2, bottom: .5, width: .6, height: .4, shape }
+    const design = { ...doorTypePreset('back'), style, panels: [panel] }
+    const door = createDoorGeometry(design)
+    door.updateMatrixWorld(true)
+    const leaf = door.getObjectByName('door-leaf-0')!
+    const wood = leaf.getObjectByName('door-leaf-woodwork')!, glass = leaf.getObjectByName('door-glazing')!
+    near(new Box3().setFromObject(glass).getSize(new Vector3()).z, .03)
+    for (const face of [1, -1]) {
+      const ray = (u: number, v: number) => new Raycaster(new Vector3(
+        leaf.position.x + (panel.left + u * panel.width) * design.width,
+        leaf.position.y + (panel.bottom + v * panel.height) * design.height, face), new Vector3(0,0,-face))
+      assert.equal(ray(.48,.49).intersectObject(wood).length, 0)
+      assert.ok(ray(.48,.49).intersectObject(glass).length)
+      const corner = ray(.09,.94)
+      assert.equal(corner.intersectObject(wood).length > 0, shape !== 'rectangle')
+    }
+  }
+})
+
+test('door glazing grids save separate panes and continuous timber bars on each French leaf', () => {
+  for (const shape of ['rectangle', 'arch', 'oval'] as const) {
+    const base = doorTypePreset('french')
+    const panel = { ...base.panels[0], shape, glazingGrid: { columns: 2, rows: 3 } }
+    const saved = doorDefinition('divided', 'Divided glass', { ...base, panels: [panel] })
+    const design: DoorDesign = JSON.parse(JSON.stringify(saved.doorDesign))
+    assert.deepEqual(design.panels[0].glazingGrid, { columns: 2, rows: 3 })
+    assert.equal(validateDoorDesign(design), null)
+    const door = createDoorGeometry(design)
+    door.updateMatrixWorld(true)
+    for (const index of [0, 1]) {
+      const leaf = door.getObjectByName(`door-leaf-${index}`)!
+      const wood = leaf.getObjectByName('door-leaf-woodwork')!
+      const glass = leaf.getObjectByName('door-glazing')!
+      near(new Box3().setFromObject(glass).getSize(new Vector3()).z, .03)
+      for (const face of [1, -1]) {
+        const ray = (u: number, v: number) => new Raycaster(new Vector3(
+          leaf.position.x + (panel.left + u * panel.width - index) * design.width,
+          leaf.position.y + (panel.bottom + v * panel.height) * design.height, face), new Vector3(0, 0, -face))
+        for (const u of [.26, .74]) for (const v of [.18, .5, .82]) {
+          assert.ok(ray(u, v).intersectObject(glass).length)
+          assert.equal(ray(u, v).intersectObject(wood).length, 0)
+        }
+        const horizontalBar = (.015 + (panel.height * design.height - .03) / 3) / (panel.height * design.height)
+        for (const bar of [ray(.5, .46), ray(.26, horizontalBar)]) {
+          assert.ok(bar.intersectObject(wood).length)
+          assert.equal(bar.intersectObject(glass).length, 0)
+        }
+      }
+    }
+  }
+})
+
+test('stable door halves carry their own glazing and hardware as they open independently', () => {
+  const design = { ...doorTypePreset('back'), stableSplit: 1.02, letterbox: { center: .45, height: .9 },
+    knocker: { center: .5, height: 1.1, style: 'urn' as const } }
+  assert.deepEqual(doorControls(design), ['lower half', 'upper half'])
+  assert.ok(validateDoorDesign({ ...design, panels: exteriorDoorPanels('full') }))
+  const door = createDoorGeometry(doorDefinition('stable','Stable',design).doorDesign!)
+  const lower = door.getObjectByName('door-leaf-0')!, upper = door.getObjectByName('door-leaf-1')!
+  assert.equal(lower.getObjectByName('letterbox-plate')?.parent, lower)
+  assert.equal(upper.getObjectByName('urn-pull')?.parent, upper)
+  assert.equal(upper.getObjectByName('door-glazing')?.parent, upper)
+  setDoorLeafAngles(door, design, [0,75])
+  near(lower.rotation.y, 0)
+  near(upper.rotation.y, -75*Math.PI/180)
+})
+
+test('bi-fold joints stay connected all the way to a thickness-wide stack per panel', () => {
+  for (const handing of ['left','right'] as const) for (const swing of ['front','back'] as const) {
+    for (const foldPanels of [2,3,4,5,6]) {
+      const design = { ...doorTypePreset('bifold'), handing, swing, foldPanels }
+      const door = createDoorGeometry(design)
+      const run = (design.width + .004) * (handing === 'left' ? 1 : -1)
+      for (const angle of [0,45,90]) {
+        setDoorLeafAngles(door, design, [angle,0])
+        door.updateMatrixWorld(true)
+        const stack = new Box3()
+        for (let i = 0; i < foldPanels; i++) {
+          const leaf = door.getObjectByName(`door-leaf-${i}`)!
+          stack.union(new Box3().setFromObject(leaf.getObjectByName('door-leaf-woodwork')!))
+          const next = door.getObjectByName(`door-leaf-${i+1}`)
+          if (!next) continue
+          const pinZ = design.thickness / 2 * (swing === 'front' ? 1 : -1) * (i % 2 ? 1 : -1)
+          const end = leaf.localToWorld(new Vector3(run, 0, pinZ))
+          near(end.distanceTo(next.localToWorld(new Vector3(0,0,pinZ))), 0)
+        }
+        if (angle === 90) near(stack.max.x - stack.min.x, foldPanels * design.thickness)
+      }
+    }
+  }
+})
+
+test('sliding patio doors stack on the selected side with clearance between the two tracks', () => {
+  for (const handing of ['left','right'] as const) {
+    const design = { ...doorTypePreset('sliding'), handing }
+    const door = createDoorGeometry(design)
+    const left = door.getObjectByName('door-leaf-0')!, right = door.getObjectByName('door-leaf-1')!
+    const moving = handing === 'left' ? right : left, fixed = moving === right ? left : right
+    const start = moving.position.clone(), reference = fixed.position.clone()
+    for (const angle of [45,90]) {
+      setDoorLeafAngles(door, design, [angle,0])
+      near(Math.abs(moving.position.x - start.x), (design.width + .004) * angle / 90)
+      near(fixed.position.distanceTo(reference), 0)
+      assert.ok(Math.abs(moving.position.z - fixed.position.z) > design.thickness)
+    }
+    door.updateMatrixWorld(true)
+    const a = new Box3().setFromObject(left.getObjectByName('door-leaf-woodwork')!)
+    const b = new Box3().setFromObject(right.getObjectByName('door-leaf-woodwork')!)
+    near(a.min.x, b.min.x)
+    near(a.max.x, b.max.x)
+  }
+})
 
 test('sectional garage doors use their opening dimensions, finish and panel count', () => {
   const base = createGarageDoorDesign(4.8, 2.1)
@@ -246,6 +378,28 @@ test('plank grooves surround each plank in both directions and on both faces of 
   assert.equal(createDoorGeometry({ ...design, style: 'raised', panels: doorPresetPanels('raised') }).getObjectByName('door-plank-grooves'), undefined)
 })
 
+test('exterior timber infill has a level recessed face and uniform normals inside its moulding', () => {
+  for (const panelDetail of ['simple', 'detailed'] as const) {
+    const design = { ...doorTypePreset('back'), panelDetail }
+    const door = createDoorGeometry(design)
+    door.updateMatrixWorld(true)
+    const leaf = door.getObjectByName('door-leaf-0')!, wood = leaf.getObjectByName('door-leaf-woodwork')!
+    const panel = design.panels[0]
+    const x = leaf.position.x + design.width * panel.left, y = leaf.position.y + design.height * panel.bottom
+    const width = design.width * panel.width, height = design.height * panel.height
+    for (const face of [-1, 1]) {
+      const hit = (dx: number, dy: number) => new Raycaster(new Vector3(x + dx, y + dy, face), new Vector3(0,0,-face)).intersectObject(wood)[0]
+      const centre = hit(width / 2, height / 2)
+      for (const dx of [.033, width / 2, width - .033]) for (const dy of [.033, height / 2, height - .033]) {
+        const point = hit(dx, dy)
+        near(point.point.z, centre.point.z)
+        near(point.normal!.distanceTo(new Vector3(0,0,face)), 0)
+      }
+      assert.ok((hit(.003, height / 2).point.z - centre.point.z) * face > .002)
+    }
+  }
+})
+
 test('the detailed raised panel has stepped, recessed moulding around a raised centre', () => {
   const initial = { ...createDoorDesign(), style: 'raised' as const, panels: doorPresetPanels('raised') }
   const detailed = doorDefinition('detailed', 'Detailed raised', { ...initial, panelDetail: 'detailed' }).doorDesign!
@@ -286,6 +440,86 @@ test('adjustable handles sit at the saved height from the floor on both sides of
   }
   const olderDoor = createDoorGeometry({ ...initial, handleHeight: undefined })
   near(olderDoor.getObjectByName('door-handle')!.position.y, 1)
+})
+
+test('saved handle styles mount to both faces at the specified height', () => {
+  for (const handleStyle of Object.keys(doorHandleStyles) as DoorHandleStyle[]) {
+    const saved = doorDefinition('front', 'Front door', { ...doorTypePreset('front'), handleStyle, handleHeight: 1.19 })
+    const design: DoorDesign = JSON.parse(JSON.stringify(saved.doorDesign))
+    assert.equal(design.handleStyle, handleStyle)
+    const door = createDoorGeometry(design)
+    door.updateMatrixWorld(true)
+    const leaf = door.getObjectByName('door-leaf-0')!
+    const handles = leaf.children.filter(part => part.name === 'door-handle')
+    assert.equal(handles.length, 2)
+    for (const [index, handle] of handles.entries()) {
+      const face = index === 0 ? -1 : 1
+      const position = handle.getWorldPosition(new Vector3())
+      near(position.y, 1.19)
+      assert.ok(position.z * face > design.thickness / 2)
+      assert.equal(handle.userData.doorHandleLeaf, 0)
+    }
+    for (const plate of leaf.children.filter(part => part.name === 'handle-backplate' || part.name === 'handle-escutcheon')) {
+      const point = plate.getWorldPosition(new Vector3())
+      const face = Math.sign(point.z)
+      const holeY = point.y + (plate.name === 'handle-backplate' ? -.057 : .004)
+      const ray = (x: number) => new Raycaster(new Vector3(point.x + x, holeY, face), new Vector3(0,0,-face))
+      assert.equal(ray(0).intersectObject(plate).length, 0)
+      assert.ok(ray(.01).intersectObject(plate).length)
+    }
+  }
+})
+
+test('a saved handle material targets the grip while an instance hardware override still covers the fittings', () => {
+  const design = { ...doorTypePreset('front'), handleMaterialId: 'local-material-enamel' }
+  const restored: DoorDesign = JSON.parse(JSON.stringify(doorDefinition('door', 'Front door', design).doorDesign))
+  assert.deepEqual(getDoorMaterialIds(restored), { hd_handle: design.handleMaterialId })
+  assert.deepEqual(getDoorMaterialIds(restored, { hd_handle: 'instance-finish' }),
+    { hd_handle: 'instance-finish', hd_door_fittings: 'instance-finish', hd_letterbox: 'instance-finish' })
+  assert.ok(validateDoorDesign({ ...restored, handleMaterialId: ' ' }))
+})
+
+test('letterbox and knocker keep their own finishes after saving and placement', () => {
+  const design = { ...doorTypePreset('front'), handleStyle: 'round-knob' as const, handleMaterialId: 'gold',
+    letterbox: { center: .5, height: .95, materialId: 'bronze' },
+    knocker: { center: .5, height: 1.45, style: 'urn' as const, materialId: 'silver' } }
+  const saved = doorDefinition('front', 'Front door', design)
+  const restored: DoorDesign = JSON.parse(JSON.stringify(saved.doorDesign))
+  assert.deepEqual(saved.materialRegions?.slice(-2).map(region => region.id), ['hd_letterbox', 'hd_knocker'])
+  assert.deepEqual(getDoorMaterialIds(restored, { hd_handle: 'enamel', hd_letterbox: 'copper' }),
+    { hd_handle: 'enamel', hd_door_fittings: 'enamel', hd_letterbox: 'copper', hd_knocker: 'silver' })
+  const geometry = createDoorGeometry(restored)
+  const material = (name: string) => (geometry.getObjectByName(name) as Mesh).material as MeshPhysicalMaterial
+  assert.equal(material('handle-backplate'), material('door-handle'))
+  assert.equal(material('letterbox-plate'), material('letterbox-flap'))
+  assert.equal(material('letterbox-plate').name, 'hd_letterbox')
+  for (const part of ['knocker-striker', 'knocker-mount', 'urn-pull']) assert.equal(material(part), material('door-knocker'))
+  assert.equal(material('door-knocker').name, 'hd_knocker')
+  assert.ok(validateDoorDesign({ ...design, knocker: { ...design.knocker, materialId: ' ' } }))
+})
+
+test('a stable upper ring pull moves with its half and a centred lower knob stays on its half', () => {
+  const design = { ...doorTypePreset('back'), stableSplit: 1.025, handleStyle: 'octagonal-knob' as const,
+    handlePosition: 'centre' as const, upperHandleStyle: 'ring-pull' as const }
+  const door = createDoorGeometry(doorDefinition('stable-handles', 'Stable door', design).doorDesign!)
+  door.updateMatrixWorld(true)
+  const lower = door.getObjectByName('door-leaf-0')!
+  const upper = door.getObjectByName('door-leaf-1')!
+  const knob = lower.getObjectByName('door-handle') as Mesh
+  const ring = upper.getObjectByName('door-handle') as Mesh
+  near(knob.getWorldPosition(new Vector3()).x, 0)
+  assert.equal(ring.geometry.type, 'TorusGeometry')
+  const ringFinish = ring.material as MeshPhysicalMaterial
+  assert.equal(ringFinish.name, 'hd_handle')
+  assert.equal(ringFinish.anisotropy, 0)
+  assert.ok((knob.material as MeshPhysicalMaterial).anisotropy > 0)
+  assert.equal(ring.userData.doorHandleLeaf, 1)
+  assert.notEqual(ring.getWorldPosition(new Vector3()).x, 0)
+  const lowerBefore = knob.getWorldPosition(new Vector3())
+  const upperBefore = ring.getWorldPosition(new Vector3())
+  setDoorLeafAngles(door, design, [0, 75])
+  assert.ok(ring.getWorldPosition(new Vector3()).distanceTo(upperBefore) > .5)
+  near(knob.getWorldPosition(new Vector3()).distanceTo(lowerBefore), 0)
 })
 
 test('each double-door leaf turns independently around its hinge', () => {

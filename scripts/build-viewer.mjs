@@ -138,6 +138,11 @@ async function prepare(projectPath, title, allowUnbaked = false, retiredModelIds
   }
   for (const model of mergedDefinitions) {
     model.sourceUrl = await portableUrl(model.sourceUrl)
+    for (const finish of model.catalogueFinishes ?? []) {
+      for (const key of Object.keys(finish.pbr)) {
+        if (key.endsWith('TextureUrl')) finish.pbr[key] = await portableUrl(finish.pbr[key])
+      }
+    }
     // Tour UI has no catalogue thumbnails.
     delete model.previewUrl
   }

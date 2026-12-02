@@ -30,7 +30,7 @@ try {
   await b.evaluate(`(()=>{const input=[...document.querySelectorAll('#three-settings-menu label')].find(l=>l.textContent.trim()==='Light shadows').querySelector('input');if(!input.checked)input.click();document.querySelector('[aria-label="3D view menu"]').click()})()`)
   report.before = await b.evaluate(`({programs:lightState().gl.info.programs.map(p=>p.cacheKey),lights:(()=>{const a=[];lightState().scene.traverse(o=>{if(o.isPointLight||o.isSpotLight)a.push({type:o.type,power:o.power})});return a})()})`)
   console.log('Startup ready', report.before.lights)
-  await b.evaluate(`propsMatching(p=>p?.onOpenModelSelector).onOpenModelSelector('objects')`)
+  await b.evaluate(`propsMatching(p=>p?.onOpenModelSelector).onOpenModelSelector()`)
   await b.wait(`!!propsMatching(p=>p?.onSelectModel&&p.models)`)
   await b.evaluate(`window.lightDrawAt=0;const s=lightState(),render=s.gl.renderBufferDirect.bind(s.gl);
     s.gl.renderBufferDirect=(...args)=>{const result=render(...args);if(window.lightApplyAt&&!lightDrawAt&&args[0]===s.camera&&args[1]===s.scene&&args[4].userData.houseDesignerRole==='wall-engine-render'){

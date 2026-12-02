@@ -41,7 +41,7 @@ import { stoneLedgeGeometry } from '../windowSillGeometry'
 import { PictureFrameMesh } from './PictureFrameMesh'
 import { KitchenUnitMesh } from './KitchenUnitMesh'
 import { DoorMesh } from './DoorMesh'
-import { getDoorHandleHeight, getDoorMaterialIds, normalizeDoorAngles, type DoorDesign } from '../doorDesign'
+import { doorControls, doorRenderMaterialRegions, getDoorHandleHeight, getDoorMaterialIds, normalizeDoorAngles, type DoorDesign } from '../doorDesign'
 import { getKitchenUnitSize } from '../kitchenUnitDesign'
 import { StairMesh } from './StairMesh'
 import { VideoObjectMaterial } from './VideoObjectMaterial'
@@ -57,7 +57,7 @@ import { ROOM_EXPOSURE_STORAGE } from '../roomExposure'
 import {EDITOR_LIGHTING_VIEWS,editorLightingDisplay,editorLightingOverrides,type EditorLightingView} from '../editorViewLighting'
 import { initialViewportLightingModel, normalizeViewportLightingModel, type ViewportLightingModel } from '../viewportLightingModel'
 import { publishViewportLightingMode, recordViewportLightingWork } from '../viewportLightingWork'
-import { DesignLighting } from './DesignLighting'
+import { DesignLighting, designKeyLight } from './DesignLighting'
 import { openHouseLightingLab } from '../lightingLab/houseBridge'
 import type { EffectComposer as EffectComposerImpl } from 'postprocessing'
 import { SceneRenderer } from './SceneRenderer'
@@ -79,6 +79,7 @@ import { INDIRECT_MAX_LOCAL_LIGHTS } from '../indirectLighting'
 import { createIndirectLiveInput, type IndirectLiveInput } from '../indirectLiveInput'
 import { createLocalLightControl, type LocalLightControl } from '../localLightControl'
 import { getSharedSurfaceKtx2Loader as getSharedKtx2Loader } from '../materials/surfaceKtx2Loader'
+import { invertRoughnessTexture } from '../materials/invertRoughnessTexture'
 import { PbrEnvironmentProvider } from './PbrEnvironment'
 import { IndirectLighting } from './IndirectLighting'
 import { ExperimentalHybridControls, type EditorGIBackend } from './ExperimentalHybridControls'
@@ -1702,6 +1703,7 @@ function SunLight({
   shadows,
   shadowControl,
   skyMode,
+  design = false,
 }: {
   enabled: boolean
   lightDirection: LightDirection
@@ -1709,8 +1711,9 @@ function SunLight({
   sceneBounds: ReturnType<typeof getSceneBounds>
   shadowMapSize?: number
   shadows: boolean
-  shadowControl: LightShadowState
+  shadowControl?: LightShadowState
   skyMode: DaylightSkyMode
+  design?: boolean
 }) {
   const lightRef = useRef<DirectionalLight>(null)
   const targetRef = useRef<Object3D>(null)
@@ -1719,14 +1722,14 @@ function SunLight({
     const update = () => {
       const shadow = lightRef.current?.shadow
       if (!shadow) return
-      shadow.intensity = shadows && shadowControl.get() ? 1 : 0
+      shadow.intensity = shadows && (shadowControl?.get() ?? true) ? 1 : 0
       shadow.autoUpdate = false
       shadow.needsUpdate = !shadow.map || shadow.intensity > 0
       scene.userData.liveLightRevision = (scene.userData.liveLightRevision ?? 0) + 1
       invalidate()
     }
     update()
-    return shadowControl.subscribe(update)
+    return shadowControl?.subscribe(update)
   }, [shadowControl, shadows, scene, invalidate])
 
   useEffect(() => {
@@ -1754,12 +1757,12 @@ function SunLight({
     const radius = horizontalDistance * Math.max(0.08, Math.cos(direction.elevation))
     light.position.set(
       sceneBounds.centerX + Math.cos(direction.azimuth) * radius,
-      Math.max(0.8, Math.sin(direction.elevation) * verticalDistance),
+      Math.max(0.8, Math.sin(direction.elevation) * (design ? horizontalDistance : verticalDistance)),
       sceneBounds.centerZ + Math.sin(direction.azimuth) * radius,
     )
-    const appearance = daylightSunAppearance(direction.elevation, skyMode)
-    light.color.copy(appearance.color)
-    light.intensity = enabled ? appearance.intensity * strength : 0
+    const appearance = design ? designKeyLight : daylightSunAppearance(direction.elevation, skyMode)
+    light.color.set(appearance.color)
+    light.intensity = enabled ? appearance.intensity * (design ? 1 : strength) : 0
     light.userData.daylightElevation = direction.elevation
     if(!previous || previous.azimuth!==direction.azimuth || previous.elevation!==direction.elevation || previous.bounds!==sceneBounds){
       light.shadow.needsUpdate=light.castShadow
@@ -2673,7 +2676,6 @@ function WallSegmentMesh({
       <SurfaceMeshStandardMaterial
         attach={attach}
         assignment={assignment}
-        displacementEnabled={false}
         material={material}
         polygonOffsetFactor={0}
         polygonOffsetUnits={0}
@@ -3569,7 +3571,6 @@ function WallEngineMaterialSlot({
         assignment={assignment}
         openingPreview
         wallShadowReceiver
-        displacementEnabled={false}
         material={material}
         polygonOffsetFactor={0}
         polygonOffsetUnits={0}
@@ -3621,7 +3622,6 @@ function getRoofInfillMaterialAssignment(
 
 type LoadedSurfaceTextures = {
   aoMap?: Texture
-  displacementMap?: Texture
   map?: Texture
   metalnessMap?: Texture
   normalMap?: Texture
@@ -3644,6 +3644,7 @@ type LoadedSurfaceTextureEntry = readonly [
 
 type SurfaceTextureRequest = {
   entriesToLoad: LoadedSurfaceTextureEntry[]
+  invertRoughness?: boolean
   maxTextureSize?: number
   repeatX: number
   repeatY: number
@@ -4762,6 +4763,7 @@ function loadSurfaceTexture(
   textureUrl: string,
   {
     gl,
+    invertRoughness,
     isColorMap,
     maxSize,
     repeatX,
@@ -4769,6 +4771,7 @@ function loadSurfaceTexture(
     rotationRadians,
   }: {
     gl?: WebGLRenderer
+    invertRoughness?: boolean
     isColorMap: boolean
     maxSize?: number
     repeatX: number
@@ -4776,11 +4779,11 @@ function loadSurfaceTexture(
     rotationRadians: number
   },
 ) {
-  return new Promise<Texture>((resolve) => {
+  return new Promise<Texture | undefined>((resolve) => {
     const isKtx2 = textureUrl.toLowerCase().includes('.ktx2')
 
     if (isKtx2 && !gl) {
-      resolve(undefined as unknown as Texture)
+      resolve(undefined)
       return
     }
 
@@ -4790,10 +4793,23 @@ function loadSurfaceTexture(
         })()
       : sharedSurfaceTextureLoader
 
+    const fail = () => {
+      recordEngineLog('texture-load-failed', getAssetFileName(textureUrl))
+      resolve(undefined)
+    }
     try {
       loader.load(
         textureUrl,
-        (texture) => {
+        (source) => {
+          let texture: Texture = source
+          if (invertRoughness) {
+            try {
+              texture = invertRoughnessTexture(source)
+            } catch {
+              fail()
+              return
+            }
+          }
           texture.anisotropy = Math.max(1, Math.min(4, gl?.capabilities.getMaxAnisotropy() ?? 1))
           const configuredTexture = configureSurfaceTexture(texture, {
               isColorMap,
@@ -4812,17 +4828,10 @@ function loadSurfaceTexture(
           resolve(configuredTexture)
         },
         undefined,
-        () => {
-          recordEngineLog(
-            'texture-load-failed',
-            getAssetFileName(textureUrl),
-          )
-          resolve(undefined as unknown as Texture)
-        },
+        fail,
       )
     } catch {
-      recordEngineLog('texture-load-failed', getAssetFileName(textureUrl))
-      resolve(undefined as unknown as Texture)
+      fail()
     }
   })
 }
@@ -4830,14 +4839,12 @@ function loadSurfaceTexture(
 function getSurfaceTextureRequest(
   material: SurfaceMaterialProduct,
   assignment: SurfaceMaterialAssignment,
-  displacementEnabled: boolean,
   textureQuality: SurfaceTextureQuality,
   repeatOverride?: { repeatX: number; repeatY: number },
 ): SurfaceTextureRequest {
   const {
     ambientOcclusionTextureUrl,
     baseColorTextureUrl,
-    displacementTextureUrl,
     metalnessTextureUrl,
     normalTextureUrl,
     repeatX = 1,
@@ -4850,15 +4857,13 @@ function getSurfaceTextureRequest(
   const effectiveRepeatY = (repeatOverride?.repeatY ?? repeatY) / textureScale
   const activeAmbientOcclusionTextureUrl =
     textureQuality === 'pbr' ? ambientOcclusionTextureUrl : undefined
-  const activeDisplacementTextureUrl = displacementEnabled
-    ? displacementTextureUrl
-    : undefined
   const activeMetalnessTextureUrl =
     textureQuality === 'pbr' ? metalnessTextureUrl : undefined
   const activeNormalTextureUrl =
     textureQuality === 'pbr' ? normalTextureUrl : undefined
   const activeRoughnessTextureUrl =
     textureQuality === 'pbr' ? roughnessTextureUrl : undefined
+  const invertRoughness = Boolean(activeRoughnessTextureUrl && material.pbr.roughnessInvert)
   const maxTextureSize =
     textureQuality === 'base-only' ? WALL_TEXTURE_MAX_SIZE : undefined
   const textureEntries: SurfaceTextureEntry[] = [
@@ -4867,7 +4872,6 @@ function getSurfaceTextureRequest(
     ['roughnessMap', activeRoughnessTextureUrl, false],
     ['metalnessMap', activeMetalnessTextureUrl, false],
     ['aoMap', activeAmbientOcclusionTextureUrl, false],
-    ['displacementMap', activeDisplacementTextureUrl, false],
   ]
   const entriesToLoad = textureEntries.filter(
     (entry): entry is LoadedSurfaceTextureEntry => Boolean(entry[1]),
@@ -4875,10 +4879,10 @@ function getSurfaceTextureRequest(
   const textureCacheKey = [
     activeAmbientOcclusionTextureUrl ?? '',
     baseColorTextureUrl ?? '',
-    activeDisplacementTextureUrl ?? '',
     activeMetalnessTextureUrl ?? '',
     activeNormalTextureUrl ?? '',
     activeRoughnessTextureUrl ?? '',
+    invertRoughness,
     effectiveRepeatX,
     effectiveRepeatY,
     maxTextureSize ?? '',
@@ -4887,6 +4891,7 @@ function getSurfaceTextureRequest(
 
   return {
     entriesToLoad,
+    invertRoughness,
     maxTextureSize,
     repeatX: effectiveRepeatX,
     repeatY: effectiveRepeatY,
@@ -4915,6 +4920,7 @@ function getOrLoadSurfaceTextures(
     request.entriesToLoad.map(async ([key, textureUrl, isColorMap]) => {
       const texture = await loadSurfaceTexture(textureUrl, {
         gl,
+        invertRoughness: key === 'roughnessMap' && request.invertRoughness,
         isColorMap,
         maxSize: request.maxTextureSize,
         repeatX: request.repeatX,
@@ -4944,7 +4950,6 @@ function getOrLoadSurfaceTextures(
 function useSurfaceMaterialTextures(
   material: SurfaceMaterialProduct | undefined,
   assignment: SurfaceMaterialAssignment | undefined,
-  displacementEnabled: boolean,
   textureQuality: SurfaceTextureQuality,
   repeatOverride?: { repeatX: number; repeatY: number },
 ) {
@@ -4956,14 +4961,12 @@ function useSurfaceMaterialTextures(
         ? getSurfaceTextureRequest(
             material,
             assignment,
-            opaqueMaterialDiagnostic ? false : displacementEnabled,
             designMaterials || pbrMaterialDiagnostic ? 'pbr' : opaqueMaterialDiagnostic ? 'base-only' : textureQuality,
             repeatOverride,
           )
         : emptySurfaceTextureRequest,
     [
       assignment,
-      displacementEnabled,
       designMaterials,
       material,
       repeatOverride,
@@ -5076,7 +5079,6 @@ const MaterialVariationVrContext = createContext(false)
 function SurfaceMeshStandardMaterial({
   attach,
   depthWrite,
-  displacementEnabled = true,
   material,
   assignment,
   normalScale,
@@ -5092,7 +5094,6 @@ function SurfaceMeshStandardMaterial({
 }: {
   attach?: string
   depthWrite?: boolean
-  displacementEnabled?: boolean
   material: SurfaceMaterialProduct
   assignment: SurfaceMaterialAssignment
   normalScale?: Vector2
@@ -5111,7 +5112,6 @@ function SurfaceMeshStandardMaterial({
   const textures = useSurfaceMaterialTextures(
     material,
     assignment,
-    displacementEnabled,
     textureQuality,
     repeatOverride,
   )
@@ -5158,7 +5158,7 @@ function SurfaceMeshStandardMaterial({
       invalidate()
     }
   }, [scene, invalidate, openingPreview, textures.map, textures.normalMap, textures.roughnessMap,
-    textures.metalnessMap, textures.aoMap, textures.displacementMap, variationKey,
+    textures.metalnessMap, textures.aoMap, variationKey,
     environmentMap, surfaceMaterialShader])
   useLayoutEffect(() => {
     // A colour texture can arrive after the geometry preview was copied. Its
@@ -5180,8 +5180,6 @@ function SurfaceMeshStandardMaterial({
       aoMap={textures.aoMap ?? null}
       color={baseColor}
       depthWrite={depthWrite}
-      displacementMap={textures.displacementMap ?? null}
-      displacementScale={displacementEnabled ? material.pbr.displacementScale ?? 0 : 0}
       map={textures.map ?? null}
       metalness={material.pbr.metalness ?? 0}
       metalnessMap={textures.metalnessMap ?? null}
@@ -5259,11 +5257,9 @@ function SceneResourcePreloader({
       assignment: SurfaceMaterialAssignment,
       material: SurfaceMaterialProduct | undefined,
       {
-        displacementEnabled,
         repeatOverride,
         textureQuality,
       }: {
-        displacementEnabled: boolean
         repeatOverride?: { repeatX: number; repeatY: number }
         textureQuality: SurfaceTextureQuality
       },
@@ -5275,7 +5271,6 @@ function SceneResourcePreloader({
       const request = getSurfaceTextureRequest(
         material,
         assignment,
-        displacementEnabled,
         designMaterials ? 'pbr' : textureQuality,
         repeatOverride,
       )
@@ -5300,7 +5295,6 @@ function SceneResourcePreloader({
         assignment.target.type === 'wall-surface-fragment'
       ) {
         addRequest(assignment, material, {
-          displacementEnabled: false,
           textureQuality: getWallSurfaceTextureQuality(material),
         })
         return
@@ -5313,7 +5307,6 @@ function SceneResourcePreloader({
         assignment.target.type === 'roof'
       ) {
         addRequest(assignment, material, {
-          displacementEnabled: false,
           textureQuality: 'pbr',
         })
         return
@@ -5323,7 +5316,6 @@ function SceneResourcePreloader({
         const floorSlabEdgeTarget = assignment.target
 
         addRequest(assignment, material, {
-          displacementEnabled: false,
           textureQuality: getWallSurfaceTextureQuality(material),
         })
 
@@ -5347,7 +5339,6 @@ function SceneResourcePreloader({
             const length = Math.hypot(nextPoint.x - point.x, nextPoint.y - point.y)
 
             addRequest(assignment, material, {
-              displacementEnabled: false,
               repeatOverride: getSurfaceRepeatForDimensions(
                 material,
                 length,
@@ -5392,7 +5383,6 @@ function SceneResourcePreloader({
           }
 
           addRequest(assignment, material, {
-            displacementEnabled: false,
             textureQuality: getWallSurfaceTextureQuality(material),
           })
         })
@@ -6964,7 +6954,6 @@ function FloorSlabEdgeFace({
         ) : assignment && material ? (
           <SurfaceMeshStandardMaterial
             assignment={assignment}
-            displacementEnabled={false}
             material={material}
             polygonOffsetFactor={openingReveal ? 0 : -2}
             polygonOffsetUnits={openingReveal ? 0 : -2}
@@ -7107,7 +7096,6 @@ function CeilingSlabSolid({
             key={edgeIndex}
             assignment={edge.assignment}
             attach={`material-${edgeIndex + 1}`}
-            displacementEnabled={false}
             material={edge.material}
             polygonOffsetFactor={0}
             polygonOffsetUnits={0}
@@ -8372,7 +8360,6 @@ function WallFootprintMeshes({
                     key={slot.key}
                     attach={`material-${slot.materialIndex}`}
                     assignment={slot.assignment}
-                    displacementEnabled={false}
                     material={slot.material}
                     polygonOffsetFactor={0}
                     polygonOffsetUnits={0}
@@ -8403,7 +8390,6 @@ function WallFootprintMeshes({
                     key={slot.key}
                     attach={`material-${slot.materialIndex}`}
                     assignment={slot.assignment}
-                    displacementEnabled={false}
                     material={slot.material}
                     polygonOffsetFactor={0}
                     polygonOffsetUnits={0}
@@ -9904,7 +9890,7 @@ function WallSurfaceBatches({ children, wireframe }: { children: ReactNode; wire
           solidGable: first.solidGable, roofIds, roofId: roofIds.length === 1 ? roofIds[0] : undefined,
           interior: parts.every(part => part.interior), wallSurfaceBatch: true, wallSurfaceSources }}>
         {first.assignment && first.material ? <SurfaceMeshStandardMaterial assignment={first.assignment}
-          material={first.material} displacementEnabled={false} wallShadowReceiver
+          material={first.material} wallShadowReceiver
           polygonOffsetFactor={first.polygonOffset ? 0 : undefined} polygonOffsetUnits={first.polygonOffset ? 0 : undefined}
           side={first.side} shadowSide={first.shadowSide} textureQuality={getWallSurfaceTextureQuality(first.material)} wireframe={false} />
           : first.fallback === 'internal' ? <InternalWallMaterial wallShadowReceiver side={first.side} shadowSide={first.shadowSide} wireframe={false} />
@@ -10009,7 +9995,6 @@ function RoofInfillMesh({
             assignment && material ? (
               <SurfaceMeshStandardMaterial
                 assignment={assignment}
-                displacementEnabled={false}
                 material={material}
                 wallShadowReceiver
                 shadowSide={DoubleSide}
@@ -10084,7 +10069,7 @@ function SolidGableSurface({ gable, faces, onRegisterPickTarget, selectedSurface
   return <><mesh ref={ref} geometry={geometry} castShadow={!registerBatch && shadowsEnabled} receiveShadow={shadowsEnabled}
     userData={{ houseDesignerRole: registerBatch ? 'gable-pick' : 'roof-infill', solidGable: !registerBatch, roofId: gable.roofId,
       wallId: source.wall?.id, interior: source.interior }}>
-    {registerBatch ? <meshBasicMaterial visible={false} side={FrontSide} /> : assignment && material ? <SurfaceMeshStandardMaterial assignment={assignment} displacementEnabled={false} wallShadowReceiver
+    {registerBatch ? <meshBasicMaterial visible={false} side={FrontSide} /> : assignment && material ? <SurfaceMeshStandardMaterial assignment={assignment} wallShadowReceiver
       material={material} polygonOffsetFactor={0} polygonOffsetUnits={0} side={FrontSide} shadowSide={BackSide}
       textureQuality={getWallSurfaceTextureQuality(material)} wireframe={wireframe} />
       : source.interior ? <InternalWallMaterial wallShadowReceiver shadowSide={BackSide} wireframe={wireframe} />
@@ -10410,7 +10395,6 @@ function HipRoofMesh({
           roofAssignment && roofMaterial ? (
             <SurfaceMeshStandardMaterial
               assignment={roofAssignment}
-              displacementEnabled={false}
               material={roofMaterial}
               shadowSide={DoubleSide}
               side={roofFaceSide}
@@ -10438,7 +10422,6 @@ function HipRoofMesh({
           roofAssignment && roofMaterial ? (
             <SurfaceMeshStandardMaterial
               assignment={roofAssignment}
-              displacementEnabled={false}
               material={roofMaterial}
               shadowSide={BackSide}
               side={roofFaceSide}
@@ -10499,7 +10482,7 @@ function HipRoofMesh({
         {facingWireframe ? <RoofFaceWireframeMaterial side={roofFaceSide ?? FrontSide} /> :
         undersideAssignment && undersideMaterial ? (
           <SurfaceMeshStandardMaterial assignment={undersideAssignment} material={undersideMaterial}
-            displacementEnabled={false} shadowSide={BackSide} side={roofFaceSide}
+            shadowSide={BackSide} side={roofFaceSide}
             textureQuality="pbr" wireframe={wireframe} />
         ) : (
           <meshStandardMaterial color="#4b5563" metalness={0} roughness={0.74}
@@ -11050,7 +11033,6 @@ function RoomFloorSurface({
       <shapeGeometry args={[shapes]} />
       {assignment && material ? <SurfaceMeshStandardMaterial
         assignment={assignment}
-        displacementEnabled={false}
         material={material}
         side={FrontSide}
         wireframe={wireframe}
@@ -11608,7 +11590,6 @@ function RoomPortalFloorMesh({
         {assignment && material ? (
           <SurfaceMeshStandardMaterial
             assignment={assignment}
-            displacementEnabled={false}
             material={material}
             side={FrontSide}
             wireframe={wireframe}
@@ -11771,7 +11752,7 @@ function RoomCeilingFinishMesh({
       <mesh geometry={slopingGeometry} receiveShadow castShadow={shadowsEnabled}
         userData={{ houseDesignerRole: 'room-sloping-ceiling-finish' }}>
         {material && assignment ? <SurfaceMeshStandardMaterial assignment={assignment}
-          displacementEnabled={false} material={material} side={FrontSide} wireframe={wireframe} /> :
+          material={material} side={FrontSide} wireframe={wireframe} /> :
           <meshStandardMaterial color="#e2e8f0" roughness={0.82} side={FrontSide} wireframe={wireframe} />}
       </mesh>
       {/* The finish is hidden from attic views, but the room's ceiling must
@@ -11809,7 +11790,6 @@ function RoomCeilingFinishMesh({
         <shapeGeometry args={[shapes]} />
         {material && assignment ? <SurfaceMeshStandardMaterial
           assignment={assignment}
-          displacementEnabled={false}
           material={material}
           side={BackSide}
           wireframe={wireframe}
@@ -13238,7 +13218,7 @@ function ModelMesh({
         <PlacedKitchenUnit definition={modelDefinition} model={model} castsShadow={castsShadow} onObject={registerKitchenUnit} />
       ) : modelDefinition.doorDesign ? (
         <PlacedDoor definition={modelDefinition} model={model} wallThickness={wallMountWall?.thickness ?? .1}
-          castsShadow={castsShadow} onObject={registerMountedWindow} />
+          castsShadow={shadowsEnabled && isActive} onObject={registerMountedWindow} />
       ) : modelDefinition.sourceUrl ? (
         <ImportedModelContent
           batchable={
@@ -14169,6 +14149,8 @@ function applyModelSurfaceMaterial(scene: Object3D, region: ModelMaterialRegion,
       if ('metalnessMap' in material) {
         material.metalnessMap = textures.metalnessMap ?? null
       }
+      // Brushing belongs to the preset. A chosen surface material supplies its own finish.
+      if (material.userData.doorHardware && 'anisotropy' in material) material.anisotropy = 0
       if ('aoMap' in material) material.aoMap = textures.aoMap ?? null
       if ('displacementMap' in material) material.displacementMap = null
       if ('displacementScale' in material) material.displacementScale = 0
@@ -14194,7 +14176,7 @@ export async function prepareModelMaterialForExport(scene: Object3D, region: Mod
   getRenderer: () => WebGLRenderer, textureScale?: number) {
   const request = getSurfaceTextureRequest(product, {
     id: region.id, materialId: product.id, textureScale, target: { floorId: 'export', type: 'floor' },
-  }, false, 'pbr')
+  }, 'pbr')
   const compressed = request.entriesToLoad.some(([, url]) => url.toLowerCase().includes('.ktx2'))
   const textures = await getOrLoadSurfaceTextures(request, compressed ? getRenderer() : undefined)
   if (request.entriesToLoad.some(([slot]) => !textures[slot])) {
@@ -14205,6 +14187,7 @@ export async function prepareModelMaterialForExport(scene: Object3D, region: Mod
 }
 
 function ImportedModelMaterialOverride({
+  product,
   environmentIntensity,
   environmentMap,
   materialId,
@@ -14213,6 +14196,7 @@ function ImportedModelMaterialOverride({
   textureRotation,
   textureScale,
 }: {
+  product?: SurfaceMaterialProduct
   environmentIntensity: number
   environmentMap: Texture | null
   materialId: string
@@ -14223,7 +14207,7 @@ function ImportedModelMaterialOverride({
 }) {
   const invalidate = useThree((state) => state.invalidate)
   const isVr = useContext(MaterialVariationVrContext)
-  const surfaceMaterial = surfaceMaterialsById.get(materialId)
+  const surfaceMaterial = product ?? surfaceMaterialsById.get(materialId)
   const videoClip = region.id === 'hd_image' ? surfaceMaterial?.videoClip : undefined
   const assignment = useMemo<SurfaceMaterialAssignment>(
     () => ({
@@ -14238,7 +14222,6 @@ function ImportedModelMaterialOverride({
   const textures = useSurfaceMaterialTextures(
     videoClip ? undefined : surfaceMaterial,
     assignment,
-    false,
     'pbr',
   )
 
@@ -14265,10 +14248,11 @@ function ImportedModelMaterialOverride({
   return videoClip ? <VideoObjectMaterial clip={videoClip} model={scene} region={region} materialId={materialId} /> : null
 }
 
-export function ParametricModelMaterials({ root, regions, materials, transforms }: {
+export function ParametricModelMaterials({ root, regions, materials, transforms, products }: {
   root: Object3D
   regions?: ModelMaterialRegion[]
   materials?: Record<string, string>
+  products?: SurfaceMaterialProduct[]
   transforms?: PlacedModel['materialTextureTransforms']
 }) {
   const environment = useContext(PbrEnvironmentContext)
@@ -14276,7 +14260,7 @@ export function ParametricModelMaterials({ root, regions, materials, transforms 
   return <>{regions?.map(region => {
     const materialId = materials?.[region.id]
     return materialId ? <ImportedModelMaterialOverride key={region.id} scene={root} region={region}
-      materialId={materialId} environmentMap={environment.map} environmentIntensity={environment.intensity}
+      materialId={materialId} product={products?.find(item => item.id === materialId)} environmentMap={environment.map} environmentIntensity={environment.intensity}
       {...getModelMaterialTextureTransform(transforms, region.id)} /> : null
   })}</>
 }
@@ -14298,7 +14282,7 @@ function WindowLedge({ ledge, width, depth, sx, sy, sz, active, wireframe, casts
     textureScale: ledge.textureScale, target: { type: 'floor', floorId: 'model-material' } }), [ledge.materialId, ledge.textureScale])
   useEffect(() => () => geometry.dispose(), [geometry])
   return <mesh name="stone-ledge" scale={[1 / sx, 1 / sy, 1 / sz]} geometry={geometry} castShadow={active && castsShadow} receiveShadow={active}>
-    {product ? <SurfaceMeshStandardMaterial material={product} assignment={assignment} wireframe={wireframe} displacementEnabled={false}
+    {product ? <SurfaceMeshStandardMaterial material={product} assignment={assignment} wireframe={wireframe}
       polygonOffsetFactor={-1} polygonOffsetUnits={-1} /> :
       <meshStandardMaterial color={ledge.color} roughness={.88} wireframe={wireframe} transparent={!active} opacity={active ? 1 : .24}
         polygonOffset polygonOffsetFactor={-1} polygonOffsetUnits={-1} />}
@@ -14317,11 +14301,20 @@ function PlacedDoor({ definition, model, wallThickness, castsShadow, onObject }:
   const materials = getDoorMaterialIds(design, model.materialOverrides)
   const leafMapping = design.frameMaterialId === undefined && !model.materialOverrides?.hd_frame
     ? model.materialTextureTransforms?.hd_oak : undefined
-  const transforms = leafMapping ? { hd_frame: leafMapping, ...model.materialTextureTransforms } : model.materialTextureTransforms
+  const hardwareMapping = model.materialTextureTransforms?.hd_handle
+  const fittingMapping = model.materialTextureTransforms?.hd_door_fittings ?? hardwareMapping
+  const transforms = {
+    ...(leafMapping && { hd_frame: leafMapping }),
+    ...(hardwareMapping && { hd_door_fittings: hardwareMapping }),
+    ...(fittingMapping && !design.letterbox?.materialId && !model.materialOverrides?.hd_letterbox && { hd_letterbox: fittingMapping }),
+    ...(fittingMapping && !design.knocker?.materialId && !model.materialOverrides?.hd_knocker && { hd_knocker: fittingMapping }),
+    ...model.materialTextureTransforms,
+  }
   return <DoorMesh key={JSON.stringify(materials)} design={design} wallThickness={wallThickness}
     depthScale={Math.max(.001, (model.scale ?? 1) * (model.depthScale ?? 1))}
     angles={model.doorLeafAngles} castsShadow={castsShadow} onObject={onObject}>
-    {root => <ParametricModelMaterials root={root} regions={definition.materialRegions} materials={materials} transforms={transforms} />}
+    {root => <ParametricModelMaterials root={root} regions={design.garage ? definition.materialRegions : doorRenderMaterialRegions}
+      materials={materials} transforms={transforms} />}
   </DoorMesh>
 }
 
@@ -15611,45 +15604,55 @@ function ViewerProgress({ indicatorRef, preparation }: {
   return null
 }
 
-function IndirectLightingProgress({ indicatorRef, engineRef, fastRef, preparation, raySelected, diagnostics }: {
+function refreshEngineStatus(indicator: HTMLDivElement) {
+  const activity = indicator.dataset.engineMessage === 'Engine idle' ? undefined : indicator.dataset.engineMessage
+  const message = activity ?? indicator.dataset.engineDetail ?? 'Engine idle'
+  if (indicator.textContent !== message) indicator.textContent = message
+  indicator.classList.toggle('is-idle', !activity && /^(Engine idle|GI ready|GI off|Probe GI off|GI unavailable)/.test(message))
+}
+
+function ViewportProgress({ indicatorRef, engineRef, fastRef, preparation, raySelected, diagnostics }: {
   indicatorRef: { current: HTMLDivElement | null }; engineRef: { current: HTMLDivElement | null }
   fastRef: { current: HTMLSpanElement | null }
   preparation: string | null; raySelected: boolean; diagnostics: boolean
 }) {
   useFrame(({ scene }) => {
     const indicator = indicatorRef.current
-    if (!indicator) return
-    if (!diagnostics) {
+    let lightingDetail: string | undefined
+    if (indicator) {
       const status = scene.userData.indirectLighting
-      const text = status?.state === 'fallback' ? 'Realistic Preview unavailable'
-        : status?.state === 'ready' && !status.volumePending && !status.pendingUpdate ? 'Realistic Preview ready'
-        : status?.state === 'loading' ? 'Loading saved lighting…' : 'Preparing realistic lighting…'
-      if (indicator.textContent !== text) indicator.textContent = text
-      return
+      if (diagnostics) {
+        const fast = scene.userData.fastGI
+        const fastEnabled = fast?.options.enabled ?? false
+        const fastText = formatFastGIProgress(fastEnabled, fast?.stats, fast?.weight)
+        if (fastRef.current && fastRef.current.textContent !== fastText) fastRef.current.textContent = fastText
+        const probeText = formatIndirectLightingProgress(status)
+        const modelling = scene.userData.modellingLighting
+        const modellingText = modelling?.state !== 'disabled' ? modelling?.status : undefined
+        const ray = scene.userData.sixRayGI
+        const rayText = ray?.state === 'ready' ? 'Ray-traced GI ready' : ray?.state === 'error' ? 'Ray-traced GI unavailable'
+          : ray ? 'Updating ray-traced GI' : raySelected ? 'Ray-traced GI off' : undefined
+        const lumen = scene.userData.lumenOptions?.enabled ? scene.userData.lumenGI : undefined
+        const lumenText = lumen?.state === 'ready' ? 'Lumen GI ready' : lumen?.state === 'error' ? lumen.detail : lumen ? 'Updating surface cache' : undefined
+        const backendText = lumenText ?? rayText ?? modellingText
+        const text = backendText ?? (fastEnabled ? `${probeText} · ${fastText}` : probeText)
+        if (indicator.textContent !== text) indicator.textContent = text
+        lightingDetail = backendText ?? formatIndirectLightingEngineStatus(status)
+      } else {
+        const text = status?.state === 'fallback' ? 'Realistic Preview unavailable'
+          : status?.state === 'ready' && !status.volumePending && !status.pendingUpdate ? 'Realistic Preview ready'
+          : status?.state === 'loading' ? 'Loading saved lighting…' : 'Preparing realistic lighting…'
+        if (indicator.textContent !== text) indicator.textContent = text
+      }
     }
-    const fast=scene.userData.fastGI
-    const fastEnabled=fast?.options.enabled??false
-    const fastText=formatFastGIProgress(fastEnabled,fast?.stats,fast?.weight)
-    if(fastRef.current&&fastRef.current.textContent!==fastText)fastRef.current.textContent=fastText
-    const probeText=formatIndirectLightingProgress(scene.userData.indirectLighting)
-    const modelling = scene.userData.modellingLighting
-    const modellingText = modelling?.state !== 'disabled' ? modelling?.status : undefined
-    const ray = scene.userData.sixRayGI
-    const rayText = ray?.state === 'ready' ? 'Ray-traced GI ready' : ray?.state === 'error' ? 'Ray-traced GI unavailable'
-      : ray ? 'Updating ray-traced GI' : raySelected ? 'Ray-traced GI off' : undefined
-    const lumen = scene.userData.lumenOptions?.enabled ? scene.userData.lumenGI : undefined
-    const lumenText = lumen?.state === 'ready' ? 'Lumen GI ready' : lumen?.state === 'error' ? lumen.detail : lumen ? 'Updating surface cache' : undefined
-    const text = lumenText || rayText || modellingText || (fastEnabled?`${probeText} · ${fastText}`:probeText)
-    if (indicator.textContent !== text) indicator.textContent = text
     const engine = engineRef.current
     if (engine) {
-      const detail = formatViewportPreparationStatus(scene.userData.viewportPreparation, performance.now(), scene.userData.shaderWarmupFailure) ?? preparation ?? lumenText ?? rayText ?? modellingText ?? formatIndirectLightingEngineStatus(scene.userData.indirectLighting)
+      const detail = formatViewportPreparationStatus(scene.userData.viewportPreparation, performance.now(), scene.userData.shaderWarmupFailure)
+        ?? preparation ?? lightingDetail
       engine.title = scene.userData.shaderWarmupFailure?.message ?? ''
-      engine.dataset.giStatus = detail
-      if (!engine.dataset.engineMessage || engine.dataset.engineMessage === 'Engine idle') {
-        if (engine.textContent !== detail) engine.textContent = detail
-        engine.classList.toggle('is-idle', /^(GI ready|GI off|Probe GI off|GI unavailable)/.test(detail))
-      }
+      if (detail === undefined) delete engine.dataset.engineDetail
+      else if (engine.dataset.engineDetail !== detail) engine.dataset.engineDetail = detail
+      refreshEngineStatus(engine)
     }
   })
   return null
@@ -16992,7 +16995,8 @@ function LightGimbal({
         className="light-gimbal-pad"
         role="slider"
         aria-label="Move light source"
-        aria-valuetext={`${Math.round((displayedDirection.azimuth * 180) / Math.PI)} degrees`}
+        aria-valuetext={`${Math.round((displayedDirection.azimuth * 180) / Math.PI)} degrees direction, ${Math.round((displayedDirection.elevation * 180) / Math.PI)} degrees elevation`}
+        title="Drag to change the sun’s direction and height"
         tabIndex={0}
         onPointerDown={(event) => {
           if (event.button !== 0 || pointerIdRef.current !== null) return
@@ -18433,7 +18437,7 @@ function NearbyDoorControl({ doors, pickTargetsRef, onUpdateModel }: {
     camera.getWorldPosition(eye)
     ray.camera = camera
     ray.layers.mask = camera.layers.mask
-    let nearest = 2.25 ** 2
+    let nearest = 4.25 ** 2
     let nextId: string | null = null
 
     for (const { model, design, elevation } of doors) {
@@ -18471,16 +18475,15 @@ function NearbyDoorControl({ doors, pickTargetsRef, onUpdateModel }: {
   return <primitive object={anchor}>
     <Html center zIndexRange={[3, 0]}>
       <div className="nearby-door-control" role="group" aria-label={name} onPointerDown={event => event.stopPropagation()}>
-        {([0, 1] as const).slice(0, design.leafCount).map(index => {
+        {doorControls(design).map((part, index) => {
           const close = angles[index] > 2
           const action = close ? 'Close' : 'Open'
-          const leaf = design.leafCount === 2 ? (index === 0 ? ' left leaf' : ' right leaf') : ' door'
           return <button key={index} type="button" onClick={event => {
             event.stopPropagation()
             const next = normalizeDoorAngles(model.doorLeafAngles)
             next[index] = close ? 0 : 90
             onUpdateModel(model.id, { doorLeafAngles: next })
-          }}>{action}{leaf}</button>
+          }}>{action} {part}</button>
         })}
       </div>
     </Html>
@@ -18959,7 +18962,6 @@ function DormerWindowContent({
     !previewState && roofAssignment && roofMaterial ? (
       <SurfaceMeshStandardMaterial
         assignment={roofAssignment}
-        displacementEnabled={false}
         material={roofMaterial}
         shadowSide={DoubleSide}
         side={DoubleSide}
@@ -19046,13 +19048,13 @@ function DormerWindowContent({
         <mesh userData={{ houseDesignerRole: 'dormer-walls', modelId }} geometry={dormerRoofGeometries.walls} castShadow={castsShadow} receiveShadow={castsShadow}>
           {exteriorAssignment && exteriorMaterial ? (
             <SurfaceMeshStandardMaterial attach="material-0" assignment={exteriorAssignment}
-              material={exteriorMaterial} displacementEnabled={false} side={DoubleSide}
+              material={exteriorMaterial} side={DoubleSide}
               shadowSide={DoubleSide} textureQuality="pbr" wireframe={wireframe} />
           ) : <ExternalWallMaterial attach="material-0" side={DoubleSide}
             shadowSide={DoubleSide} wireframe={wireframe} />}
           {interiorWallAssignment && interiorWallMaterial ? (
             <SurfaceMeshStandardMaterial attach="material-1" assignment={interiorWallAssignment}
-              material={interiorWallMaterial} displacementEnabled={false}
+              material={interiorWallMaterial}
               side={DoubleSide} shadowSide={DoubleSide}
               textureQuality={getWallSurfaceTextureQuality(interiorWallMaterial)} wireframe={wireframe} />
           ) : <meshStandardMaterial attach="material-1" color="#cbd5e1" roughness={0.72}
@@ -19120,7 +19122,7 @@ function DormerWindowContent({
       {!previewState && <mesh receiveShadow={castsShadow} geometry={dormerRoofGeometries.underside} userData={{ houseDesignerRole: 'dormer-ceiling', modelId }}>
             {ceilingAssignment && ceilingMaterial ? (
               <SurfaceMeshStandardMaterial assignment={ceilingAssignment} material={ceilingMaterial}
-                displacementEnabled={false} side={DoubleSide} shadowSide={BackSide}
+                side={DoubleSide} shadowSide={BackSide}
                 textureQuality="pbr" wireframe={wireframe} />
             ) : <meshStandardMaterial color="#4b5563" roughness={0.74}
               side={DoubleSide} wireframe={wireframe} />}
@@ -19826,6 +19828,7 @@ function ThreeDScene({
   })
   const lightingModel = lightingMode.project === lightingResetRevision ? lightingMode.model : initialLightingMode
   const designMode = !readOnly && !basicSceneDiagnostic && lightingModel === 'design'
+  const [showDesignSunShadows, setShowDesignSunShadows] = useState(false)
   const [giBackend, setGiBackend] = useState<EditorGIBackend>(() => {
     const requested = lightingQuery?.get('giBackend')
     return requested === 'lumen' ? 'lumen' : isSixRayMode(requested) ? requested : 'production'
@@ -20736,8 +20739,7 @@ function ThreeDScene({
 
       if (indicator) {
         indicator.dataset.engineMessage = message
-        indicator.textContent = message === 'Engine idle' ? indicator.dataset.giStatus ?? 'GI preparing' : message
-        indicator.classList.toggle('is-idle', message === 'Engine idle')
+        refreshEngineStatus(indicator)
       }
 
       if (engineStatusTimerRef.current !== null) {
@@ -20750,8 +20752,7 @@ function ThreeDScene({
 
           if (currentIndicator) {
             currentIndicator.dataset.engineMessage = 'Engine idle'
-            currentIndicator.textContent = currentIndicator.dataset.giStatus ?? 'GI preparing'
-            currentIndicator.classList.toggle('is-idle', /^(GI ready|GI off|Probe GI off|GI unavailable)/.test(currentIndicator.textContent))
+            refreshEngineStatus(currentIndicator)
           }
 
           engineStatusTimerRef.current = null
@@ -21162,6 +21163,7 @@ function ThreeDScene({
     renderOptions.ambientOcclusion && isXrPresenting
   const fakeAmbientOcclusionIntensity = renderOptions.ambientOcclusionIntensity
   const sunShadowsEnabled = renderOptions.shadows && !isXrPresenting
+  const designSunShadows = designMode && showDesignSunShadows && sunShadowsEnabled
 
   useEffect(() => {
     const handleFullscreenChange = () => {
@@ -21792,6 +21794,12 @@ function ThreeDScene({
               aria-pressed={transformMode === 'rotate'} onClick={() => setTransformMode('rotate')}><ToolbarIcon name="rotate" /></button>
           </div>
           {aspectControls}
+          {designMode && sunShadowsEnabled && <button type="button" className="viewport-icon-button"
+            aria-label="Sunlight shadows" aria-pressed={designSunShadows}
+            title={designSunShadows ? 'Hide sunlight shadows' : 'Show sunlight shadows'}
+            onClick={() => setShowDesignSunShadows(value => !value)}>
+            <ToolbarIcon name="sun" />
+          </button>}
           <button
             type="button"
             className="three-fullscreen-toggle"
@@ -22392,9 +22400,10 @@ function ThreeDScene({
           <MaterialVariationVrContext.Provider value={isXrPresenting}>
             <PbrEnvironmentProvider
               disabled={!effectsStarted}
+              studio={designMode}
               daylightSky={designMode ? undefined : {enabled:renderOptions.daylight,mode:renderOptions.skyMode,strength:renderOptions.skyStrength,background:!renderOptions.skybox}}
               onReady={finishEnvironmentPreparation}
-              intensity={designMode ? .62 : renderOptions.daylight ? 0.55 : renderOptions.lights ? 0.16 : 0}
+              intensity={designMode || renderOptions.daylight ? 0.55 : renderOptions.lights ? 0.16 : 0}
             >
             <WallViewFadeContext.Provider value={renderOptions.fadeObstructingWalls && !isXrPresenting && !renderOptions.wireframe}>
             <RoofViewFadeContext.Provider value={renderOptions.fadeObstructingRoofs && !isXrPresenting && !renderOptions.wireframe}>
@@ -22465,10 +22474,10 @@ function ThreeDScene({
             {readOnly && <ViewerAdaptiveResolution enabled={viewerTouchDevice && viewerRenderQuality === 'auto' && !isXrPresenting}
               onChange={setViewerResolution} />}
             <RendererStatsSampler onStatsChange={updateRendererStats} />
-            {!readOnly && !designMode && <IndirectLightingProgress indicatorRef={indirectLightingIndicatorRef} engineRef={engineStatusRef} fastRef={fastGIStatusRef} raySelected={sixRaySelected} diagnostics={developerLighting} preparation={
+            {!readOnly && <ViewportProgress indicatorRef={indirectLightingIndicatorRef} engineRef={engineStatusRef} fastRef={fastGIStatusRef} raySelected={sixRaySelected} diagnostics={developerLighting} preparation={
               isAssetLoadPending || isTexturePreloadPending ? 'Loading models and textures...'
                 : shaderWarmupBlocked ? 'Preparing scene geometry...'
-                  : !lightingSceneReady ? 'Preparing lighting...'
+                  : !designMode && !lightingSceneReady ? 'Preparing lighting...'
                     : !environmentReady ? 'Preparing environment...'
                       : isShaderWarmupPending ? 'Preparing scene...' : null
             } />}
@@ -22479,7 +22488,7 @@ function ThreeDScene({
                     : !environmentReady || isShaderWarmupPending ? 'Preparing scene effects...'
                       : scenePreparationPending ? 'Preparing view...' : null
             } />}
-            {!designMode && <SunShadowBlockerFilter key={`shadows-${rendererContextGeneration}`} />}
+            {(!designMode || designSunShadows) && <SunShadowBlockerFilter key={`shadows-${rendererContextGeneration}`} />}
             {!readOnly && <WallOpeningPreview liveFloors={liveGeometryFloors} modelPreview={modelTransformPreviewRef} assignments={surfaceAssignments} />}
             <CameraRoomVisibilityTracker
               activeFloor={activeFloor}
@@ -22505,7 +22514,7 @@ function ThreeDScene({
               fadeRoofs={renderOptions.fadeObstructingRoofs}
               offscreen={postprocessingEnabled}
               onPendingChange={updateShaderWarmupPending}
-              warmupKey={`${shaderWarmupKey}:${activeLocalLightLimit}`}
+              warmupKey={`${shaderWarmupKey}:${activeLocalLightLimit}:${designSunShadows}`}
             />}
             {basicSceneDiagnostic ? <BasicSceneRenderer pending={scenePreparationPendingReasons} /> : <SceneRenderer key={`display-${rendererContextGeneration}`} contentRevision={`${floorGeometryStatusKey}:${roofGeometryKey}:${sceneRevision}`} opaquePending={shaderWarmupBlocked} onOpaqueReady={startLightingPreparation} lightingStarted={lightingStarted} onLightingReady={startEffectsPreparation} blocked={!effectsStarted || !environmentReady || initialScenePreparationPending || isShaderWarmupPending || isAssetLoadPending || isTexturePreloadPending} offscreen={postprocessingEnabled}
               onSceneReady={finishProjectPresentation}
@@ -22546,7 +22555,10 @@ function ThreeDScene({
             {!designMode && !renderOptions.roofsOnly && renderOptions.daylight && renderOptions.skybox ? (
               <CountrysideSkybox />
             ) : null}
-            {designMode && <DesignLighting />}
+            {designMode && <DesignLighting sun={designSunShadows ? <SunLight
+              design enabled shadows skyMode="clear" lightDirection={lightDirection}
+              previewDirectionRef={sunPreviewDirectionRef} sceneBounds={sceneBounds} shadowMapSize={rendererShadowSize}
+            /> : undefined} />}
             {!designMode && lightingStarted && <>
             <AmbientFillLight
               exteriorTint={exteriorAmbientTint}
@@ -22878,7 +22890,7 @@ function ThreeDScene({
             0 tris
           </div></>}
         </div> : null}
-        {!readOnly && !designMode ? <LightGimbal
+        {!readOnly && (!designMode || designSunShadows) ? <LightGimbal
           lightDirection={lightDirection}
           previewDirectionRef={sunPreviewDirectionRef}
           onLightDirectionChange={commitSunDirection}

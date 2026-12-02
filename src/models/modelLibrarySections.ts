@@ -27,6 +27,7 @@ export function getModelLibrarySection(
 }
 
 export function getModelLibraryRoot(model: ModelDefinition): ModelLibraryRoot {
+  if (model.id.startsWith('portal-model-')) return 'public'
   return model.id.startsWith(localModelIdPrefix) || model.windowDesign || model.doorDesign || model.stairDesign ||
     model.pictureFrameDesign || model.kitchenUnitDesign ? 'mine' : 'public'
 }
@@ -45,12 +46,18 @@ export function normalizeModelTag(tag: string) {
   return tag.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 }
 
-function getModelTags(model: ModelDefinition): string[] {
-  return Array.isArray(model.tags) ? model.tags.filter(tag => typeof tag === 'string') : []
+function modelSearchFields(model: ModelDefinition, folder: string) {
+  const tags = Array.isArray(model.tags) ? model.tags.filter(tag => typeof tag === 'string') : []
+  return [model.name, model.category ?? '', model.catalogueDetails?.brand ?? '', getModelTypeLabel(model), model.objectType ?? '', folder, ...tags]
+    .map(normalizeModelTag)
+}
+
+export function matchesModelSearch(model: ModelDefinition, terms: string[], folder = getModelCatalogueFolder(model)) {
+  const fields = modelSearchFields(model, folder)
+  return terms.every(term => fields.some(field => field.includes(term)))
 }
 
 export function matchesModelTags(model: ModelDefinition, tags: string[], folder = getModelCatalogueFolder(model)) {
-  const fields = [model.name, model.category ?? '', model.catalogueDetails?.brand ?? '', getModelTypeLabel(model), model.objectType ?? '', folder, ...getModelTags(model)]
-    .map(field => ` ${normalizeModelTag(field)} `)
+  const fields = modelSearchFields(model, folder).map(field => ` ${field} `)
   return tags.every(tag => fields.some(field => field.includes(` ${tag} `)))
 }

@@ -1,10 +1,13 @@
 import type { WindowDesign } from '../windowDesign'
-import { doorMaterialRegions, garageDoorMaterialRegions, type DoorDesign } from '../doorDesign'
+import { getDoorMaterialRegions, type DoorDesign } from '../doorDesign'
 import { getPictureFrameMaterialRegions, type PictureFrameDesign } from '../pictureFrameDesign'
 import { getKitchenUnitBounds, getKitchenUnitMaterialRegions, type KitchenUnitDesign } from '../kitchenUnitDesign'
 import { parametricStairMaterialRegions, type StairDesign } from '../stairDesign'
 import { discoverHdMaterialRegions, normalizeArtworkMaterialRegions } from '../modelMaterialOverrides'
 import bundledMaterialNames from 'virtual:bundled-model-materials'
+import type { SurfaceMaterialProduct } from '../types'
+import { surfaceMaterialsById } from '../materials/materialCatalog'
+import { catalogueFinishPrefix } from './objectCatalogue'
 
 export type ModelObjectType =
   | 'appliance'
@@ -53,6 +56,8 @@ export const stairMaterialRegions: ModelMaterialRegion[] = [
 ]
 
 export type ModelDefinition = {
+  /** Public copies of personal finishes used by this design. */
+  catalogueFinishes?: SurfaceMaterialProduct[]
   /** Number of hinged leaves shown in the floor plan, independent of width. */
   doorLeafCount?: 1 | 2
   windowDesign?: WindowDesign
@@ -435,6 +440,13 @@ export function registerWindowModels(models: ModelDefinition[], replace = false)
   models.forEach(m => modelsById.set(m.id, m))
 }
 
+export function registerModelFinishes(model: ModelDefinition) {
+  if (!Array.isArray(model.catalogueFinishes)) return
+  for (const finish of model.catalogueFinishes) {
+    if (typeof finish?.id === 'string' && finish.id.startsWith(catalogueFinishPrefix) && finish.pbr) surfaceMaterialsById.set(finish.id, finish)
+  }
+}
+
 export function registerRuntimeModels(models: ModelDefinition[]) {
   const mergedModels = models.map((model) => {
     const existingModel = modelsById.get(model.id)
@@ -442,11 +454,12 @@ export function registerRuntimeModels(models: ModelDefinition[]) {
     return {
       ...existingModel,
       ...model,
+      ...(model.doorDesign && { catalogueFinishes: model.catalogueFinishes }),
       ...(model.kitchenUnitDesign && { localBounds: getKitchenUnitBounds(model.kitchenUnitDesign) }),
       materialRegions:
         model.stairDesign ? parametricStairMaterialRegions : model.pictureFrameDesign ? getPictureFrameMaterialRegions(model.pictureFrameDesign) :
         model.kitchenUnitDesign ? getKitchenUnitMaterialRegions(model.kitchenUnitDesign) :
-        model.doorDesign ? (model.doorDesign.garage ? garageDoorMaterialRegions : doorMaterialRegions) :
+        model.doorDesign ? getDoorMaterialRegions(model.doorDesign) :
         normalizeArtworkMaterialRegions(model.materialRegions ?? existingModel?.materialRegions ??
           (model.objectType === 'stairs' ? stairMaterialRegions : undefined), model.objectType ?? existingModel?.objectType),
     }
@@ -475,6 +488,7 @@ export function registerRuntimeModels(models: ModelDefinition[]) {
     }
   })
   mergedModels.forEach((model) => {
+    registerModelFinishes(model)
     modelsById.set(model.id, model)
   })
 }

@@ -45,7 +45,15 @@ export async function portalRequest<T>(path: string, { body, method = 'GET', tok
   const headers = new Headers()
   if (token) headers.set('authorization', `Bearer ${token}`)
   if (body && !(body instanceof FormData)) headers.set('content-type', 'application/json')
-  const response = await fetch(path, { body, headers, method })
+  let response: Response
+  try {
+    response = await fetch(path, { body, headers, method })
+  } catch {
+    const message = method === 'POST' && path === '/api/portal/materials/publish'
+      ? 'The upload did not receive a response from the asset portal. Check the destination folder before retrying.'
+      : 'Could not connect to the asset portal.'
+    throw new PortalRequestError(message, 0)
+  }
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
     if (response.status === 404 && path === '/api/portal/models/publish') {
@@ -53,7 +61,7 @@ export async function portalRequest<T>(path: string, { body, method = 'GET', tok
     }
     if (response.status === 404 && (path === '/api/portal/material-catalogue' || path === '/api/portal/materials/publish' ||
       (method === 'PATCH' && path.startsWith('/api/portal/materials/') && (data.error === 'Not found' || !data.error)))) {
-      throw new PortalRequestError('Public Materials needs the current asset portal. Restart the asset portal, then choose Sign in from the project menu.', response.status)
+      throw new PortalRequestError('The material browser needs the current asset portal. Restart the asset portal, then choose Catalogue admin sign-in from the project menu.', response.status)
     }
     throw new PortalRequestError(data.error ?? 'Asset portal request failed', response.status)
   }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadPortalCatalog, createRuntimePortalCatalog } from '../src/portalCatalog.ts'
-import { getModelLibrarySection, matchesModelTags, normalizeModelTag } from '../src/models/modelLibrarySections.ts'
+import { getModelLibrarySection, matchesModelSearch, matchesModelTags, normalizeModelTag } from '../src/models/modelLibrarySections.ts'
 import { materialCategoryLabel, materialLabelChoices } from '../src/materials/materialCatalogueMetadata.ts'
 
 test('tagged slots become editable regions for furniture, doors, windows and stairs', () => {
@@ -41,6 +41,19 @@ test('model filters combine authored portal tags with model names and types', ()
   assert.deepEqual(model.tags, ['Scandinavian', 'pale-oak'])
   assert.equal(matchesModelTags(model, ['SIDE TABLE', 'pale Oak', 'furniture'].map(normalizeModelTag)), true)
   assert.equal(matchesModelTags(model, ['scandinavian', 'farmhouse']), false)
+  assert.equal(matchesModelTags(model, ['andin']), false)
+})
+
+test('object search matches partial words in names and folder paths as the query grows', () => {
+  const model = {
+    id: 'oak-cabinet', name: 'Oak Cabinet', category: 'Furniture', color: '#ab8',
+    shape: 'box' as const, width: 0.6, depth: 0.4, height: 0.9,
+  }
+  const folder = 'Kitchen/Storage'
+  for (const query of ['c', 'ca', 'cab', 'cabi', 'cabin', 'ABIN', 'abin stor']) {
+    assert.equal(matchesModelSearch(model, normalizeModelTag(query).split(' '), folder), true, query)
+  }
+  assert.equal(matchesModelSearch(model, ['cabin', 'desk'], folder), false)
 })
 
 test('a portal model can mount on walls and remain a decoration in the object library', () => {

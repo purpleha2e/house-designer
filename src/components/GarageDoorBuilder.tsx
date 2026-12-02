@@ -4,7 +4,7 @@ import { Canvas, useThree } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
 import { createGarageDoorDesign, doorDefinition, garageDoorDimensions, validateDoorDesign, type DoorDesign, type GarageDoorOptions } from '../doorDesign.ts'
 import type { ModelDefinition } from '../models/modelLibrary.ts'
-import { BuilderDialog } from './ObjectBuilder'
+import { BuilderDialog, BuilderSaveActions } from './ObjectBuilder'
 import { DoorMesh } from './DoorMesh'
 
 const mm = (value: number) => Math.round(value * 1000)
@@ -78,11 +78,8 @@ export function GarageDoorBuilder({ definition, onClose, onSave }: {
     </div>
     <footer className="object-builder-footer">
       <div role="status">{error || validation || (busy ? 'Saving garage door…' : '')}</div>
-      <button type="button" disabled={busy || !!validation || !name.trim()} onClick={() => void save(false)}>
-        {definition ? 'Save changes' : 'Save to My objects'}
-      </button>
-      <button type="button" className="object-builder-primary" disabled={busy || !!validation || !name.trim()}
-        onClick={() => void save(true)}>Save &amp; place</button>
+      <BuilderSaveActions editing={!!definition} saveLabel={definition ? 'Save' : 'Save to My objects'}
+        disabled={busy || !!validation || !name.trim()} onSave={save} />
     </footer>
   </BuilderDialog>
 }

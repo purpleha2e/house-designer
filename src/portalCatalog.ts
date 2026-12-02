@@ -193,6 +193,7 @@ function portalMaterialToSurfaceMaterial(
   const catalogueCategory = authoredCategory && (surfaceCategory || !legacyCategory) ? authoredCategory : undefined
   const finish = normalizeSurfaceFinish(asset.metadata.finish ?? '')
   const roughness = parseUnitNumber(asset.metadata.roughness)
+  const roughnessInvert = asset.metadata.roughnessInvert
   let catalogueFolder: string | undefined
   if (typeof asset.metadata.catalogueFolder === 'string') {
     try { catalogueFolder = normalizeMaterialFolder(asset.metadata.catalogueFolder) } catch { /* Use the default hierarchy. */ }
@@ -214,7 +215,6 @@ function portalMaterialToSurfaceMaterial(
       ...pbrTextures,
       proceduralVariation: materialVariationFromMetadata(asset.metadata),
       baseColor,
-      displacementScale: parseMappingNumber(asset.metadata.displacementScale, 0, .05) ?? .003,
       imageBasedLighting: asset.metadata.imageBasedLighting === 'true',
       metalness: parseUnitNumber(asset.metadata.metalness) ?? 0,
       normalStrength: parseMappingNumber(asset.metadata.normalStrength, 0, 3),
@@ -227,6 +227,7 @@ function portalMaterialToSurfaceMaterial(
       repeatY: parsePositiveNumber(asset.metadata.repeatY),
       rotation: parseMappingNumber(asset.metadata.rotation, -Infinity),
       roughness: roughness ?? 0.7,
+      ...((roughnessInvert === 'true' || roughnessInvert === 'false') && { roughnessInvert: roughnessInvert === 'true' }),
     },
     productName: asset.metadata.productName || 'Uploaded material',
     productUrl: asset.metadata.productUrl || undefined,
@@ -382,7 +383,11 @@ export function createRuntimePortalCatalog(data: PortalCatalogResponse): Runtime
     .map(portalAssetToModel)
     .filter((model): model is ModelDefinition => Boolean(model))
 
+  const catalogueLayout = readObjectCatalogue(data.catalogueLayout)
+  for (const [id, entry] of Object.entries(catalogueLayout)) {
+    if (entry.model?.id === id) models.push(entry.model)
+  }
   return { materials, models,
-    ...(data.catalogueLayout === undefined ? {} : { catalogueLayout: readObjectCatalogue(data.catalogueLayout) }),
+    ...(data.catalogueLayout === undefined ? {} : { catalogueLayout }),
     ...(data.materialCatalogue === undefined ? {} : { materialCatalogue: readMaterialCatalogueLayout(data.materialCatalogue) }) }
 }
