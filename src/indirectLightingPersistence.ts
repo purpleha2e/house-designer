@@ -83,7 +83,7 @@ export function indirectAssetIdentity(value: unknown): unknown {
         ? `local-video:${item.sha256}` : hashes?.[key] && key.endsWith('TextureUrl')
         ? `local-texture:${hashes[key]}` : indirectAssetIdentity(item)]))
   }
-  if (typeof value !== 'string' || !/\.(glb|gltf|png|jpg|jpeg|webp|ktx2)(?:[?#]|$)/i.test(value)) return value
+  if (typeof value !== 'string' || value.startsWith('data:') || !/\.(glb|gltf|png|jpg|jpeg|webp|ktx2)(?:[?#]|$)/i.test(value)) return value
   let path = value.replaceAll('\\', '/').split(/[?#]/)[0]
   if (path.includes('/published-assets/')) path = path.split('/published-assets/')[1]
   if (path.startsWith('./published-assets/')) path = path.slice('./published-assets/'.length)
@@ -91,7 +91,7 @@ export function indirectAssetIdentity(value: unknown): unknown {
   return path.replace(/^\//, '')
 }
 
-export function indirectProjectAssetKey(project: { floors: FloorLevel[]; surfaceAssignments?: SurfaceMaterialAssignment[] },
+export function indirectProjectAssets(project: { floors: FloorLevel[]; surfaceAssignments?: SurfaceMaterialAssignment[] },
   models: ReadonlyMap<string, unknown>, materials: ReadonlyMap<string, unknown>) {
   const modelIds = [...new Set(project.floors.flatMap(floor => floor.models.map(model => model.modelId)))].sort()
   const strings = new Set<string>()
@@ -100,8 +100,12 @@ export function indirectProjectAssetKey(project: { floors: FloorLevel[]; surface
     else if (value && typeof value === 'object') Object.values(value).forEach(collect)
   }
   collect(project)
-  return indirectContentKey(indirectAssetIdentity({ models: modelIds.map(id => models.get(id)),
-    materials: [...strings].filter(id => materials.has(id)).sort().map(id => materials.get(id)) }))
+  return indirectAssetIdentity({ models: modelIds.map(id => models.get(id)),
+    materials: [...strings].filter(id => materials.has(id)).sort().map(id => materials.get(id)) })
+}
+
+export function indirectProjectAssetKey(...args: Parameters<typeof indirectProjectAssets>) {
+  return indirectContentKey(indirectProjectAssets(...args))
 }
 
 export function savedIndirectLightingMatches(cache: SavedIndirectLighting | undefined, projectKey: string, assetKey?: string, settings?: IndirectLightingSettings) {

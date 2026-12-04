@@ -194,7 +194,7 @@ export function IndirectLighting({ liveInput, floors, revision, blocked, enabled
   const sourceSun = useRef<ReturnType<typeof indirectSurfaceSun>>(undefined)
   const globalLiveChange = useRef(false)
   const requestedStructure = useRef('')
-  const capturePrograms = useRef(new Map<string, { signature: string; revision: string; snapshots: ReturnType<typeof createShaderWarmupSnapshot>[] }>())
+  const capturePrograms = useRef(new Map<string, { signature: string; revision: string; materials: Set<Material> }>())
   const captureScene = useRef<Awaited<ReturnType<typeof prepareIndirectCaptureScene>>>(null)
   const multiview = useRef<ReturnType<typeof createIndirectMultiview>>(null)
   const multiviewProbe = useRef(false)
@@ -1633,7 +1633,9 @@ export function IndirectLighting({ liveInput, floors, revision, blocked, enabled
             preparedRevision: previousPrograms?.revision }, () => generation.current !== version).then(async prepared => {
             if (!prepared) return
             snapshot = prepared
+            const submittedMaterials = new Set<Material>()
             let ready = await compileShaderWarmup(gl, prepared.root, compileCamera, compileScene, {
+            submittedMaterials,
             cancelled: () => generation.current !== version,
             // A burst of MRT programs can monopolize the driver even while
             // compileAsync leaves JavaScript responsive. Keep display frames
@@ -1661,11 +1663,11 @@ export function IndirectLighting({ liveInput, floors, revision, blocked, enabled
             if (!ready || generation.current !== version) { prepared.dispose(); return }
             const revision = await prepareShaderWarmupSceneRevision(prepared.root, () => generation.current !== version)
             if (revision === undefined || generation.current !== version) { prepared.dispose(); return }
-            const snapshots = previousPrograms?.snapshots ?? []
-            if (prepared.root.children.length) snapshots.push(prepared)
-            else prepared.dispose()
+            const materials = previousPrograms?.materials ?? new Set<Material>()
+            for (const material of prepared.takeCompiledMaterials(submittedMaterials)) materials.add(material)
+            prepared.dispose()
             capturePrograms.current.set(programKey, { signature: captureSignature,
-              revision: JSON.stringify([...new Set<string>([...JSON.parse(previousPrograms?.revision ?? '[]'), ...JSON.parse(revision)])].sort()), snapshots })
+              revision: JSON.stringify([...new Set<string>([...JSON.parse(previousPrograms?.revision ?? '[]'), ...JSON.parse(revision)])].sort()), materials })
           }).catch(error => {
             snapshot?.dispose()
             if (captureSurface && generation.current === version && surfaceCache.current === transport) {
@@ -1883,7 +1885,7 @@ export function IndirectLighting({ liveInput, floors, revision, blocked, enabled
     surfaceScene.current?.dispose(); surfaceScene.current = null
     surfaceCache.current?.dispose(); surfaceCache.current = null
     previousSurfaceCache.current?.dispose(); previousSurfaceCache.current = null
-    capturePrograms.current.forEach(program => program.snapshots.forEach(snapshot => snapshot.dispose())); capturePrograms.current.clear()
+    capturePrograms.current.forEach(program => program.materials.forEach(material => material.dispose())); capturePrograms.current.clear()
     ownedFields.current.forEach(field => field.dispose()); ownedFields.current.clear()
     previewFields.current.clear()
     restorers.current.forEach(restore => restore()); restorers.current.clear()

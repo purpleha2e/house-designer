@@ -43,7 +43,7 @@ export function AccountDialog({ onClose, onSignedIn }: { onClose: () => void; on
   }
   return <dialog ref={dialog} className="account-dialog" aria-label="Account and private workspace"
     onCancel={event => { event.preventDefault(); if (!busy) onClose() }}>
-    <header><div><span className="account-eyebrow">HOUSE DESIGNER</span><h1>Account &amp; workspace</h1></div>
+    <header><div><span className="account-eyebrow">HABRENO</span><h1>Account &amp; workspace</h1></div>
       <button type="button" aria-label="Close account" disabled={busy} onClick={onClose}>Close</button></header>
     <p className="account-development">Local development service. Accounts and files are stored on this computer. Hosted accounts and publishing are being connected separately.</p>
     {loading ? <p role="status">Connecting to your workspace…</p> : unavailable ? <div>

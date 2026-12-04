@@ -79,6 +79,34 @@ test('floor plan imports use a separate lower-cost model by default and accept a
   assert.deepEqual(models, ['gpt-6.1-terra', 'gpt-6-luna'])
 })
 
+test('upper-floor tracing carries calibrated reference walls and matched corners through the editor and service', async t => {
+  const reference = { walls: [[-3, 4, 7, 4, 1] as [number, number, number, number, 1]], imageWidthMetres: 12, imageHeightMetres: 10 }
+  const boundary = { basis: 'lower-boundary' as const, walls: reference.walls }
+  let calls = 0
+  const provider = createFloorPlanTracer('test-key', 'test-model', async (_url, init) => {
+    calls++
+    const request = JSON.parse(String(init?.body))
+    assert.ok(request.text.format.schema.required.includes('cornerMatches'))
+    assert.ok(request.input[0].content[0].text.includes(JSON.stringify(calls === 1 ? reference : boundary)))
+    if (calls === 2) assert.match(request.input[0].content[0].text, /full image dimensions in metres are unknown/)
+    const trace = { walls: [[100, 300, 933, 300, 1]], openings: [], labels: [], cornerMatches: [[0, 0], [1, 1]] }
+    return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(trace) }] }] })
+  })
+  const f = await fixture({ floorPlanTracer: provider })
+  const realFetch = globalThis.fetch
+  const mock = t.mock.method(globalThis, 'fetch', (url: string, init?: RequestInit) =>
+    url === '/api/workspace/assistant/floor-plan' ? f.api('/assistant/floor-plan', init) : realFetch(url, init))
+  try {
+    const bytes = await sharp({ create: { width: 32, height: 32, channels: 3, background: '#fff' } }).jpeg().toBuffer()
+    const image = `data:image/jpeg;base64,${bytes.toString('base64')}`
+    const trace = await requestFloorPlanTrace(image, new AbortController().signal, reference)
+    assert.deepEqual(trace.cornerMatches, [[0, 0], [1, 1]])
+    assert.deepEqual(await requestFloorPlanTrace(image, new AbortController().signal, boundary), trace)
+    await assert.rejects(requestFloorPlanTrace(image, new AbortController().signal, { ...reference, imageWidthMetres: -4 }), /Invalid lower-floor reference/)
+    assert.equal(calls, 2)
+  } finally { mock.mock.restore(); await f.cleanup() }
+})
+
 test('floor plan streaming forwards provider timeouts and honours cancellation while reading the provider body', async t => {
   const bodyRead = Promise.withResolvers<void>()
   const tracer = createFloorPlanTracer('test-key', 'test-model', async () =>

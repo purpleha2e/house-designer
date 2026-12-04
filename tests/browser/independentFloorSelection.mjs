@@ -13,7 +13,6 @@ const report = { steps: [] }
 try {
   await browser.call('Emulation.setDeviceMetricsOverride', { width: 1500, height: 950, deviceScaleFactor: 1, mobile: false })
   await browser.call('Page.addScriptToEvaluateOnNewDocument', { source: `
-    const originalFetch = window.fetch;
     window.showOpenFilePicker = undefined;
     window.fixture = { activeFloorId: 'first', wallKind: 'external', threeDView: { floorViewId: 'all' },
       floors: ['Floor 0', 'Floor 1', 'Loft'].map((name, i) => ({ id: ['ground','first','loft'][i], name,
@@ -23,16 +22,21 @@ try {
         models:[{id:i+'-window',modelId:'window-three-pane',position:{x:2,y:0},rotation:0,scale:1,
           wallAttachment:{wallId:i+'-wall-0',offset:2}},
           {id:i+'-light',modelId:'point-light',position:{x:2,y:2},height:1.8,rotation:0,scale:1,lightPower:100}] })) };
-    window.fetch = (input, options) => String(input).includes('/colin_house_v2.json')
-      ? ${springfield ? "originalFetch('/springfield_14.json', options)" : "Promise.resolve(new Response(JSON.stringify(fixture), {headers:{'Content-Type':'application/json'}}))"}
-      : originalFetch(input, options);
     window.confirm = () => true;
     ${projectDownloadFixtureSource}window.projectDownloadFixture = async () => ({name:'floor-test.json',createWritable:async()=>({
       write:async data=>{window.savedProject=JSON.parse(typeof data==='string'?data:await data.text())},close:async()=>{}})});
   ` })
   await browser.call('Page.setInterceptFileChooserDialog', {enabled:true})
-  await browser.call('Page.navigate', { url: `http://127.0.0.1:${port}/` })
+  // The assertions below exercise the Realistic Preview shadow atlas.
+  await browser.call('Page.navigate', { url: `http://127.0.0.1:${port}/?lightingModel=existing&lightingView=custom` })
   await browser.wait(`!!document.querySelector('[aria-label="2D editing floor"]')`)
+  const fixturePath = springfield ? resolve('springfield_14.json') : resolve(output, 'three-floors.json')
+  if (!springfield) writeFileSync(fixturePath, await browser.evaluate('JSON.stringify(fixture)'))
+  await browser.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
+  await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Load').click()`)
+  const picker = await browser.call('Runtime.evaluate', { expression: 'document.querySelector("input[type=file][accept*=json]")' })
+  await browser.call('DOM.setFileInputFiles', { objectId: picker.result.objectId, files: [fixturePath] })
+  await browser.wait(`document.querySelector('[aria-label="3D visible floors"]').options.length > 2`)
   console.log('Editor loaded; waiting for the 3D scene')
   await browser.evaluate(`(async()=>{
     const m=await import('/tests/browser/rendererTestModules.ts');window.floorScene=m.getEditorState;

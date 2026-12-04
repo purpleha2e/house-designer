@@ -7,7 +7,7 @@ import { withWallShadowReceiver } from './wallShadowReceiver.ts'
 type ShaderOverrides = Partial<Pick<Material, 'onBeforeCompile' | 'customProgramCacheKey'>>
 const finishes = new WeakMap<Material, { overrides: ShaderOverrides }>()
 
-export function createSurfaceFinishShader(variationKey: string, reflectEnvironment: boolean, wallReceiver: boolean) {
+export function createSurfaceFinishShader(variationKey: string, reflectEnvironment: boolean, wallReceiver: boolean): ShaderOverrides {
   const variation = variationKey ? createMaterialVariationShader(JSON.parse(variationKey)) : {}
   const finish = reflectEnvironment ? withSpecularOnlyImageBasedLighting(variation) : variation
   return wallReceiver ? withWallShadowReceiver(finish) : finish

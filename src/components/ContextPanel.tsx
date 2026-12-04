@@ -1,3 +1,4 @@
+import { useEditorSettings, useMeasurementUnits } from '../editorSettings'
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { LocalLightControl } from '../localLightControl'
 import type {
@@ -14,7 +15,8 @@ import { prepareDormerInteriors } from '../dormerInterior'
 import { createDormerStructuralAssembly } from '../dormerPlacement'
 import { DORMER_INTERIOR_MATERIAL_REGION, getDormerWallAssignment } from '../dormerMaterials'
 import type { DetectedRoom } from '../wallTopology'
-import { getSurfaceMaterialLabel } from '../materials/materialCatalog'
+import { getSurfaceMaterialLabel, surfaceMaterialsById } from '../materials/materialCatalog'
+import { defaultFloorFinishId } from '../materials/defaultFloorFinishes'
 import { MAX_WALL_HEIGHT_METERS } from '../wallGeometry'
 import { roofSurfaceTargetsMatch } from '../roofMaterialAssignments'
 import { updateModelTransformField } from '../modelTransformFields'
@@ -62,11 +64,7 @@ function getWallLength(wall: Wall) {
   return Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y)
 }
 
-function formatMetresInputValue(value: number) {
-  return Number.isFinite(value)
-    ? value.toFixed(3).replace(/\.?0+$/, '')
-    : ''
-}
+
 
 function surfaceSideMatches(
   assignment: SurfaceMaterialAssignment,
@@ -216,6 +214,8 @@ export function ContextPanel({
   onUpdateModel,
   onUpdateWall,
 }: ContextPanelProps) {
+  const editorSettings = useEditorSettings()
+  const units = useMeasurementUnits()
   const [wallThicknessDraft, setWallThicknessDraft] = useState<string | null>(
     null,
   )
@@ -259,7 +259,7 @@ export function ContextPanel({
   const commitDormerDimension = (axis: 'width' | 'height') => {
     if (!selectedModel || !dormerAssembly) return
     const draft = axis === 'width' ? dormerWidthDraft : dormerHeightDraft
-    const value = draft === null ? NaN : Number(draft)
+    const value = draft === null ? NaN : units.metres(Number(draft))
     if (Number.isFinite(value) && value > 0) {
       const scale = selectedModel.model.scale * (axis === 'width' ? selectedModel.model.widthScale ?? 1 : 1)
       const dimension = Math.max(0.5, Math.min(10, value / scale))
@@ -280,10 +280,12 @@ export function ContextPanel({
   const selectedSurfaceAssignment = selectedSurface
     ? getSelectedSurfaceAssignment(selectedSurface, surfaceAssignments)
     : undefined
-  const selectedSurfaceMaterial = selectedSurfaceAssignment
-    ? surfaceMaterials.find(
-        (material) => material.id === selectedSurfaceAssignment.materialId,
-      )
+  const selectedFloor = selectedSurface?.type === 'room-floor' || selectedSurface?.type === 'portal-floor'
+    ? floors.find(floor => floor.id === selectedSurface.floorId) : undefined
+  const selectedMaterialId = selectedSurfaceAssignment?.materialId ??
+    (selectedFloor && defaultFloorFinishId(selectedFloor.elevation, editorSettings))
+  const selectedSurfaceMaterial = selectedMaterialId
+    ? surfaceMaterials.find(material => material.id === selectedMaterialId) ?? surfaceMaterialsById.get(selectedMaterialId)
     : undefined
   const selectedSurfaceMaterialLabel = selectedSurface
     ? selectedSurfaceMaterial
@@ -294,9 +296,9 @@ export function ContextPanel({
     selectedSurfaceAssignment?.customColor ??
     selectedSurfaceMaterial?.pbr.baseColor
   const wallThicknessInputValue =
-    wallThicknessDraft ?? formatMetresInputValue(selectedWall?.thickness ?? 0)
+    wallThicknessDraft ?? units.inputValue(selectedWall?.thickness ?? 0)
   const wallHeightInputValue =
-    wallHeightDraft ?? formatMetresInputValue(selectedWall?.height ?? 0)
+    wallHeightDraft ?? units.inputValue(selectedWall?.height ?? 0)
   const ceilingRoomSignature = selectedSurface?.type === 'ceiling' ||
     selectedSurface?.type === 'room-floor'
     ? selectedSurface.roomSignature
@@ -313,7 +315,7 @@ export function ContextPanel({
       return
     }
 
-    const parsedValue = Number.parseFloat(wallThicknessDraft)
+    const parsedValue = units.metres(Number.parseFloat(wallThicknessDraft))
 
     if (!Number.isFinite(parsedValue)) {
       setWallThicknessDraft(null)
@@ -336,7 +338,7 @@ export function ContextPanel({
       return
     }
 
-    const parsedValue = Number.parseFloat(wallHeightDraft)
+    const parsedValue = units.metres(Number.parseFloat(wallHeightDraft))
 
     if (!Number.isFinite(parsedValue)) {
       setWallHeightDraft(null)
@@ -491,7 +493,7 @@ export function ContextPanel({
             {selectedSurfaceAssignment?.coverageHeight !== undefined ? (
               <div>
                 <dt>Coverage</dt>
-                <dd>{selectedSurfaceAssignment.coverageHeight.toFixed(2)} m</dd>
+                <dd>{units.formatLength(selectedSurfaceAssignment.coverageHeight)}</dd>
               </div>
             ) : null}
             {selectedSurfaceMaterial?.pbr.realWorldWidthMeters ||
@@ -499,8 +501,8 @@ export function ContextPanel({
               <div>
                 <dt>Texture size</dt>
                 <dd>
-                  {selectedSurfaceMaterial.pbr.realWorldWidthMeters?.toFixed(2) ?? '-'} x{' '}
-                  {selectedSurfaceMaterial.pbr.realWorldHeightMeters?.toFixed(2) ?? '-'} m
+                  {[selectedSurfaceMaterial.pbr.realWorldWidthMeters, selectedSurfaceMaterial.pbr.realWorldHeightMeters]
+                    .map(size => size === undefined ? '-' : units.length(size).toFixed(2)).join(' × ')} {units.symbol}
                 </dd>
               </div>
             ) : null}
@@ -578,29 +580,29 @@ export function ContextPanel({
         </div>}
         {selectedModel && objectWall && objectAttachment && mountedObject && <div className="context-field">
           <dt>Height above floor</dt>
-          <dd><input key={`${selectedModel.model.id}:${mountedObject.height}`} aria-label="Height above floor" type="number" min="0" step="0.01"
-            defaultValue={Number(mountedObject.height.toFixed(3))} onBlur={event => {
-              const height = event.currentTarget.valueAsNumber
+          <dd><input key={`${selectedModel.model.id}:${mountedObject.height}:${units.symbol}`} aria-label="Height above floor" type="number" min="0" step="0.01"
+            defaultValue={units.inputValue(mountedObject.height)} onBlur={event => {
+              const height = units.metres(event.currentTarget.valueAsNumber)
               const candidate = Number.isFinite(height) ? fitWallMountedObject(selectedModel.definition, objectWall, objectAttachment,
                 { ...selectedModel.model, height }, activeFloor.walls)
                 : null
               const next = resolveWallCabinetPlacement(selectedModel.definition, activeFloor, modelsById, candidate, selectedModel.model,
                 { from: mountedObject })
-              event.currentTarget.value = formatMetresInputValue(next ? next.height : mountedObject.height)
+              event.currentTarget.value = units.inputValue(next ? next.height : mountedObject.height)
               if (next && Math.abs(next.height - mountedObject.height) >= 0.001) onUpdateModel(selectedModel.model.id, next)
-            }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /><span>m</span></dd>
+            }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /><span>{units.symbol}</span></dd>
         </div>}
         <div>
           <dt>Floor elev.</dt>
-          <dd>{activeFloor.elevation.toFixed(2)} m</dd>
+          <dd>{units.formatLength(activeFloor.elevation)}</dd>
         </div>
         <div>
           <dt>Room height</dt>
-          <dd>{activeFloor.roomHeight.toFixed(2)} m</dd>
+          <dd>{units.formatLength(activeFloor.roomHeight)}</dd>
         </div>
         <div>
           <dt>Ceiling / floor depth</dt>
-          <dd>{activeFloor.slabThickness.toFixed(2)} m</dd>
+          <dd>{units.formatLength(activeFloor.slabThickness)}</dd>
         </div>
         <div>
           <dt>Type</dt>
@@ -617,39 +619,39 @@ export function ContextPanel({
         {selectedRoom ? (
           <div>
             <dt>Area</dt>
-            <dd>{selectedRoom.detectedRoom.area.toFixed(2)} m2</dd>
+            <dd>{units.formatArea(selectedRoom.detectedRoom.area, 2)}</dd>
           </div>
         ) : null}
         {selectedModel?.model.bayWindow && <div className="context-field">
           <dt>Cill above floor</dt>
-          <dd><input key={`${selectedModel.model.id}:${selectedModel.model.wallOpeningBottom}`} aria-label="Bay cill above floor"
-            type="number" step=".01" defaultValue={selectedModel.model.wallOpeningBottom ?? .9}
+          <dd><input key={`${selectedModel.model.id}:${selectedModel.model.wallOpeningBottom}:${units.symbol}`} aria-label="Bay cill above floor"
+            type="number" step=".01" defaultValue={units.inputValue(selectedModel.model.wallOpeningBottom ?? .9)}
             onBlur={event => {
-              const bottom = event.currentTarget.valueAsNumber
-              event.currentTarget.value = String(selectedModel.model.wallOpeningBottom ?? .9)
+              const bottom = units.metres(event.currentTarget.valueAsNumber)
+              event.currentTarget.value = units.inputValue(selectedModel.model.wallOpeningBottom ?? .9)
               if (Number.isFinite(bottom)) onUpdateModel(selectedModel.model.id, { wallOpeningBottom: bottom })
-            }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /><span>m</span></dd>
+            }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /><span>{units.symbol}</span></dd>
         </div>}
         <div className={selectedModelIsDormer ? 'context-field' : undefined}>
           <dt>{selectedModel?.model.bayWindow ? 'Front width' : selectedModelIsDormer ? 'Width' : 'Length'}</dt>
           <dd>
             {selectedModelIsDormer ? <>
               <input aria-label="Dormer width" type="text" inputMode="decimal"
-                value={dormerWidthDraft ?? formatMetresInputValue(dormerWidth)}
+                value={dormerWidthDraft ?? units.inputValue(dormerWidth)}
                 onChange={event => setDormerWidthDraft(event.target.value)}
                 onBlur={() => commitDormerDimension('width')}
                 onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} />
-              <span>m</span>
+              <span>{units.symbol}</span>
             </> : selectedWall
-              ? `${getWallLength(selectedWall).toFixed(2)} m`
+              ? units.formatLength(getWallLength(selectedWall))
               : selectedModelIsLight
                 ? '-'
               : selectedModel
-                ? `${(
+                ? units.formatLength(
                     selectedModel.definition.width *
                     selectedModel.model.scale *
                     (selectedModel.model.widthScale ?? 1)
-                  ).toFixed(2)} m`
+                  )
                 : '-'}
           </dd>
         </div>
@@ -666,7 +668,7 @@ export function ContextPanel({
                   onBlur={commitWallThickness}
                   onFocus={() =>
                     setWallThicknessDraft(
-                      formatMetresInputValue(selectedWall.thickness),
+                      units.inputValue(selectedWall.thickness),
                     )
                   }
                   onKeyDown={(event) => {
@@ -675,16 +677,16 @@ export function ContextPanel({
                     }
                   }}
                 />
-                <span>m</span>
+                <span>{units.symbol}</span>
               </>
             ) : selectedModelIsLight
                 ? '-'
                 : selectedModel
-                ? `${(
+                ? units.formatLength(
                     selectedModel.definition.depth *
                     selectedModel.model.scale *
                     (selectedModel.model.depthScale ?? 1)
-                  ).toFixed(2)} m`
+                  )
                 : '-'}
           </dd>
         </div>
@@ -694,19 +696,19 @@ export function ContextPanel({
             <dd>
               {selectedModelIsDormer ? <>
                 <input aria-label="Dormer wall height" title="Front wall height above the roof mounting point, below the gable"
-                  type="text" inputMode="decimal" value={dormerHeightDraft ?? formatMetresInputValue(dormerHeight)}
+                  type="text" inputMode="decimal" value={dormerHeightDraft ?? units.inputValue(dormerHeight)}
                   onChange={event => setDormerHeightDraft(event.target.value)}
                   onBlur={() => commitDormerDimension('height')}
                   onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} />
-                <span>m</span>
+                <span>{units.symbol}</span>
               </> : selectedModelIsWindow && selectedModel ? <>
-                <input key={`${selectedModel.model.id}:${selectedModel.model.scale}`} aria-label="Window height"
+                <input key={`${selectedModel.model.id}:${selectedModel.model.scale}:${units.symbol}`} aria-label="Window height"
                   type="number" min="0.01" step="0.01"
-                  defaultValue={Number((selectedModel.definition.height * selectedModel.model.scale).toFixed(3))}
+                  defaultValue={units.inputValue(selectedModel.definition.height * selectedModel.model.scale)}
                   onBlur={event => {
-                    const value = Number(event.target.value)
+                    const value = units.metres(Number(event.target.value))
                     if (!Number.isFinite(value) || value <= 0) {
-                      event.target.value = String(selectedModel.definition.height * selectedModel.model.scale)
+                      event.target.value = units.inputValue(selectedModel.definition.height * selectedModel.model.scale)
                       return
                     }
                     const definition = selectedModel.definition
@@ -714,13 +716,13 @@ export function ContextPanel({
                       minZ: -definition.depth / 2, maxZ: definition.depth / 2 }
                     onUpdateModel(selectedModel.model.id, updateModelTransformField(selectedModel.model, bounds, 'height', value, definition.height))
                   }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} />
-                <span>m</span>
+                <span>{units.symbol}</span>
               </> : selectedModelIsLight && selectedModel
-                ? `${(selectedModel.model.height ?? selectedModel.definition.height).toFixed(2)} m`
+                ? units.formatLength(selectedModel.model.height ?? selectedModel.definition.height)
                 : selectedModel
-                  ? `${(
+                  ? units.formatLength(
                       selectedModel.definition.height * selectedModel.model.scale
-                    ).toFixed(2)} m`
+                    )
                   : '-'}
             </dd>
           </div>
@@ -775,21 +777,21 @@ export function ContextPanel({
                   </dd>
                 </div>
                 <div className="context-field">
-                  <dt>Range (m)</dt>
+                  <dt>Range ({units.symbol})</dt>
                   <dd>
                     <input
                       type="number"
-                      min={0.5}
-                      max={30}
-                      step={0.5}
-                      value={
+                      min={units.length(0.5)}
+                      max={units.length(30)}
+                      step="any"
+                      value={units.inputValue(
                         selectedModel.model.lightDistance ??
                         selectedModel.definition.lightDistance ??
                         10
-                      }
+                      )}
                       onChange={(event) =>
                         onUpdateModel(selectedModel.model.id, {
-                          lightDistance: Number(event.target.value),
+                          lightDistance: units.metres(Number(event.target.value)),
                         })
                       }
                     />
@@ -929,10 +931,10 @@ export function ContextPanel({
                 : axis === 'height' ? definition.height * model.scale : model.dormerAttachment!.bottom * parentScale
               const label = axis === 'bottom' ? 'Sill above dormer base' : `Window ${axis}`
               return <div className="context-field" key={axis}><dt>{label}</dt><dd>
-                <input key={`${model.id}:${value}`} aria-label={label} type="number" min="0.05" step="0.01"
-                  defaultValue={Number(value.toFixed(3))} onBlur={event => {
-                    const number = Number(event.target.value)
-                    if (!Number.isFinite(number) || number <= 0) { event.target.value = String(value); return }
+                <input key={`${model.id}:${value}:${units.symbol}`} aria-label={label} type="number" min="0.05" step="0.01"
+                  defaultValue={units.inputValue(value)} onBlur={event => {
+                    const number = units.metres(Number(event.target.value))
+                    if (!Number.isFinite(number) || number <= 0) { event.target.value = units.inputValue(value); return }
                     if (axis === 'bottom') onUpdateModel(model.id, { dormerAttachment: { ...model.dormerAttachment!, bottom: number / parentScale } })
                     else if (axis === 'width') onUpdateModel(model.id, { widthScale: number / (definition.width * model.scale) })
                     else {
@@ -940,7 +942,7 @@ export function ContextPanel({
                       onUpdateModel(model.id, { scale, widthScale: (model.widthScale ?? 1) * model.scale / scale,
                         depthScale: (model.depthScale ?? 1) * model.scale / scale })
                     }
-                  }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /><span>m</span>
+                  }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /><span>{units.symbol}</span>
               </dd></div>
             }) : null}
             {selectedModelIsDormer ? (
@@ -1014,7 +1016,7 @@ export function ContextPanel({
                 onChange={(event) => setWallHeightDraft(event.target.value)}
                 onBlur={commitWallHeight}
                 onFocus={() =>
-                  setWallHeightDraft(formatMetresInputValue(selectedWall.height))
+                  setWallHeightDraft(units.inputValue(selectedWall.height))
                 }
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') {
@@ -1022,7 +1024,7 @@ export function ContextPanel({
                   }
                 }}
               />
-              <span>m</span>
+              <span>{units.symbol}</span>
             </dd>
           </div>
         ) : null}

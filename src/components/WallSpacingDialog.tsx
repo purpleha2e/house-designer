@@ -1,3 +1,4 @@
+import { useMeasurementUnits } from '../editorSettings'
 import { useEffect, useRef, useState } from 'react'
 
 export function WallSpacingDialog({ currentGap, onApply, onClose }: {
@@ -6,7 +7,8 @@ export function WallSpacingDialog({ currentGap, onApply, onClose }: {
   onClose: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
-  const initialGap = Number(currentGap.toFixed(6))
+  const units = useMeasurementUnits()
+  const initialGap = Number(units.length(currentGap).toFixed(6))
   const [value, setValue] = useState(initialGap > 0 ? String(initialGap) : '')
   const [error, setError] = useState<string>()
 
@@ -29,12 +31,12 @@ export function WallSpacingDialog({ currentGap, onApply, onClose }: {
           setError('Enter a distance greater than zero.')
           return
         }
-        const message = onApply(gap)
+        const message = onApply(units.metres(gap))
         if (message) setError(message)
         else onClose()
       }}>
         <label>
-          Clear distance between wall faces (m)
+          Clear distance between wall faces ({units.symbol})
           <input autoFocus type="number" inputMode="decimal" step="any" value={value}
             aria-invalid={error ? true : undefined} aria-describedby={error ? 'wall-spacing-error' : undefined}
             onFocus={event => event.target.select()}

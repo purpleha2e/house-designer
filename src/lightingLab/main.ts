@@ -4,7 +4,7 @@ import './style.css'
 
 document.querySelector<HTMLDivElement>('#lab')!.innerHTML = `
 <aside>
-  <div class="eyebrow">HOUSE DESIGNER · EXPERIMENT</div>
+  <div class="eyebrow">HABRENO · EXPERIMENT</div>
   <h1>Live lighting lab</h1>
   <p>Two rooms. Changing light. Watch reflections of colour spread from the rug onto the walls.</p>
   <h2>Lights</h2>

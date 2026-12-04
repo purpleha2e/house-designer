@@ -24,7 +24,7 @@ export function openHouseLightingLab(scene: Scene, camera: Camera, lighting: () 
     lighting,
     snapshot: options => snapshotHouseMeshes(scene,camera,options),
   }
-  window.open('/lighting-lab/index.html?house=1', '_blank')
+  window.open(`${import.meta.env.BASE_URL}lighting-lab/index.html?house=1`, '_blank')
 }
 
 export function snapshotHouseMeshes(scene:Scene, camera:Camera,

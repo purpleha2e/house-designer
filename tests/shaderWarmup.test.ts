@@ -5,6 +5,28 @@ import { getShaderWarmupResourceRevision, prepareShaderWarmupResourceRevision, c
 import type { WebGLRenderer } from 'three'
 import { roofSurfaceHighlightMaterialParameters, roofSurfaceHighlightRoles } from '../src/roofSelection.ts'
 
+test('completed warmup releases meshes and unsubmitted duplicates while keeping the compiled material alive', async () => {
+  const scene = new Scene(), geometry = new BoxGeometry(), first = new MeshBasicMaterial(), second = first.clone()
+  scene.add(new Mesh(geometry, first), new Mesh(geometry, second))
+  const snapshot = createShaderWarmupSnapshot(scene, { fadeRoofs: false, fadeWalls: false })
+  const disposed = new Set()
+  for (const object of snapshot.root.children) {
+    const material = (object as Mesh<typeof geometry, MeshBasicMaterial>).material
+    material.addEventListener('dispose', () => disposed.add(material))
+  }
+  const submitted = new Set<MeshBasicMaterial>()
+  await compileShaderWarmup({} as WebGLRenderer, snapshot.root, new PerspectiveCamera(), scene,
+    { submittedMaterials: submitted, compile: async () => {} })
+  const retained = snapshot.takeCompiledMaterials(submitted)
+  snapshot.dispose()
+  assert.equal(snapshot.root.children.length, 0)
+  assert.equal(disposed.size, 1)
+  assert.deepEqual(retained, submitted)
+  for (const material of retained) material.dispose()
+  assert.equal(disposed.size, 2)
+  geometry.dispose(); first.dispose(); second.dispose()
+})
+
 test('a failed warmup variant cannot release its source while another submitted program is still polling', async () => {
   const failure=new Error('linked variant failed')
   let finish:()=>void=()=>{},released=false

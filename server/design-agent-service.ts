@@ -42,7 +42,7 @@ export function streamDesignAgent(response: ServerResponse, request: AgentReques
       else if (event.type === 'result' || event.type === 'error') finish(event)
     })
     worker.once('error', error => {
-      console.warn('[House Designer agent] Worker error', error.name, error.message)
+      console.warn('[Habreno agent] Worker error', error.name, error.message)
       finish({ type: 'error', text: 'The workspace worker stopped before sending a design result.', retryable: true })
     })
     worker.once('exit', () => finish({ type: 'error', text: 'The agent stopped before returning a proposal.', retryable: true }))

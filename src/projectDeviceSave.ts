@@ -11,7 +11,7 @@ export type ProjectDeviceFile = FileSystemFileHandle & {
   requestPermission?: (options: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>
 }
 
-const projectFileTypes = [{ description: 'House Designer model', accept: { 'application/json': ['.json'] } }]
+const projectFileTypes = [{ description: 'Habreno model', accept: { 'application/json': ['.json'] } }]
 
 export function browserProjectOpenFile() {
   const host = window as Window & { showOpenFilePicker?: (options: { types: typeof projectFileTypes; multiple: boolean }) => Promise<ProjectDeviceFile[]> }

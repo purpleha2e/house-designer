@@ -30,6 +30,7 @@
 .material-preview-caption label { display: flex; gap: 8px; align-items: center; }
 .material-editor-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .material-editor-actions > span { font-size: 11px; color: #64748b; }
+.material-editor-actions > .material-saved { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; color: #16703e; font-size: 13px; font-weight: 600; }
 .material-copy-settings { margin-bottom: 18px; border-bottom: 1px solid #dbe2ec; padding-bottom: 12px; }
 .material-copy-settings summary { cursor: pointer; font-weight: 600; }
 .material-copy-settings > div { display: grid; gap: 10px; margin-top: 10px; }

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useMeasurementUnits } from '../editorSettings'
 import { AgentRequestError, availableAgentModes, openAssistantWorker, requestDesignAgent } from '../assistant/assistantClient.ts'
 import type { AgentMode, AgentReport, AgentTokenUsage } from '../assistant/architecturalTools.ts'
 import { ASSISTANT_PROMPT_LIMIT, mockProvider, type ConversationTurn } from '../assistant/intent.ts'
@@ -58,6 +59,7 @@ function ToolDiagnostics({ report }: { report: AgentReport }) {
 }
 
 export function DesignAssistant(props: Props) {
+  const units = useMeasurementUnits()
   const { open, floors, revision } = props
   const [prompt, setPrompt] = useState('')
   const [history, setHistory] = useState<ConversationTurn[]>([])
@@ -72,6 +74,7 @@ export function DesignAssistant(props: Props) {
   const [report, setReport] = useState<AgentReport | null>(null)
   const [retryRequest, setRetryRequest] = useState<RetryRequest | null>(null)
   const [importOpen, setImportOpen] = useState(false)
+  const [alignFloorId, setAlignFloorId] = useState<string | null>(null)
   const [openingFit, setOpeningFit] = useState<{ option: DesignOption; floors: FloorLevel[]; revision: string } | null>(null)
   const pending = useRef<AbortController | null>(null)
   const latest = useRef(props)
@@ -323,11 +326,14 @@ export function DesignAssistant(props: Props) {
       </section>
     </aside>
   }
-  if (importOpen && activeFloor) return <FloorPlanImport floor={activeFloor} floors={floors} revision={revision} live={modes.live}
+  const alignInstalled = !!activeFloor && alignFloorId === activeFloor.id
+  if ((importOpen || alignInstalled) && activeFloor) return <FloorPlanImport key={activeFloor.id + (alignInstalled ? revision : '')} installed={alignInstalled} floor={activeFloor} floors={floors} revision={revision} live={modes.live}
     captureSource={props.captureSource} onApply={props.onApply} onPreview={props.onPreview}
-    onClose={() => setImportOpen(false)} onImported={() => {
+    onClose={() => { setImportOpen(false); setAlignFloorId(null) }} onImported={() => {
       setImportOpen(false)
-      append(`I imported the floor plan into ${activeFloor.name}. Undo removes the import in one step.`)
+      setAlignFloorId(null)
+      append(alignInstalled ? `I updated the wall alignment on ${activeFloor.name}. Undo restores its previous shape.` :
+        `I imported the floor plan into ${activeFloor.name}. Undo removes the import in one step.`)
     }} />
   return <aside className="design-assistant" aria-label="AI Design Assistant">
     <header className="design-assistant-header">
@@ -335,12 +341,18 @@ export function DesignAssistant(props: Props) {
       <button type="button" className="design-assistant-close" onClick={props.onClose} aria-label="Collapse AI Design Assistant">×</button>
     </header>
     <div className="design-assistant-import-action">
-      <button type="button" disabled={!!busy || !activeFloor} onClick={() => {
+      <button type="button" disabled={!!busy || !activeFloor || import.meta.env.VITE_STATIC_EDITOR === '1'}
+        title={import.meta.env.VITE_STATIC_EDITOR === '1' ? 'AI tracing requires a workspace server.' : undefined} onClick={() => {
         setProposals(null)
         setRetryRequest(null)
         props.onPreview(null, floors, revision)
         setImportOpen(true)
+        setAlignFloorId(null)
       }}>Import floor plan</button>
+      {activeFloor?.groundImage && activeFloor.walls.length > 0 ?
+        <button type="button" disabled={!!busy} onClick={() => {
+          setProposals(null); setRetryRequest(null); props.onPreview(null, floors, revision); setAlignFloorId(activeFloor.id)
+        }}>Align imported floor</button> : null}
       {activeFloor?.walls.some(wall => wall.openings?.some(opening => opening.unfitted)) &&
         <button type="button" disabled={!!busy} onClick={() => {
           const { projectId } = props.captureSource()
@@ -378,16 +390,16 @@ export function DesignAssistant(props: Props) {
             : 'Blue shows the extension and its connection to the existing floor.' :
           'The existing plan is faded. Blue marks new or moved walls and doors, red dashes mark removals, and teal marks new windows.'}</p>
         {!generalEdit && <dl className="design-assistant-metrics">
-          <div><dt>Bedrooms</dt><dd>{current.metrics.bedroomArea.toFixed(1)} m²</dd></div>
+          <div><dt>Bedrooms</dt><dd>{units.formatArea(current.metrics.bedroomArea)}</dd></div>
           {(!current.redesign || current.redesign.sharedBathroomId) && <div>
-            <dt>{current.redesign?.home ? 'Family bathroom' : current.redesign ? 'Shared bathroom' : 'Bathroom'}</dt><dd>{current.metrics.bathroomArea.toFixed(1)} m²</dd>
+            <dt>{current.redesign?.home ? 'Family bathroom' : current.redesign ? 'Shared bathroom' : 'Bathroom'}</dt><dd>{units.formatArea(current.metrics.bathroomArea)}</dd>
           </div>}
-          <div><dt>{current.redesign?.home ? 'Hallway' : 'Landing'}</dt><dd>{current.metrics.landingArea.toFixed(1)} m²</dd></div>
+          <div><dt>{current.redesign?.home ? 'Hallway' : 'Landing'}</dt><dd>{units.formatArea(current.metrics.landingArea)}</dd></div>
         </dl>}
         <details>
           <summary>{generalEdit ? 'Geometry validation' : 'Access, daylight and validation'}</summary>
           {current.redesign && <p>{current.redesign.ensuites.length} private en suites. Each bedroom has its own entrance from the {current.redesign.home ? 'hallway' : 'landing'}{current.redesign.sharedBathroomId && ', as does the shared bathroom'}.</p>}
-          {!generalEdit && current.method !== 'room-redesign' && !coordinatedPreview && <p>{current.metrics.circulationWidth.toFixed(2)} m clear route from the stair.</p>}
+          {!generalEdit && current.method !== 'room-redesign' && !coordinatedPreview && <p>{units.formatLength(current.metrics.circulationWidth)} clear route from the stair.</p>}
           {!generalEdit && <p>{current.metrics.daylitBedrooms} of {current.requirements.bedrooms} bedrooms have an exterior window.</p>}
           {!extensionPreview && !coordinatedPreview && !modelPreview && <p>Preserves {current.preserved.wallIds.length} existing walls and {current.preserved.openingIds.length} openings{current.stairId && ', including the stair layout'}.</p>}
           {current.assumptions.map(item => <p key={item}>{item}</p>)}
@@ -397,7 +409,7 @@ export function DesignAssistant(props: Props) {
           <summary>Individual rooms and trade-offs</summary>
           <ul>{[...current.rooms, ...Object.values(set.options[selected].edits.overlays ?? {}).flatMap(floor => floor.rooms)].map(room => {
             const box = bounds(room.polygon.map(transformedFrame(current.layoutAxis).local))
-            return <li key={room.id}>{room.name} · {room.area.toFixed(1)} m² · {(box.maxX - box.minX).toFixed(1)} × {(box.maxY - box.minY).toFixed(1)} m</li>
+            return <li key={room.id}>{room.name} · {units.formatArea(room.area)} · {units.length(box.maxX - box.minX).toFixed(1)} × {units.formatLength(box.maxY - box.minY, 1)}</li>
           })}</ul>
           {current.narrative?.advantages.map(text => <p key={text}>Advantage · {text}</p>)}
           {current.narrative?.compromises.map(text => <p key={text}>Compromise · {text}</p>)}

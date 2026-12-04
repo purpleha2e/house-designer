@@ -365,7 +365,19 @@ function* shaderSnapshotSteps(scene: Object3D, options: {
     }
   }
   completed = true
-  return { root, dispose }
+  function takeCompiledMaterials(submitted: ReadonlySet<Material>) {
+    // Once compilation has settled, only the materials passed to the renderer
+    // own program references. The house meshes and unused prototypes can go.
+    const owned = new Set<Material>()
+    for (const variants of materials.values()) for (const [key, material] of variants) {
+      if (submitted.has(material)) { owned.add(material); variants.delete(key) }
+    }
+    for (const material of extraMaterials) {
+      if (submitted.has(material)) { owned.add(material); extraMaterials.delete(material) }
+    }
+    return owned
+  }
+  return { root, dispose, takeCompiledMaterials }
   } finally { if (!completed) dispose() }
 }
 
@@ -401,6 +413,7 @@ export async function drainShaderWarmupPrograms(programs: Promise<unknown>[]) {
 export async function compileShaderWarmup(renderer: WebGLRenderer, root: Object3D, camera: Camera, targetScene: Scene,
   options: { cancelled?: () => boolean; compile?: (batch: Object3D) => Promise<unknown>;
     preparedRevision?: string;
+    submittedMaterials?: Set<Material>;
     batchSize?: number; maxInFlight?: number;
     onProgress?: (completed: number, total: number) => void } = {}) {
   const cancelled = options.cancelled ?? (() => false)
@@ -440,6 +453,10 @@ export async function compileShaderWarmup(renderer: WebGLRenderer, root: Object3
         if (!(object instanceof Light) || !targetLights.has(object)) callback(object)
       })
       const compile = options.compile ? options.compile(part) : renderer.compileAsync(part, camera, targetScene)
+      if (options.submittedMaterials) for (const child of part.children) {
+        const attached = (child as Renderable).material
+        for (const material of Array.isArray(attached) ? attached : [attached]) options.submittedMaterials.add(material)
+      }
       const pending = compile.then(() => { options.onProgress?.(++completed, total) }, error => { failed = true; failure = error })
       submitted.push(pending); inFlight.add(pending)
       void pending.then(() => inFlight.delete(pending))

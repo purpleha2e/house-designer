@@ -34,7 +34,7 @@ async function copyDoorFinish(material, storageDir) {
     pbr.textureSourceHashes ??= {}
     pbr.textureSourceHashes[key] = hash
   }
-  const copy = { productName: material.productName, category: material.category, manufacturer: 'House Designer', pbr }
+  const copy = { productName: material.productName, category: material.category, manufacturer: 'Habreno', pbr }
   return { ...copy, id: catalogueFinishPrefix + digest(JSON.stringify(copy)) }
 }
 

@@ -1,3 +1,4 @@
+import { useMeasurementUnits } from '../editorSettings'
 import { useEffect, useMemo, useState } from 'react'
 import { Arrow, Circle, Group, Layer, Rect, Text } from 'react-konva'
 import type { KonvaEventObject } from 'konva/lib/Node'
@@ -10,6 +11,7 @@ export function PlanRuler({ perimeters, viewport, size, onExit }: {
   perimeters: WallBodyPerimeter[]; viewport: FloorplanViewportState
   size: { width: number; height: number }; onExit: () => void
 }) {
+  const units = useMeasurementUnits()
   const [start, setStart] = useState<Point | null>(null)
   const [pointer, setPointer] = useState<Point | null>(null)
   const [finished, setFinished] = useState<Point | null>(null)
@@ -33,7 +35,7 @@ export function PlanRuler({ perimeters, viewport, size, onExit }: {
     const p = event.target.getStage()?.getPointerPosition()
     return p ? { x: (p.x - viewport.x) / scale / 60, y: (p.y - viewport.y) / scale / 60 } : null
   }
-  const label = measurement !== null ? `${measurement.toFixed(3)} m` : ''
+  const label = measurement !== null ? units.formatLength(measurement, 3) : ''
   const labelWidth = Math.max(88, label.length * 8 + 20) * unit
   return <Layer name="plan-ruler">
     <Rect name="ruler-input" x={-viewport.x / scale} y={-viewport.y / scale}

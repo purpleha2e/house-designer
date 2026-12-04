@@ -5,7 +5,7 @@ import { clipRoofFace, getRoofRenderableOuterFaces, roofBoundsPolygon, roofFaceH
 import { getRoofThickness } from './roofThickness.ts'
 import { buildRoomCeilingEnvelope } from './roofRoomEnvelope.ts'
 import type { BuildingRoomVolumes } from './buildingRoomVolumes.ts'
-import { getCanonicalWallUvDistance } from './wallEngine/wallUv.ts'
+import { getCanonicalWallUvDistance, getWallGridOriginU } from './wallEngine/wallUv.ts'
 import { getWallPolygon } from './wallGeometry.ts'
 import { buildWallTopology } from './wallTopology.ts'
 import { buildWallBodyPerimeters } from './wallEngine/wallBodyPerimeter.ts'
@@ -27,6 +27,7 @@ export type RoofGableFace = SolidFace & {
   interior: boolean; wall?: Wall; wallSide?: -1 | 1; wallFloorId?: string
   spaceFloorId?: string
   uvs: [number, number][]
+  gridOrigin?: [number, number]
 }
 
 export function getGableWallClipData(gables: RoofGable[], roofs: BuildingRoof[], floorId: string, _elevation: number) {
@@ -309,7 +310,12 @@ export function buildBuildingRoofGables(floors: FloorLevel[], roofs: BuildingRoo
       if (tangent && (tangent.x < -1e-6 || (Math.abs(tangent.x) <= 1e-6 && tangent.y < -1e-6))) {
         tangent.x *= -1; tangent.y *= -1
       }
+      const owner = floors.find(candidate => candidate.id === source?.floorId)
+      const alongWall = wall && Math.abs(normal[0] * (wall.end.x - wall.start.x) + normal[2] * (wall.end.y - wall.start.y)) < 1e-6
+      const originU = wall && owner && alongWall ? getWallGridOriginU(owner.walls, wall, side)
+        : tangent ? Math.min(...face.points.map(([x, , z]) => x * tangent.x + z * tangent.y)) : 0
       return { ...face, interior, wall, wallSide: isVerticalWallSkin ? side : undefined, wallFloorId: source?.floorId, spaceFloorId: floor?.id,
+        gridOrigin: [originU, source?.elevation ?? floor?.elevation ?? 0],
         uvs: face.points.map(([x, y, z]) => [isVerticalWallSkin && tangent ? x * tangent.x + z * tangent.y
           : wall ? getCanonicalWallUvDistance(wall, { x, y: z }) : x + z, y]),
       }

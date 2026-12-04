@@ -8,7 +8,7 @@ import type { RenderedFloorData } from './threeDLevelPreparation.ts'
 import { getFloorSlabFootprints } from './ceilingSlabFootprint.ts'
 import { buildFloorWallSurfaceFaces } from './wallEngine/floorWallSurfaceMesh.ts'
 import type { WallSide } from './wallEngine/wallGraph.ts'
-import { indirectProjectKey, indirectProjectAssetKey } from './indirectLightingPersistence.ts'
+import { indirectProjectKey, indirectContentKey } from './indirectLightingPersistence.ts'
 
 type EncodedRoof = Omit<BuildingRoof, 'resolved'> & { resolved: RoofAssemblyJob[number]['resolved'] }
 export function encodeBuildingRoofs(roofs: BuildingRoof[]): EncodedRoof[] {
@@ -28,7 +28,7 @@ export type BuildingPreparationRequest = {
   wallBodyPerimeters: boolean; roomSurfaces: boolean
 } | {
   kind: 'lighting-keys'; project: Parameters<typeof indirectProjectKey>[0]
-  models: Map<string, unknown>; materials: Map<string, unknown>
+  assets: unknown
 }
 export function prepareBuildingRooms(roofFloors: FloorLevel[], roomFloors: FloorLevel[]) {
   const roofs = resolveBuildingRoofs(roofFloors)
@@ -54,5 +54,5 @@ export function prepareBuildingStoreys(request: Extract<BuildingPreparationReque
 
 export function prepareLightingCacheKeys(request: Extract<BuildingPreparationRequest, { kind: 'lighting-keys' }>) {
   return { projectKey: indirectProjectKey(request.project),
-    assetKey: indirectProjectAssetKey(request.project, request.models, request.materials) }
+    assetKey: indirectContentKey(request.assets) }
 }

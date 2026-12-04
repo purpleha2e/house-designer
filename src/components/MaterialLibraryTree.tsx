@@ -18,7 +18,7 @@ export const MaterialSwatch = memo(function MaterialSwatch({ colour, url }: { co
   </span>
 })
 
-export function MaterialLibraryTree({ materials, folders, selectedId, selectedFolder, onSelect, onSelectFolder, onMove, onNewMaterial, onNewCatalogueMaterial,
+export function MaterialLibraryTree({ materials, folders, selectedId, selectedFolder, onSelect, onSelectFolder, onMove, onEditLocalMaterial, onRemoveLocalMaterial, onNewMaterial, onNewCatalogueMaterial,
   loadCatalogueTextures = true, selectedCatalogueFolder, onSelectCatalogueFolder, onMoveCatalogueMaterial,
   onEditCatalogueMaterial, onSetCatalogueRemoved, busy = false, showRemoved = false, includeEmptyCatalogue = false }: {
   materials: SurfaceMaterialProduct[]
@@ -30,6 +30,8 @@ export function MaterialLibraryTree({ materials, folders, selectedId, selectedFo
   onNewMaterial?: (path: string) => void
   onNewCatalogueMaterial?: (path: string) => void
   onMove?: (id: string, path: string) => void
+  onEditLocalMaterial?: (material: SurfaceMaterialProduct) => void
+  onRemoveLocalMaterial?: (material: SurfaceMaterialProduct) => void
   loadCatalogueTextures?: boolean
   selectedCatalogueFolder?: string
   onSelectCatalogueFolder?: (path: string) => void
@@ -105,6 +107,7 @@ export function MaterialLibraryTree({ materials, folders, selectedId, selectedFo
         {node.materials.map(material => {
           const isPublic = node.cataloguePath !== undefined
           const removed = isPublic && !!layout.entries[material.id]?.removed
+          const edit = isPublic ? onEditCatalogueMaterial : onEditLocalMaterial
           return <li key={material.id} className="material-tree-material">
           <button type="button" className="material-tree-item" data-material-id={material.id} aria-pressed={material.id === selectedId}
             draggable={!!move && !busy && !removed} onDragStart={event => {
@@ -118,9 +121,12 @@ export function MaterialLibraryTree({ materials, folders, selectedId, selectedFo
               url={material.previewUrl ?? (loadCatalogueTextures || isLocalMaterial(material) ? material.pbr.baseColorTextureUrl : undefined)} />
             <span>{material.productName}{removed ? ' (removed)' : ''}</span>
           </button>
-          {isPublic && onEditCatalogueMaterial && !removed && <button type="button" className="material-row-action"
+          {edit && !removed && <button type="button" className="material-row-action"
             aria-label={`Edit ${material.productName}`} title={`Edit ${material.productName}`} disabled={busy}
-            onClick={() => onEditCatalogueMaterial(material)}><ToolbarIcon name="pen" /></button>}
+            onClick={() => edit(material)}><ToolbarIcon name="pen" /></button>}
+          {!isPublic && onRemoveLocalMaterial && <button type="button" className="material-row-action"
+            aria-label={`Remove ${material.productName}`} title="Remove from My materials" disabled={busy}
+            onClick={() => onRemoveLocalMaterial(material)}><ToolbarIcon name="trash" /></button>}
           {isPublic && onSetCatalogueRemoved && <button type="button" className="material-row-action"
             aria-label={`${removed ? 'Restore' : 'Remove'} ${material.productName}`}
             title={removed ? 'Restore to catalogue' : 'Remove from catalogue'} disabled={busy}

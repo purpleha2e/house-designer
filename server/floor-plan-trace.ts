@@ -1,10 +1,10 @@
 import sharp from 'sharp'
 import { asRecord } from '../src/assistant/intent.ts'
 import { abortable } from '../src/assistant/abortable.ts'
-import { floorPlanImageSize, floorPlanTraceSchema, floorPlanTraceTiming, isFloorPlanTrace, type FloorPlanTrace } from '../src/assistant/floorPlanTrace.ts'
+import { floorPlanImageSize, floorPlanTraceSchema, floorPlanTraceTiming, isFloorPlanTrace, referencedFloorPlanTraceSchema, validCornerMatches, type FloorPlanReference, type FloorPlanTrace } from '../src/assistant/floorPlanTrace.ts'
 import { requestResponses } from './openai-design-agent.ts'
 
-export type FloorPlanTracer = (image: string, signal: AbortSignal) => Promise<FloorPlanTrace>
+export type FloorPlanTracer = (image: string, signal: AbortSignal, reference?: FloorPlanReference) => Promise<FloorPlanTrace>
 
 export async function validatedFloorPlanImage(value: unknown) {
   const image = asRecord(value)?.image
@@ -31,7 +31,7 @@ function gridFraction(value: unknown) {
   return typeof value === 'number' && Number.isInteger(value) ? value / 1000 : NaN
 }
 
-function decodeTrace(value: unknown): FloorPlanTrace {
+function decodeTrace(value: unknown, reference?: FloorPlanReference): FloorPlanTrace {
   const data = asRecord(value)
   if (!Array.isArray(data?.walls) || !Array.isArray(data.openings) || !Array.isArray(data.labels)) {
     throw new Error('The model did not return a readable floor trace.')
@@ -58,11 +58,14 @@ function decodeTrace(value: unknown): FloorPlanTrace {
     }),
   }
   if (!isFloorPlanTrace(trace)) throw new Error('The model returned coordinates outside the plan or an invalid opening. Try tracing again.')
+  if (reference && validCornerMatches(data.cornerMatches, trace.walls.length, reference.walls.length)) {
+    return { ...trace, cornerMatches: data.cornerMatches }
+  }
   return trace
 }
 
 export function createFloorPlanTracer(apiKey: string, model = 'gpt-6.1-terra', fetcher: typeof fetch = fetch): FloorPlanTracer {
-  return async (image, cancel) => {
+  return async (image, cancel, reference) => {
     const signal = AbortSignal.any([cancel, AbortSignal.timeout(floorPlanTraceTiming.provider)])
     const response = await abortable(() => requestResponses(fetcher, {
       method: 'POST', headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
@@ -70,9 +73,14 @@ export function createFloorPlanTracer(apiKey: string, model = 'gpt-6.1-terra', f
       body: JSON.stringify({ model, store: false, instructions, max_output_tokens: 11_000,
         ...(lowEffortTraceModel.test(model) && { reasoning: { effort: 'low' } }),
         input: [{ role: 'user', content: [
-          { type: 'input_text', text: 'Trace this floor plan.' },
+          { type: 'input_text', text: reference ? `Trace the upper floor from the image alone, including any setbacks or overhangs. Keep your trace in the image's 0-1000 grid.
+The numeric reference describes the storey immediately below. Each wall is [x1,y1,x2,y2,exterior] in project metres with x right and y down.
+${'basis' in reference ? 'The user chose the lower exterior boundary as the scale reference. The full image dimensions in metres are unknown. Follow the visible upper perimeter through openings and keep all coordinates relative to the whole uploaded image, including its margins.' : "The image dimensions in metres account for the user's calibration. Use only pairs consistent with a single translation at that scale."}
+Identify 2 to 8 distinct, widely separated wall corners that clearly coincide vertically on both storeys. Return cornerMatches as pairs [upperEndpoint,lowerEndpoint]. In each wall list, wall i has start endpoint 2*i and end endpoint 2*i+1 (zero-based). When correspondence is ambiguous, return an empty list. Never add a wall just because it exists below.
+Reference: ${JSON.stringify(reference)}` : 'Trace this floor plan.' },
           { type: 'input_image', image_url: image, detail: 'high' },
-        ] }], text: { format: { name: 'floor_plan_trace', type: 'json_schema', strict: true, schema: floorPlanTraceSchema } } }),
+        ] }], text: { format: { name: 'floor_plan_trace', type: 'json_schema', strict: true,
+          schema: reference ? referencedFloorPlanTraceSchema : floorPlanTraceSchema } } }),
     }), signal)
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined)
@@ -89,6 +97,6 @@ export function createFloorPlanTracer(apiKey: string, model = 'gpt-6.1-terra', f
     }).filter(value => asRecord(value)?.type === 'output_text').map(value => asRecord(value)?.text).join('')
     let trace: unknown
     try { trace = JSON.parse(text) } catch { throw new Error('The model did not return a readable floor trace.') }
-    return decodeTrace(trace)
+    return decodeTrace(trace, reference)
   }
 }

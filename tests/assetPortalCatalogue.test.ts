@@ -253,7 +253,7 @@ test('public catalogue mutations require admin approval and preserve model recor
   assert.equal(material.productName, 'Published paint')
   assert.equal(workingCopy.productName, 'Personal paint')
   assert.equal(material.manufacturer, 'Test Brand')
-  assert.equal(publicCopy.manufacturer.name, 'House Designer')
+  assert.equal(publicCopy.manufacturer.name, 'Habreno')
   assert.equal(publicCopy.category, 'Heritage finishes')
   assert.equal(material.catalogueCategory, 'Heritage finishes')
   assert.equal(material.category, 'paint')

@@ -2,12 +2,13 @@ import type { AssistantJob } from './assistant.worker.ts'
 import { asRecord } from './intent.ts'
 import type { AgentEvent, AgentProgress, AgentRequest, AgentReply, AgentReport } from './architecturalTools.ts'
 import { abortable } from './abortable.ts'
-import { isFloorPlanTrace, type FloorPlanTrace } from './floorPlanTrace.ts'
+import { isFloorPlanTrace, type FloorPlanReference, type FloorPlanTrace } from './floorPlanTrace.ts'
 
 const endpoint = '/api/workspace/assistant/agent'
 const workspaceIdleMilliseconds = 25_000
 
 export async function availableAgentModes(signal: AbortSignal) {
+  if (import.meta.env?.VITE_STATIC_EDITOR === '1') return { demo: false, live: false }
   try {
     const response = await fetch(endpoint, { signal })
     const modes = response.ok ? asRecord(await response.json()) : null
@@ -15,11 +16,11 @@ export async function availableAgentModes(signal: AbortSignal) {
   } catch { return { demo: false, live: false } }
 }
 
-export async function requestFloorPlanTrace(image: string, signal: AbortSignal): Promise<FloorPlanTrace> {
+export async function requestFloorPlanTrace(image: string, signal: AbortSignal, reference?: FloorPlanReference): Promise<FloorPlanTrace> {
   const response = await abortable(() => fetch('/api/workspace/assistant/floor-plan', {
     method: 'POST', signal, headers: {
       Accept: 'application/x-ndjson', 'Content-Type': 'application/json', 'X-House-Designer-Client': 'editor',
-    }, body: JSON.stringify({ image }),
+    }, body: JSON.stringify({ image, reference }),
   }), signal)
   const invalidTrace = 'The workspace server did not return a usable floor trace.'
   if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('application/x-ndjson')) {

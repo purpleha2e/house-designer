@@ -14,7 +14,7 @@ const daylightOnly = prototypeDaylight || parameters.get('daylightOnly') === '1'
 
 document.title = 'House lighting lab'
 document.querySelector('#lab')!.innerHTML = `<aside>
-<div class="eyebrow">HOUSE DESIGNER · EXPERIMENT</div><h1>House lighting lab</h1>
+<div class="eyebrow">HABRENO · EXPERIMENT</div><h1>House lighting lab</h1>
 <p>Compare live lighting, prepared walkthroughs and reference renders using your house geometry.</p>
 <label class="switch">Daylight<input id="daylight" type="checkbox" checked></label>
 <label class="switch">Prototype window daylight<input id="prototype-daylight" type="checkbox" autocomplete="off"></label>

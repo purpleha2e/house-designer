@@ -7,7 +7,7 @@ import { createMaterialFolder, useMaterialFolders } from '../materials/useMateri
 import { MaterialLibraryTree } from './MaterialLibraryTree'
 import { MaterialPreview, type MaterialPreviewLighting, type MaterialPreviewShape } from './MaterialPreview'
 import { MaterialCatalogueFields } from './MaterialCatalogueFields'
-import { PortalRequestError, portalRequest, readPortalToken, setPortalToken, type PortalSession } from '../assetPortalClient'
+import { PortalRequestError, portalRequest, type PortalSession } from '../assetPortalClient'
 import { PortalAccountDialog } from './PortalAccountDialog'
 import { MaterialCatalogueManagement } from './MaterialCatalogueManagement'
 import { MaterialCatalogueContext } from '../materials/materialCatalogueContext'
@@ -16,6 +16,7 @@ import { materialCategoryLabel } from '../materials/materialCatalogueMetadata'
 import { createPublicMaterialUpload, prepareLocalMaterialForSave, getPublicMaterialChoices, getPublicMaterialDetails, matchPublicMaterialDetails, type PublicMaterialDetails } from '../materials/materialTransfer'
 import { prepareMaterialVideo, VIDEO_MATERIAL_MAX_MIB } from '../materials/videoMaterial'
 import { defaultMaterialTextureSize } from '../materials/prepareMaterialImage'
+import type { NormalMapDetection } from '../materials/normalMapConvention'
 import './MaterialEditor.css'
 
 const catalogueSessionExpired = 'Your catalogue session expired. Sign in again to publish this draft.'
@@ -74,6 +75,7 @@ type MaterialEditorProps = {
   onRetryLibrary?: () => void
   onClose: () => void
   onSave: (material: SurfaceMaterialProduct) => Promise<void>
+  onRemove: (id: string) => Promise<void>
   onImported: (materials: SurfaceMaterialProduct[]) => void
   catalogue?: {
     token: string | null
@@ -83,7 +85,7 @@ type MaterialEditorProps = {
   }
 }
 
-export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSave, onImported, catalogue, onClose }: MaterialEditorProps) {
+export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSave, onRemove, onImported, catalogue, onClose }: MaterialEditorProps) {
   const [editingCatalogue, setEditingCatalogue] = useState(false)
   const publicCatalogue = editingCatalogue ? catalogue : undefined
   const layout = useContext(MaterialCatalogueContext)
@@ -103,12 +105,13 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
   const sourceFolder = catalogueSource ? getMaterialCatalogueFolder(catalogueSource, layout) : undefined
   const inspectorFolder = editingCatalogue ? sourceFolder ?? adminFolder : draft.folder
   const catalogueLocation = adminFolder ? `Catalogue / ${adminFolder.replaceAll('/', ' / ')}` : 'Catalogue'
-  const [dirty, setDirty] = useState(false)
+  const [editState, setEditState] = useState<'clean' | 'dirty' | 'saved'>('clean')
+  const dirty = editState === 'dirty'
   const [discardAction, setDiscardAction] = useState<(() => void) | null>(null)
   const [removalTarget, setRemovalTarget] = useState<SurfaceMaterialProduct | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
-  const canManageCatalogue = !!catalogue?.token && message !== catalogueSessionExpired
+  const canManageCatalogue = !!catalogue?.token
   const [shape, setShape] = useState<MaterialPreviewShape>('sphere')
   const [lighting, setLighting] = useState<MaterialPreviewLighting>('studio')
   const [processing, setProcessing] = useState<Partial<Record<MaterialMapKey, number>>>({})
@@ -134,19 +137,27 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
   useEffect(() => {
     const current = new Worker(new URL('../materials/materialImage.worker.ts', import.meta.url), { type: 'module' })
     worker.current = current
-    current.onmessage = ({ data }: MessageEvent<{ id: number; url?: string; hash?: string; error?: string }>) => {
+    current.onmessage = ({ data }: MessageEvent<{ id: number; url?: string; hash?: string; error?: string; normalMapDetection?: NormalMapDetection }>) => {
       const key = jobs.current.get(data.id); jobs.current.delete(data.id)
       if (!key || latest.current[key] !== data.id) return
       delete latest.current[key]
       setProcessing({ ...latest.current })
       if (data.error) { setMessage(data.error); return }
+      const detection = data.normalMapDetection
       setDraft(value => ({ ...value, pbr: { ...value.pbr, [key]: data.url,
+        ...(detection ? { normalFlipY: detection.convention === 'DirectX' } : {}),
         textureSourceHashes: { ...value.pbr.textureSourceHashes, [key]: data.hash },
         // A map is multiplied by its factor; a zero metalness factor hides the entire map.
         ...(key === 'metalnessTextureUrl' ? { metalness: 1 } : {}),
         ...(key === 'roughnessTextureUrl' ? { roughness: 1 } : {}),
       } }))
-      setDirty(true); setMessage('Map ready. Save the material to keep your changes.')
+      setEditState('dirty')
+      if (detection) {
+        setMessage(detection.source === 'filename' ? `The filename specifies ${detection.convention}. Green channel set accordingly.` :
+          `The pixel pattern suggests ${detection.convention}. You can adjust the green channel in Surface.`)
+      } else if (key === 'normalTextureUrl') {
+        setMessage('Normal map ready. The pattern is ambiguous, so your current green-channel setting was kept.')
+      } else setMessage('Map ready. Save the material to keep your changes.')
     }
     current.onerror = () => { jobs.current.clear(); latest.current = {}; setProcessing({}); setMessage('Image processing failed. Please try a PNG, JPEG or WebP image.') }
     return () => { current.terminate(); worker.current = null }
@@ -157,8 +168,8 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
     if (dirty || pending) setDiscardAction(() => action)
     else action()
   }
-  const update = (changes: Partial<SurfaceMaterialProduct>) => { if (busy || readOnly) return; setDraft(value => ({ ...value, ...changes })); setDirty(true); setMessage('') }
-  const updatePbr = (changes: Partial<SurfaceMaterialPbr>) => { if (busy || readOnly) return; setDraft(value => ({ ...value, pbr: { ...value.pbr, ...changes } })); setDirty(true); setMessage('') }
+  const update = (changes: Partial<SurfaceMaterialProduct>) => { if (busy || readOnly) return; setDraft(value => ({ ...value, ...changes })); setEditState('dirty'); setMessage('') }
+  const updatePbr = (changes: Partial<SurfaceMaterialPbr>) => { if (busy || readOnly) return; setDraft(value => ({ ...value, pbr: { ...value.pbr, ...changes } })); setEditState('dirty'); setMessage('') }
   const loadDraft = (next: SurfaceMaterialProduct, editPublic = false, message = '') => {
     latest.current = {}; jobs.current.clear(); setProcessing({})
     setEditingCatalogue(editPublic)
@@ -185,7 +196,7 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
     const savedSize = next.maxTextureSize ?? defaultMaterialTextureSize
     setTextureSize(!editPublic && isLocalMaterial(next) && [512, 1024, 2048].includes(savedSize)
       ? savedSize : defaultMaterialTextureSize)
-    setPublicDetailChanges({}); setDraft(copy); setDirty(false); setMessage(message)
+    setPublicDetailChanges({}); setDraft(copy); setEditState('clean'); setMessage(message)
   }
   const switchDraft = (next: SurfaceMaterialProduct, editPublic = false, message = '') => leaveDraft(() => loadDraft(next, editPublic, message))
   const createInFolder = (folder: string, editPublic: boolean) => leaveDraft(() => {
@@ -193,14 +204,28 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
     loadDraft(newMaterial(editPublic ? '' : folder), editPublic)
     requestAnimationFrame(() => dialog.current?.querySelector<HTMLInputElement>('.material-editor-inspector input[maxlength]')?.select())
   })
-  const editCatalogueMaterial = (material: SurfaceMaterialProduct) => {
+  const editMaterial = (material: SurfaceMaterialProduct) => {
     const focusName = () => dialog.current?.querySelector<HTMLInputElement>('.material-editor-inspector input[maxlength]')?.focus()
-    if (editingCatalogue && catalogueSource?.id === material.id) {
+    if (isLocalMaterial(material) && !editingCatalogue && draft.id === material.id) {
+      setCatalogueDestination(false)
+      focusName()
+    } else if (editingCatalogue && catalogueSource?.id === material.id) {
       setAdminFolder(getMaterialCatalogueFolder(material, layout))
       setCatalogueDestination(true)
       setCatalogueMaterialSelected(true)
       focusName()
-    } else leaveDraft(() => { loadDraft(material, true); requestAnimationFrame(focusName) })
+    } else leaveDraft(() => { loadDraft(material, !isLocalMaterial(material)); requestAnimationFrame(focusName) })
+  }
+  const removePersonalMaterial = async (material: SurfaceMaterialProduct) => {
+    setRemovalTarget(null)
+    setBusy(true)
+    try {
+      await onRemove(material.id)
+      const status = `Removed ${material.productName} from My materials.`
+      if (draft.id === material.id) loadDraft(newMaterial(selectedFolder), false, status)
+      else setMessage(status)
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not remove the material.') }
+    finally { setBusy(false) }
   }
   const openImport = () => {
     if (busy) return
@@ -227,7 +252,7 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
     if (!/\.(png|jpe?g|webp)$/i.test(file.name)) { setMessage('Choose a PNG, JPEG or WebP image.'); return }
     const id = ++sequence.current
     jobs.current.set(id, key); latest.current[key] = id; setProcessing({ ...latest.current })
-    setDirty(true); setMessage('Preparing image...'); worker.current.postMessage({ id, file, maxEdge: textureSize })
+    setEditState('dirty'); setMessage('Preparing image...'); worker.current.postMessage({ id, file, maxEdge: textureSize, isNormalMap: key === 'normalTextureUrl' })
   }
   const chooseVideo = async (file?: File) => {
     if (busy || pending || readOnly || editingCatalogue || !file) return
@@ -236,14 +261,14 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
     try {
       const videoClip = await prepareMaterialVideo(file)
       setDraft(value => ({ ...value, videoClip }))
-      setDirty(true)
+      setEditState('dirty')
       setMessage('Video ready. Save the material and assign it to an Image slot.')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Could not open the video.')
     } finally { setBusy(false) }
   }
   const save = async (event: FormEvent) => {
-    event.preventDefault(); if (pending || busy) return
+    event.preventDefault(); if (pending || busy || editState === 'saved') return
     if (publicCatalogue) {
       const token = publicCatalogue.token
       if (!token || !canManageCatalogue) return
@@ -261,22 +286,22 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
           })
           setCatalogueSource(material); setDraft(structuredClone(material))
           publicCatalogue.onSaved(material)
-          setMessage(`Saved changes to ${material.productName}.`)
+          setMessage('')
+          setEditState('saved')
         } else {
           body.set('catalogueFolder', adminFolder)
           const { asset } = await portalRequest<{ asset?: { id: string } }>('/api/portal/materials/publish', { method: 'POST', token, body })
           if (!asset?.id) throw new Error('The asset portal did not confirm publication.')
           setDraft(newMaterial())
+          setEditState('clean')
           setTextureSize(defaultMaterialTextureSize)
           const published = `Published ${details.name} to ${catalogueLocation}.`
           setMessage(published)
           await publicCatalogue.onPublished().catch(() => setMessage(`${published} The catalogue could not refresh.`))
         }
         setPublicDetailChanges({})
-        setDirty(false)
       } catch (error) {
         if (error instanceof PortalRequestError && error.status === 401) {
-          if (readPortalToken() === token) setPortalToken(null)
           setMessage(catalogueSessionExpired)
         } else {
           const failure = catalogueSource ? 'Could not save the public material.' : 'Could not publish the material.'
@@ -296,11 +321,10 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
       setMessage('Preparing texture maps for the saved material…')
       const material = await prepareLocalMaterialForSave(named, catalogueSource, textureSize)
       fileResult = await saveMaterialToDevice(material, handle)
-      await onSave(material); setDraft(material); setCatalogueSource(null); setDirty(false)
+      await onSave(material); setDraft(material); setCatalogueSource(null); setEditState('saved')
       setCatalogueDestination(false)
       setSelectedFolder(material.folder ?? '')
-      setMessage(fileResult === 'saved' ? 'Saved in My materials and in the file you chose.'
-        : 'Saved in My materials. Your material file download has started.')
+      setMessage('')
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return
       const fileStatus = fileResult === 'saved' ? 'Your file was saved. ' : fileResult === 'downloaded' ? 'Your file download has started. ' : ''
@@ -332,7 +356,7 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
     catch (error) { setMessage(error instanceof Error ? error.message : 'Could not move the material.') }
   }
   const updateCatalogue = async (change: MaterialCatalogueChange) => {
-    if (!catalogue?.token || !canManageCatalogue) throw new Error(catalogueSessionExpired)
+    if (!catalogue?.token) throw new Error('Sign in to manage catalogue folders and materials.')
     await catalogue.onUpdate(change, catalogue.token)
     if (change.action === 'move-folder') setAdminFolder(change.to)
     if (change.action === 'create-folder') setAdminFolder(change.path)
@@ -357,7 +381,11 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
         selectFolder(path)
       }
       setFolderName(''); setCreatingFolder(false)
-    } catch (error) { setFolderError(error instanceof Error ? error.message : 'Could not create the folder.') }
+    } catch (error) {
+      if (!(error instanceof PortalRequestError && error.status === 401)) {
+        setFolderError(error instanceof Error ? error.message : 'Could not create the folder.')
+      }
+    }
     finally { setBusy(false) }
   }
   const changeCatalogueMaterial = async (change: Extract<MaterialCatalogueChange, { id: string }>) => {
@@ -375,7 +403,7 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
   const textureSizeField = <label>{readOnly ? 'Maximum texture size for copy' : editingCatalogue ? 'Maximum size for new maps' : 'Maximum saved texture size'}
     <select value={textureSize} disabled={busy} onChange={event => {
       setTextureSize(Number(event.target.value))
-      if (!editingCatalogue) setDirty(true)
+      if (!editingCatalogue) setEditState('dirty')
     }}>
       {[512, defaultMaterialTextureSize, 2048].map(size => <option key={size} value={size}>{size} px{size === defaultMaterialTextureSize ? ' (default)' : ''}</option>)}
     </select></label>
@@ -430,8 +458,12 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
             onChange={event => { setFolderName(event.target.value); setFolderError('') }} /></label>
           <small>Inside {catalogueDestination ? catalogueLocation : `My materials${selectedFolder ? ` / ${selectedFolder}` : ''}`}</small>
           {folderError && <p role="alert">{folderError}</p>}
-          <button type="submit" disabled={busy || !folderName.trim()}>Create folder</button>
+          <button type="submit" disabled={busy || !folderName.trim() || (catalogueDestination && !canManageCatalogue)}>Create folder</button>
         </form>}
+        {catalogueDestination && !canManageCatalogue && (creatingFolder || !publicCatalogue) && <div>
+          <p role="status">Sign in to continue managing this catalogue folder.</p>
+          <CatalogueSignIn onSignedIn={() => { setFolderError(''); setMessage('Signed in to the catalogue.') }} />
+        </div>}
         {canManageCatalogue && <label className="material-checkbox"><input type="checkbox" checked={showRemoved} disabled={busy}
           onChange={event => setShowRemoved(event.currentTarget.checked)} />Show removed materials</label>}
         {canManageCatalogue && catalogueDestination && !catalogueMaterialSelected && adminFolder && <MaterialCatalogueManagement key={adminFolder}
@@ -444,7 +476,8 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
           selectedCatalogueFolder={catalogueDestination ? adminFolder : undefined} showRemoved={canManageCatalogue && showRemoved} busy={busy || pending}
           onSelectCatalogueFolder={canManageCatalogue ? selectCatalogueFolder : undefined}
           onMoveCatalogueMaterial={canManageCatalogue ? (id, folder) => { void changeCatalogueMaterial({ action: 'move-material', id, folder }) } : undefined}
-          onEditCatalogueMaterial={canManageCatalogue ? editCatalogueMaterial : undefined}
+          onEditLocalMaterial={editMaterial} onRemoveLocalMaterial={setRemovalTarget}
+          onEditCatalogueMaterial={canManageCatalogue ? editMaterial : undefined}
           onSetCatalogueRemoved={canManageCatalogue ? (material, removed) => {
             if (removed) setRemovalTarget(material)
             else void changeCatalogueMaterial({ action: 'set-removed', id: material.id, removed: false })
@@ -470,22 +503,27 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
               <option value="studio">Studio</option><option value="daylight">Daylight</option><option value="grazing">Grazing light</option>
             </select></label></div>}
           {!readOnly && <div className="material-editor-actions">
-            {savedMaterial && <button type="button" disabled={busy || !dirty} onClick={() => {
-              loadDraft(savedMaterial, editingCatalogue, 'Restored the last saved version.')
-              setRevertRevision(value => value + 1)
-            }}>Revert</button>}
-            {publicCatalogue ? <button className="material-save" type="submit"
-              aria-describedby={!catalogueSource ? 'material-publish-destination' : undefined}
-              disabled={busy || pending || !canManageCatalogue || !draft.productName.trim() || (!!catalogueSource && !dirty)}>{catalogueSource ? 'Save changes' : 'Publish to catalogue'}</button>
-              : <button className="material-save" type="submit" disabled={busy || pending}>{busy ? 'Saving...' : 'Save'}</button>}
-            {publicCatalogue && !canManageCatalogue && <CatalogueSignIn onSignedIn={session => setMessage(
+            {editState !== 'saved' && <>
+              {savedMaterial && <button type="button" disabled={busy || !dirty} onClick={() => {
+                loadDraft(savedMaterial, editingCatalogue, 'Restored the last saved version.')
+                setRevertRevision(value => value + 1)
+              }}>Revert</button>}
+              {publicCatalogue ? <button className="material-save" type="submit"
+                aria-describedby={!catalogueSource ? 'material-publish-destination' : undefined}
+                disabled={busy || pending || !canManageCatalogue || !draft.productName.trim() || (!!catalogueSource && !dirty)}>{catalogueSource ? 'Save changes' : 'Publish to catalogue'}</button>
+                : <button className="material-save" type="submit" disabled={busy || pending}>{busy ? 'Saving...' : 'Save'}</button>}
+            </>}
+            {publicCatalogue && !canManageCatalogue && !(catalogueDestination && creatingFolder) && <CatalogueSignIn onSignedIn={session => setMessage(
               session.user.role === 'admin' ? 'Signed in. Your draft is ready to publish.' : 'Sign in with a catalogue administrator account.',
             )} />}
-            <span>{dirty ? 'Unsaved changes' : catalogueSource ? 'Public material' : publicCatalogue ? 'New public material' : 'Local material'}</span>
+            <span role="status" className={editState === 'saved' ? 'material-saved' : undefined}>
+              {editState === 'saved' ? <><span aria-hidden="true">✓</span> Saved</> :
+                dirty ? 'Unsaved changes' : catalogueSource ? 'Public material' : publicCatalogue ? 'New public material' : 'Local material'}
+            </span>
           </div>}
           {publicCatalogue && !catalogueSource && <small id="material-publish-destination">Publish to {catalogueLocation}</small>}
           {!publicCatalogue && !readOnly && <small>Save writes a file to your device and keeps the material in My materials for new models.
-            Each saved model includes the local materials it uses. On a new computer or after clearing House Designer site data,
+            Each saved model includes the local materials it uses. On a new computer or after clearing Habreno site data,
             open a saved model to restore its materials, or use Import material folder to restore your library from backup files.</small>}
           <p className="material-editor-status" role="status">{message}</p>
         </div>
@@ -503,7 +541,7 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
           {publicDetails && publicChoices && <MaterialCatalogueFields
             key={JSON.stringify([draft.id, catalogueSource?.manufacturer, catalogueSource?.collection, catalogueSource?.catalogueCategory, revertRevision])}
             details={publicDetails} choices={publicChoices} disabled={busy} onChange={changes => {
-              setPublicDetailChanges(value => ({ ...value, ...changes })); setDirty(true); setMessage('')
+              setPublicDetailChanges(value => ({ ...value, ...changes })); setEditState('dirty'); setMessage('')
             }} />}
           {readOnly && catalogueSource && <dl className="material-editor-details">
             <dt>Brand</dt><dd>{catalogueSource.manufacturer}</dd>
@@ -529,7 +567,7 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
             <div className="material-range"><input aria-label={label} type="range" min={min} max={max} step={step} value={draft.pbr[key] ?? fallback} onChange={event => updatePbr({ [key]: Number(event.target.value) })} />
               <output>{(draft.pbr[key] ?? fallback).toFixed(2)}</output></div>
           </label>)}
-          <label className="material-checkbox"><input type="checkbox" checked={draft.pbr.normalFlipY ?? false} onChange={event => updatePbr({ normalFlipY: event.target.checked })} />Flip normal green channel (DirectX map)</label>
+          <label className="material-checkbox"><input type="checkbox" disabled={!!processing.normalTextureUrl} checked={draft.pbr.normalFlipY ?? false} onChange={event => updatePbr({ normalFlipY: event.target.checked })} />Flip normal green channel (DirectX map)</label>
           <label className="material-checkbox"><input type="checkbox" checked={draft.pbr.imageBasedLighting ?? false} onChange={event => updatePbr({ imageBasedLighting: event.target.checked })} />Environment reflections</label>
           <h2>Texture scale</h2><p>Real-world size of one texture tile.</p>
           <div className="material-settings-grid">
@@ -564,7 +602,11 @@ export function MaterialEditor({ materials, libraryStatus, onRetryLibrary, onSav
       description={`Your latest edits to ${draft.productName.trim() || 'this material'} haven’t been saved.`}
       cancelLabel="Keep editing" confirmLabel="Discard changes" onCancel={() => setDiscardAction(null)}
       onConfirm={() => { setDiscardAction(null); discardAction() }} />}
-    {removalTarget && canManageCatalogue && <MaterialConfirmation title={`Remove ${removalTarget.productName}?`}
+    {removalTarget && isLocalMaterial(removalTarget) && <MaterialConfirmation title={`Remove ${removalTarget.productName}?`}
+      description={`This removes the material from your browser library. Saved houses and material files keep their copies.${draft.id === removalTarget.id && dirty ? ' Your unsaved edits will be discarded.' : ''}`}
+      cancelLabel="Cancel" confirmLabel="Remove from My materials" onCancel={() => setRemovalTarget(null)}
+      onConfirm={() => { void removePersonalMaterial(removalTarget) }} />}
+    {removalTarget && !isLocalMaterial(removalTarget) && canManageCatalogue && <MaterialConfirmation title={`Remove ${removalTarget.productName}?`}
       description={catalogueSource?.id === removalTarget.id && dirty
         ? 'Removing this material discards its unsaved edits. Houses using it keep their finish.'
         : 'Houses using this material keep their finish. You can restore it under Show removed materials.'}

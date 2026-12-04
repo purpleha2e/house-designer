@@ -859,6 +859,14 @@ export function applyIndirectLightingShader(material: Material, uniforms: Indire
             // Indoor receivers and roof undersides retain their existing paths.
             vec3 sky=hdGICapture>.5?hdSkyDiffuseIrradiance(hdGINormal,hdSkyRadianceBase):
               hdSkyDiffuseIrradiance(hdGINormal,hdSkyDisplayRadianceBase,hdSkyDisplaySunIrradiance) * hdExteriorSkyFill;
+            if (hdGICapture < .5 && hdSkyMode == 1.0) {
+              // Reduce clear-sky fill on the building so direct sun defines
+              // the roof planes and façades. Use the geometric normal so a
+              // normal map cannot change the fill across a single wall.
+              float facadeOrRoof = max(hdGIExteriorSurface, 1.0 - smoothstep(.0, .95, abs(hdGISurfaceNormal.y)));
+              float sunlight = smoothstep(.0, .35, hdSkyDisplaySunIrradiance.g);
+              sky *= mix(1.0, .32, facadeOrRoof * sunlight);
+            }
             irradiance=hdGICapture>.5?sky:irradiance*hdExteriorAmbientTint+sky;
             #ifdef HD_EXTERIOR_SKY_OCCLUSION
             // Display-only experiment: do not bake this attenuation back into
@@ -905,7 +913,7 @@ export function applyIndirectLightingShader(material: Material, uniforms: Indire
     const original = upstreamKey()
     // Clones inherit this hook even when another controller follows it.
     // Preserve its position in the key so both materials reuse one program.
-    const suffix = ':house-designer-indirect-grid-l' + uniforms.hdGISHOrder.value + '-v49-exterior-tint' + (fastEnabled() ? '-fast' : '') + (lightingDiagnosticsEnabled?'-diagnostics':'')+(uniforms.hdGIContactMode.value>.5?'-contacts':'')+(uniforms.hdSunBounceFeature.value>.5?'-sunbounce':'')+(uniforms.hdLocalSunFeature.value>.5?'-local-sun':'')+(uniforms.hdExteriorSkyFeature.value>.5&&exteriorSkyMaterials.has(material)?'-exterior-sky-eaves6':'')
+    const suffix = ':house-designer-indirect-grid-l' + uniforms.hdGISHOrder.value + '-v50-exterior-tint' + (fastEnabled() ? '-fast' : '') + (lightingDiagnosticsEnabled?'-diagnostics':'')+(uniforms.hdGIContactMode.value>.5?'-contacts':'')+(uniforms.hdSunBounceFeature.value>.5?'-sunbounce':'')+(uniforms.hdLocalSunFeature.value>.5?'-local-sun':'')+(uniforms.hdExteriorSkyFeature.value>.5&&exteriorSkyMaterials.has(material)?'-exterior-sky-eaves6':'')
     return transformKey(original, suffix)
   }
   material.onBeforeCompile = hook; material.customProgramCacheKey = key; material.needsUpdate = true

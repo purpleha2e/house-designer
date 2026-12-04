@@ -28,7 +28,9 @@ Object.assign(window, { assistantPlan: () => Konva.stages[0], assistantThree: ge
   },
 })
 const testProject = new URLSearchParams(location.search)
-const project = testProject.has('springfield') ? (await import('../../springfield_15_narrower.json')).default : testProject.has('red-house') ? redHouse : {
+const fixture = (window as Window & { testFloor?: FloorLevel }).testFloor
+const project = fixture ? { activeFloorId: fixture.id, floors: [fixture], surfaceAssignments: [], wallKind: 'internal' } :
+  testProject.has('springfield') ? (await import('../../springfield_15_narrower.json')).default : testProject.has('red-house') ? redHouse : {
   activeFloorId: 'lower', floors: [lower, upper], sunPosition: { azimuth: 1, elevation: 0.7 }, surfaceAssignments: [], wallKind: 'external',
 }
 createRoot(document.getElementById('root')!).render(<App initialProjectSource={project} />)

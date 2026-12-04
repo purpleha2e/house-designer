@@ -1,4 +1,6 @@
-# React + TypeScript + Vite
+# Habreno
+
+Habreno is a floor-plan editor and 3D house viewer. Its domain is `habreno.com`.
 
 For reusable 3D-only read-only house tours, see [House viewer](docs/house-viewer.md).
 For the local account and private storage foundation, see [Accounts and workspaces](docs/accounts-and-workspaces.md).

@@ -207,7 +207,7 @@ function portalMaterialToSurfaceMaterial(
     colourFamily: asset.metadata.colourFamily || undefined,
     finish,
     id: asset.bundledMaterialId ?? `portal-material-${asset.id}`,
-    manufacturer: normalizeMaterialLabel(asset.metadata.brand) || asset.manufacturer.name,
+    manufacturer: portalBrand(asset, normalizeMaterialLabel(asset.metadata.brand) || asset.manufacturer.name),
     materialType: asset.metadata.materialType || category,
     ...(asset.previewUrl && { previewUrl: asset.previewUrl }),
     ...(originalTextureUrls && Object.keys(originalTextureUrls).length > 0 && { originalTextureUrls }),
@@ -240,6 +240,11 @@ function readPortalTags(tags: string | undefined) {
   return tags?.split(',').map(tag => tag.trim()).filter(Boolean)
 }
 
+function portalBrand(asset: PortalCatalogAsset, name: string) {
+  return name === 'House Designer' && ['house-designer', '.bundled-material-edits'].includes(asset.manufacturer?.slug)
+    ? 'Habreno' : name
+}
+
 export function portalAssetToModel(asset: PortalCatalogAsset): ModelDefinition | null {
   const processedModelUrl =
     asset.conversion?.status === 'complete' || asset.conversion?.status === 'partial'
@@ -252,9 +257,10 @@ export function portalAssetToModel(asset: PortalCatalogAsset): ModelDefinition |
   }
 
   return importedModelDefinition({
-    id: `portal-model-${asset.id}`, metadata: asset.metadata, sourceUrl: modelUrl,
+    id: `portal-model-${asset.id}`, metadata: asset.metadata.brand
+      ? { ...asset.metadata, brand: portalBrand(asset, asset.metadata.brand) } : asset.metadata, sourceUrl: modelUrl,
     previewUrl: findOriginalFile(asset, 'preview') ?? findOriginalFile(asset, 'generatedPreview') ?? asset.previewUrl,
-    category: asset.category, manufacturer: asset.manufacturer?.name,
+    category: asset.category, manufacturer: asset.manufacturer && portalBrand(asset, asset.manufacturer.name),
     inferredDimensions: asset.inferredDimensions, materialNames: asset.materialNames,
   })
 }
@@ -337,6 +343,11 @@ export function importedModelDefinition({
 }
 
 export async function loadPortalCatalog(): Promise<RuntimePortalCatalog> {
+  if (import.meta.env?.VITE_STATIC_EDITOR === '1') {
+    const response = await fetch(`${import.meta.env.BASE_URL}catalogue/materials.json`)
+    if (!response.ok) throw new Error('Could not load the bundled test catalogue.')
+    return createRuntimePortalCatalog(await response.json())
+  }
   const retryDelays = [0, 100, 250, 500, 1_000, 2_000]
   let response: Response | undefined
   let lastError: unknown

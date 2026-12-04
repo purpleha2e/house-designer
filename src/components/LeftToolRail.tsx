@@ -1,3 +1,4 @@
+import { useMeasurementUnits } from '../editorSettings'
 import { useState, type ReactNode } from 'react'
 import { PlanFloorSelect } from './PlanFloorSelect'
 import { MaterialLibraryTree } from './MaterialLibraryTree'
@@ -27,11 +28,6 @@ const clampInternalWallThickness = (thickness: number) =>
     MAX_INTERNAL_WALL_THICKNESS,
     Math.max(MIN_INTERNAL_WALL_THICKNESS, thickness),
   )
-
-const formatMetresInputValue = (value: number) =>
-  Number.isFinite(value)
-    ? value.toFixed(3).replace(/\.?0+$/, '')
-    : ''
 
 const formatDecimalInputValue = (value: number) =>
   Number.isFinite(value)
@@ -297,6 +293,7 @@ export function LeftToolRail({
   onWallHeightChange,
   onWallKindChange,
 }: LeftToolRailProps) {
+  const units = useMeasurementUnits()
   const materialFolders = useMaterialFolders()
   const [selectedMaterialId, setSelectedMaterialId] = useState('')
   const [wallMaterialMode, setWallMaterialMode] =
@@ -315,18 +312,18 @@ export function LeftToolRail({
   } | null>(null)
   const activeFloor = floors.find((floor) => floor.id === activeFloorId)
   const internalWallThicknessInputValue =
-    internalWallThicknessDraft ?? formatMetresInputValue(internalWallThickness)
+    internalWallThicknessDraft ?? units.inputValue(internalWallThickness)
   const wallHeightInputValue =
-    wallHeightDraft ?? formatMetresInputValue(wallHeight)
+    wallHeightDraft ?? units.inputValue(wallHeight)
   const slabThicknessInputValue =
     slabThicknessDraft?.floorId === activeFloorId
       ? slabThicknessDraft.value
-      : formatMetresInputValue(activeFloor?.slabThickness ?? 0)
+      : units.inputValue(activeFloor?.slabThickness ?? 0)
 
   const updateInternalWallThickness = (value: string) => {
     setInternalWallThicknessDraft(value)
 
-    const parsedValue = Number.parseFloat(value)
+    const parsedValue = units.metres(Number.parseFloat(value))
 
     if (
       !Number.isFinite(parsedValue) ||
@@ -343,7 +340,7 @@ export function LeftToolRail({
       return
     }
 
-    const parsedValue = Number.parseFloat(internalWallThicknessDraft)
+    const parsedValue = units.metres(Number.parseFloat(internalWallThicknessDraft))
 
     if (!Number.isFinite(parsedValue)) {
       setInternalWallThicknessDraft(null)
@@ -359,7 +356,7 @@ export function LeftToolRail({
       return
     }
 
-    const parsedValue = Number.parseFloat(wallHeightDraft)
+    const parsedValue = units.metres(Number.parseFloat(wallHeightDraft))
 
     if (!Number.isFinite(parsedValue)) {
       setWallHeightDraft(null)
@@ -378,7 +375,7 @@ export function LeftToolRail({
       return
     }
 
-    const parsedValue = Number.parseFloat(slabThicknessDraft.value)
+    const parsedValue = units.metres(Number.parseFloat(slabThicknessDraft.value))
 
     if (!Number.isFinite(parsedValue)) {
       setSlabThicknessDraft(null)
@@ -553,7 +550,7 @@ export function LeftToolRail({
                     onChange={(event) => setWallHeightDraft(event.target.value)}
                     onBlur={commitWallHeight}
                     onFocus={() =>
-                      setWallHeightDraft(formatMetresInputValue(wallHeight))
+                      setWallHeightDraft(units.inputValue(wallHeight))
                     }
                     onKeyDown={(event) => {
                       if (event.key === 'Enter') {
@@ -561,7 +558,7 @@ export function LeftToolRail({
                       }
                     }}
                   />
-                  <span>m</span>
+                  <span>{units.symbol}</span>
                 </div>
               </label>
               <label className="flyout-field">
@@ -577,7 +574,7 @@ export function LeftToolRail({
                     onBlur={commitInternalWallThickness}
                     onFocus={() =>
                       setInternalWallThicknessDraft(
-                        formatMetresInputValue(internalWallThickness),
+                        units.inputValue(internalWallThickness),
                       )
                     }
                     onKeyDown={(event) => {
@@ -586,7 +583,7 @@ export function LeftToolRail({
                       }
                     }}
                   />
-                  <span>m</span>
+                  <span>{units.symbol}</span>
                 </div>
               </label>
             </>
@@ -623,7 +620,7 @@ export function LeftToolRail({
                     onFocus={() =>
                       setSlabThicknessDraft({
                         floorId: activeFloorId,
-                        value: formatMetresInputValue(
+                        value: units.inputValue(
                           activeFloor?.slabThickness ?? 0,
                         ),
                       })
@@ -634,7 +631,7 @@ export function LeftToolRail({
                       }
                     }}
                   />
-                  <span>m</span>
+                  <span>{units.symbol}</span>
                 </div>
                 <small className="flyout-field-help">
                   From this storey&rsquo;s wall top to the floor level above.
@@ -665,7 +662,7 @@ export function LeftToolRail({
                 Add empty floor
               </button>
               <button type="button" title="Delete the current floor" disabled={floors.length <= 1} onClick={onDeleteFloor}>
-                Delete object(s)
+                Delete current floor
               </button>
             </>
           ) : null}
@@ -754,19 +751,19 @@ export function LeftToolRail({
                       <div>
                         <input
                           type="number"
-                          min="0.05"
-                          max={selectedWallHeight ?? 3}
+                          min={units.length(0.05)}
+                          max={units.length(selectedWallHeight ?? 3)}
                           step="0.05"
-                          value={wallCoverageHeight}
+                          value={units.inputValue(wallCoverageHeight)}
                           onChange={(event) => {
                             const parsedValue = Number.parseFloat(event.target.value)
 
                             if (Number.isFinite(parsedValue)) {
-                              setWallCoverageHeight(parsedValue)
+                              setWallCoverageHeight(units.metres(parsedValue))
                             }
                           }}
                         />
-                        <span>m</span>
+                        <span>{units.symbol}</span>
                       </div>
                     </label>
                   ) : null}

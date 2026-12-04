@@ -39,7 +39,7 @@ self.onmessage = ({ data }: MessageEvent<AssistantJob>) => {
     const floor = scene.floors.find(level => level.id === data.proposal.floorId)
     self.postMessage({ value: floor ? validateProposal(source, floor, data.proposal) : null })
   } catch (error) {
-    console.warn('[House Designer assistant] Geometry check failed', error)
+    console.warn('[Habreno assistant] Geometry check failed', error)
     self.postMessage({ error: 'I couldn’t check the geometry for this floor. Check the floor outline and stair, then try again.' })
   }
 }

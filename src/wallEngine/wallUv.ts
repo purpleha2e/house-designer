@@ -1,4 +1,5 @@
 import type { Point, Wall } from '../types.ts'
+import { getWallBodyFaceRange } from './wallBodyPerimeter.ts'
 
 const DIRECTION_EPSILON = 0.000001
 
@@ -26,4 +27,13 @@ export function getCanonicalWallUvDistance(wall: Wall, point: Point) {
   const direction = getCanonicalWallUvDirection(wall)
 
   return point.x * direction.x + point.y * direction.y
+}
+
+/** U at the first physical corner of this skin, including mitred joins.
+ * Choosing the canonical end keeps the grid stable when a wall is reversed. */
+export function getWallGridOriginU(walls: Wall[], wall: Wall, side: -1 | 1) {
+  const start = getCanonicalWallUvDistance(wall, wall.start)
+  const end = getCanonicalWallUvDistance(wall, wall.end)
+  const range = getWallBodyFaceRange(walls, wall, side)
+  return start <= end ? start + range.start : start - range.end
 }

@@ -138,6 +138,7 @@ test('portal catalogue maps the material image-based-lighting flag', async (cont
   const catalog = await loadPortalCatalog()
 
   assert.equal(catalog.materials[0].pbr.imageBasedLighting, true)
+  assert.equal(catalog.materials[0].manufacturer, 'Habreno')
 })
 
 test('publication labels preserve custom categories while legacy materials keep their surface categories', () => {

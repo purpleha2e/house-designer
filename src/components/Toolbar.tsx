@@ -6,6 +6,7 @@ type ToolbarProps = {
   onLoadRecentProject: (id: string) => void
   onEngineConsoleOpenChange: (isOpen: boolean) => void
   onNewProject: () => void
+  onOpenSettings: () => void
   onOpenMaterialEditor: () => void
   onOpenObjectBrowser?: () => void
   onOpenPortalAccount?: () => void
@@ -15,7 +16,7 @@ type ToolbarProps = {
   onSaveProject: () => void
   onSaveToDevice: () => void
   onDownloadCopy?: () => void
-  onSaveToCloud: () => void
+  onSaveToCloud?: () => void
   canSave: boolean
   saveToDevice?: boolean
   isSaving: boolean
@@ -29,6 +30,7 @@ export function Toolbar({
   recentProjects,
   onLoadRecentProject,
   onNewProject,
+  onOpenSettings,
   onOpenMaterialEditor,
   onOpenObjectBrowser,
   onOpenPortalAccount,
@@ -46,8 +48,9 @@ export function Toolbar({
   return (
     <div className="project-menu-dropdown">
       <div>
-        <h1>House Designer</h1>
+        <h1>Habreno</h1>
       </div>
+      <button type="button" aria-haspopup="dialog" onClick={() => { onClose(); onOpenSettings() }}>Settings</button>
       {onOpenPortalAccount && <button type="button" onClick={() => { onOpenPortalAccount(); onClose() }}>
         {isPortalSignedIn ? 'Catalogue account' : 'Catalogue admin sign-in'}
       </button>}
@@ -91,7 +94,7 @@ export function Toolbar({
       >
         Save
       </button>
-      <button type="button" disabled={isSaving} onClick={() => { onSaveToCloud(); onClose() }}>Save to cloud</button>
+      {onSaveToCloud && <button type="button" disabled={isSaving} onClick={() => { onSaveToCloud(); onClose() }}>Save to cloud</button>}
       <button type="button" disabled={isSaving} onClick={() => { onSaveToDevice(); onClose() }}>Save to device</button>
       {onDownloadCopy && <button type="button" disabled={isSaving} onClick={() => { onDownloadCopy(); onClose() }}>Download copy</button>}
       {onOpenObjectBrowser && <button type="button" onClick={() => { onOpenObjectBrowser(); onClose() }}>Object browser</button>}

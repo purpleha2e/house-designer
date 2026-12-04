@@ -5,6 +5,7 @@ import type { FloorAssembly } from '../storeyGeometry.ts'
 import { findStoreyBoundaryAssignment, findUpperFacadeSourceForRoofCut, findWallFragmentAssignmentForFace } from '../wallFragmentAssignments.ts'
 import { buildWallBufferGeometryPayload } from './wallBuffer.ts'
 import { resolvedWallMaterialBatchKey, wallMaterialBatchKey } from './wallMaterialBatchKey.ts'
+import { getCanonicalWallUvDirection, getWallGridOriginU } from './wallUv.ts'
 export function resolveWallEngineFinish({
   source,
   surfaceAssignments,
@@ -228,18 +229,41 @@ export function wallMaterialAssignmentsMatch(
 
 export type WallRenderJob = {kind:'render';faces:WallEngineFace[];walls:Wall[];surfaceAssignments:SurfaceMaterialAssignment[];floorId:string;elevation:number;assembly?:FloorAssembly;availableMaterialIds?:string[];untexturedMaterialIds?:string[]}
 export function prepareWallRendering({faces,walls,surfaceAssignments,floorId,elevation,assembly,availableMaterialIds,untexturedMaterialIds}:WallRenderJob) {
-  const renderFaces=applyFragmentMaterialSources(faces,surfaceAssignments,floorId,elevation,assembly)
-  const wallsById=new Map(walls.map(wall=>[wall.id,wall])),keys=new Map<string,string>()
+  const sourcedFaces=applyFragmentMaterialSources(faces,surfaceAssignments,floorId,elevation,assembly)
+  const wallsById=new Map(walls.map(wall=>[wall.id,wall]))
+  const finishes = new Map<string, { key: string; grid: boolean }>()
   const available = availableMaterialIds ? new Set(availableMaterialIds) : undefined
   const untextured = new Set(untexturedMaterialIds)
-  const payload=buildWallBufferGeometryPayload(renderFaces,{floorId,materialBatchKey:source=>{
+  const finishFor = (source: WallEngineFace['materialSource']) => {
     const sourceKey=JSON.stringify([source.wallId,source.side,source.role,source.fragmentId])
-    const existing=keys.get(sourceKey);if(existing!==undefined)return existing
+    const existing=finishes.get(sourceKey);if(existing)return existing
     const finish=resolveWallEngineFinish({source,surfaceAssignments,wallsById})
     const key=available ? resolvedWallMaterialBatchKey(finish.assignment,finish.fallback,!!finish.assignment&&available.has(finish.assignment.materialId),
       !finish.assignment || !untextured.has(finish.assignment.materialId))
       : wallMaterialBatchKey(finish.assignment,finish.fallback)
-    keys.set(sourceKey,key);return key
-  }})
+    const result = { key, grid: !finish.assignment || !!available && !available.has(finish.assignment.materialId) }
+    finishes.set(sourceKey, result)
+    return result
+  }
+  const renderFaces = sourcedFaces.map(face => {
+    const wall = wallsById.get(face.wallId)
+    if (!wall || !finishFor(face.materialSource).grid) return face
+    const tangent = getCanonicalWallUvDirection(wall)
+    const origin = getWallGridOriginU(walls, wall, face.uvSource.side ?? 1)
+    const alongWall = Math.abs(face.normal[0] * tangent.x + face.normal[2] * tangent.y) < 0.001
+    const endFace = Math.abs(face.normal[0] * tangent.x + face.normal[2] * tangent.y) > 0.999
+    const horizontal = Math.abs(face.normal[1]) > 0.99
+    const forward = (wall.end.x - wall.start.x) * tangent.x + (wall.end.y - wall.start.y) * tangent.y >= 0 ? 1 : -1
+    const vertices = face.vertices.map(({ position, uv }) => {
+      // Sample solid white on the exposed wall head, sharing the side material and draw call.
+      if (face.kind === 'top' || face.normal[1] > 0.99) return { position, uv: [0.5, 0.5] }
+      const [x, y, z] = position
+      const depth = ((z - wall.start.y) * tangent.x - (x - wall.start.x) * tangent.y) * forward + wall.thickness / 2
+      const u = alongWall ? x * tangent.x + z * tangent.y - origin : endFace ? depth : uv[0]
+      return { position, uv: [u, horizontal ? depth : y] }
+    }) as WallEngineFace['vertices']
+    return { ...face, vertices }
+  })
+  const payload=buildWallBufferGeometryPayload(renderFaces,{floorId,materialBatchKey:source=>finishFor(source).key})
   return {renderFaces,payload}
 }

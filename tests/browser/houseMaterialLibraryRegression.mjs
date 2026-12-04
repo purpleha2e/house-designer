@@ -202,7 +202,20 @@ try {
     const records = await evaluate("(async () => (await import('/src/materials/localMaterials.ts')).loadLocalMaterials())()")
     assert.equal(records.length, 3)
     assert.deepEqual(records.find(m => m.id === oak.id), oak)
+    const editOak = 'document.querySelector(\'button[aria-label="Edit Library oak"]\')'
+    const removeOak = 'document.querySelector(\'button[aria-label="Remove Library oak"]\')'
+    await evaluate(`${editOak}.click()`)
+    await wait("document.activeElement?.value === 'Library oak'")
+    await evaluate(`${removeOak}.click()`)
+    await evaluate(`(${button('Cancel')}).click()`)
+    await evaluate(`${removeOak}.click()`)
+    await evaluate(`(${button('Remove from My materials')}).click()`)
+    await wait(`!${removeOak}`)
     await evaluate(`(${button('Back to designer')}).click()`)
+    await openHouse('removed-finish', [oak])
+    assert.deepEqual((await savedHouse()).materialDefinitions, [oak])
+    const personalLibrary = "(async () => (await import('/src/materials/localMaterials.ts')).loadLocalMaterials())()"
+    assert.ok(!(await evaluate(personalLibrary)).some(material => material.id === oak.id))
     const paint = { ...oak, id: 'local-material-test-paint', productName: 'Kitchen paint', folder: 'Paint' }
     await saveInOtherTab(paint)
     await openHouse('without-paint', [])

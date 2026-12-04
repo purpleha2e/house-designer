@@ -21,7 +21,7 @@ try {
   })
   if (!response.ok) throw new Error(`House request returned ${response.status}`)
   const house = parsePublishedHouse(await response.json())
-  document.title = `${house.title} · House tour`
+  document.title = `${house.title} · Habreno house tour`
   root.render(<ViewerErrorBoundary><HouseViewer house={house} /></ViewerErrorBoundary>)
 } catch (error) {
   console.error('Could not load the published house', error)

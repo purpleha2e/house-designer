@@ -8,6 +8,7 @@ import { SurfaceKtx2Loader } from '../materials/surfaceKtx2Loader'
 import { StudioPreviewEnvironment } from './StudioPreviewEnvironment'
 import { PbrEnvironmentContext } from '../pbrEnvironmentContext'
 import { invertRoughnessTexture } from '../materials/invertRoughnessTexture'
+import { getTextureTileRepeat } from '../materials/textureTileSize'
 
 export type MaterialPreviewShape = 'sphere' | 'tile' | 'corner'
 export type MaterialPreviewLighting = 'studio' | 'daylight' | 'grazing'
@@ -74,8 +75,7 @@ function PreviewSurface({ material, shape, lighting }: {
   const environment = useContext(PbrEnvironmentContext)
   const pbr = material.pbr
   // Flat samples span one metre; sphere UVs span its circumference and half-circumference.
-  const repeatX = (shape === 'sphere' ? Math.PI : 1) * (pbr.repeatX ?? 1) / Math.max(.001, pbr.realWorldWidthMeters ?? 1)
-  const repeatY = (shape === 'sphere' ? Math.PI / 2 : 1) * (pbr.repeatY ?? 1) / Math.max(.001, pbr.realWorldHeightMeters ?? 1)
+  const { repeatX, repeatY } = getTextureTileRepeat(pbr, shape === 'sphere' ? Math.PI : 1, shape === 'sphere' ? Math.PI / 2 : 1)
   const map = useMap(ktx, pbr.baseColorTextureUrl, true, repeatX, repeatY, pbr.rotation ?? 0)
   const normalMap = useMap(ktx, pbr.normalTextureUrl, false, repeatX, repeatY, pbr.rotation ?? 0)
   const roughnessMap = useMap(ktx, pbr.roughnessTextureUrl, false, repeatX, repeatY, pbr.rotation ?? 0, pbr.roughnessInvert)
@@ -115,4 +115,3 @@ export function MaterialPreview({ material, shape, lighting }: {
     </StudioPreviewEnvironment>
   </Canvas>
 }
-

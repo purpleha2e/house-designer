@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildFloorPlanImport, buildImportedOpeningFit, floorPlanScale } from '../src/assistant/floorPlanImport.ts'
+import { readFileSync } from 'node:fs'
+import { buildFloorPlanImport, buildImportedOpeningFit, floorBelowImport, floorPlanScale, lowerFloorReference } from '../src/assistant/floorPlanImport.ts'
 import { isFloorPlanTrace, type FloorPlanTrace } from '../src/assistant/floorPlanTrace.ts'
 import { materializeProposalFloors } from '../src/assistant/proposal.ts'
 import { isFloorPlanImportModel } from '../src/assistant/floorPlanOpeningDefaults.ts'
@@ -10,6 +11,10 @@ import { syncWallOpenings } from '../src/modelPlacement.ts'
 import type { ModelDefinition } from '../src/models/modelLibrary.ts'
 import type { FloorLevel, WallOpening } from '../src/types.ts'
 import { parseAgentRequest } from '../server/design-agent-input.ts'
+import { fitTraceToImage } from '../src/assistant/floorPlanImageFit.ts'
+import { alignFloorOption, cornerAxes, exteriorCorners, sharedOutlinePairs } from '../src/assistant/floorCornerAlignment.ts'
+import { installedFloorAlignment } from '../src/assistant/floorPlanImport.ts'
+import { buildWallTopology } from '../src/wallTopology.ts'
 
 const corners = [{ x: .1, y: .15 }, { x: .9, y: .15 }, { x: .9, y: .85 }, { x: .1, y: .85 }]
 const trace: FloorPlanTrace = {
@@ -56,6 +61,35 @@ test('the scaled trace creates native rooms, windows and doors without changing 
   assert.equal(buildFloorPlanImport({ ...inputs, floor: imported }).option, null)
 })
 
+test('import measures the 15 degree tolerance in metres on a non-square image, in either direction', () => {
+  for (const [degrees, expected] of [[15, 0], [15.01, 15.01], [29.99, 29.99], [30, 45], [50, 45],
+    [72, 72], [79, 90], [122, 135], [-39, -45], [-144, -135], [168, 180]]) {
+    const rad = degrees * Math.PI / 180
+    const a = { x: 0.5, y: 0.5 }, b = { x: a.x + Math.cos(rad) / 10, y: a.y + Math.sin(rad) / 4 }
+    for (const [start, end] of [[a, b], [b, a]]) {
+      const result = buildFloorPlanImport({ ...inputs, calibration: { width: 10, length: 4, position: { x: 0, y: 0 } },
+        trace: { walls: [{ start, end, kind: 'internal' }], openings: [], labels: [] } })
+      const wall = result.option!.edits.walls[0]
+      const heading = Math.atan2(wall.end.y - wall.start.y, wall.end.x - wall.start.x)
+      assert.ok(Math.abs(Math.sin(heading - expected * Math.PI / 180)) < 1e-7, `angle ${degrees} should give ${expected}`)
+    }
+  }
+})
+
+test('straightening keeps the partition on both exterior walls, retains its doorway and encloses both rooms', () => {
+  const branch = { ...trace.walls[4], end: { x: .55, y: trace.walls[4].end.y } }
+  const result = buildFloorPlanImport({ ...inputs, trace: { ...trace, walls: [...trace.walls.slice(0, 4), branch] } })
+  const imported = result.option!.edits
+  const partition = imported.walls[4]
+  assert.ok(Math.abs(partition.start.x - partition.end.x) < 1e-7)
+  assert.equal(imported.rooms.length, 2)
+  assert.equal(partition.start.y, imported.walls[0].start.y)
+  assert.equal(partition.end.y, imported.walls[2].start.y)
+  const door = imported.models.find(model => model.wallAttachment?.wallId === partition.id)!
+  assert.equal(door.id, partition.openings![0].id)
+  assert.ok(Math.abs(door.position.x - partition.start.x) < 1e-7)
+})
+
 test('import picks fixed entrance, double interior and patio sizes that fit their traced openings', () => {
   const openings: FloorPlanTrace['openings'] = [
     { wallIndex: 0, kind: 'door', doorLeaves: null, start: .15, end: .31 },
@@ -71,6 +105,89 @@ test('import picks fixed entrance, double interior and patio sizes that fit thei
   assert.deepEqual(models.map(model => getDoorLeafCount(definitions.get(model.modelId)!)), [2, 1, 2])
   assert.equal(definitions.get(models[1].modelId)?.wallMount, 'exterior-door')
   assert.deepEqual(openings.map(({ wallIndex }) => Math.round(walls[wallIndex].openings![0].width * 1000)), [1620, 900, 1590])
+})
+
+test('fitting the saved Matt house stepped outline aligns every outside face across different wall thicknesses', () => {
+  const house = JSON.parse(readFileSync(new URL('../matt_house_1.json', import.meta.url), 'utf8'))
+  const lower: FloorLevel = house.floors[0]
+  const distort = ({ x, y }: { x: number; y: number }) => ({ x: 1.06*x-1.1 + (x>5 && x<7 ? .22 : 0),
+    y: .93*y + .45 + (y>3 && y<4 ? .13 : 0) })
+  const walls = lower.walls.map(w => ({ ...w, thickness: w.kind === 'external' ? .36 : w.thickness,
+    start: distort(w.start), end: distort(w.end), openings: undefined }))
+  const rooms = buildWallTopology(walls).rooms.map((r,i) => ({ signature: r.signature, id: 'r'+i, name: 'Room '+i }))
+  const upper = { ...floor, walls, rooms, groundImage: { ...inputs.image, position: { x:0, y:0 }, width:20,length:20,visible:true,opacity:.45 } }
+  const pairs = sharedOutlinePairs(walls, lower.walls)
+  assert.equal(pairs?.length, 8)
+  const result = alignFloorOption(installedFloorAlignment(upper, 'p','r'), cornerAxes(pairs!), upper.groundImage)
+  const bottom = exteriorCorners(lower.walls)
+  for (const corner of exteriorCorners(result.edits.walls)) {
+    assert.ok(bottom.some(c => Math.hypot(c.face.x-corner.face.x, c.face.y-corner.face.y) < .001))
+  }
+  assert.deepEqual(result.edits.rooms.map(r=>r.name), rooms.map(r=>r.name))
+  assert.ok(result.edits.rooms.every(r => buildWallTopology(result.edits.walls).rooms.some(room=>room.signature===r.signature)))
+  assert.equal(sharedOutlinePairs(trace.walls.map((w,i)=>({...w, id:'w'+i, thickness:.3, height:2.5})), lower.walls), null)
+})
+
+test('an upper floor uses the immediately lower storey and translates the entire calibrated import together', () => {
+  const raw = buildFloorPlanImport(inputs).option!.edits
+  const shift = (point: { x: number; y: number }) => ({ x: point.x - 18, y: point.y + 7 })
+  const lower = { ...floor, id: 'third', elevation: 6, walls: raw.walls.map(wall =>
+    ({ ...wall, start: shift(wall.start), end: shift(wall.end) })) }
+  const upper = { ...floor, id: 'fourth', elevation: 9 }
+  const levels = [upper, floor, lower, { ...floor, id: 'second', elevation: 3 }]
+  assert.equal(floorBelowImport(levels, upper), lower)
+  assert.equal(floorBelowImport(levels, floor), undefined)
+  assert.equal(lowerFloorReference(floorBelowImport(levels, lower), 12.5, 10), undefined)
+  const reference = lowerFloorReference(lower, 12.5, 10)!
+  const result = buildFloorPlanImport({ ...inputs, floor: upper, reference, trace: { ...trace, cornerMatches: [[0, 0], [1, 1]] } })
+  assert.ok(result.option)
+  assert.deepEqual(result.warnings, [])
+  const applied = materializeProposalFloors(levels, upper.id, result.option.edits)!
+  assert.equal(applied.find(f => f.id === lower.id), lower)
+  const imported = applied.find(f => f.id === upper.id)!
+  assert.deepEqual(imported.groundImage?.position, { x: -18, y: 7 })
+  assert.deepEqual(imported.walls.map(wall => wall.start), lower.walls.map(wall => wall.start))
+  assert.deepEqual(imported.rooms.map(room => room.name).sort(), ['Bedroom 1', 'Kitchen diner'])
+  assert.deepEqual(imported.models.map(m => m.position), raw.models.map(m => shift(m.position)))
+
+  for (const cornerMatches of [[], [[0, 0], [7, 7]], [[0, 0], [1, 3]], [[0, 50]]] as NonNullable<FloorPlanTrace['cornerMatches']>[]) {
+    const geometric = buildFloorPlanImport({ ...inputs, floor: upper, reference, trace: { ...trace, cornerMatches } })
+    assert.deepEqual(geometric.option?.edits.groundImage?.position, { x: -18, y: 7 })
+  }
+  const partial = { ...inputs, floor: upper, reference: { ...reference, walls: reference.walls.slice(0, 1) } }
+  assert.match(buildFloorPlanImport(partial).warnings[0], /Use Match corners/)
+  const manual = buildFloorPlanImport({ ...partial, imageOrigin: { x: -18, y: 7 } })
+  assert.deepEqual(manual.option?.edits, result.option.edits)
+})
+
+test('a compressed upper-floor trace is fitted to printed wall lines before matching its stepped footprint downstairs', () => {
+  const width = 420, height = 390
+  const raster = { width, height, data: new Uint8ClampedArray(width * height * 4).fill(255) } as ImageData
+  const outline = [[55, 95], [163, 95], [163, 32], [346, 32], [346, 95], [378, 95], [378, 355], [55, 355]]
+  const segments = [...outline.map((p, i) => [p, outline[(i + 1) % outline.length]]),
+    [[55, 192], [378, 192]], [[230, 192], [230, 355]], [[163, 95], [163, 192]]]
+  const normalized = ([x, y]: number[]) => ({ x: (x / width - .025) / 1.055, y: (y / height - .015) / 1.23 })
+  const distorted: FloorPlanTrace = { walls: segments.map(([a, b], i) => ({ start: normalized(a), end: normalized(b),
+    kind: i < outline.length ? 'external' : 'internal' })), openings: [], labels: [] }
+  assert.equal(fitTraceToImage(distorted, raster), distorted, 'an empty raster cannot justify changing a trace')
+  for (const [[x1, y1], [x2, y2]] of segments) {
+    for (let y = Math.min(y1, y2) - 2; y <= Math.max(y1, y2) + 2; y++) {
+      for (let x = Math.min(x1, x2) - 2; x <= Math.max(x1, x2) + 2; x++) raster.data.fill(52, (y * width + x) * 4, (y * width + x) * 4 + 3)
+    }
+  }
+  const fitted = fitTraceToImage(distorted, raster)
+  fitted.walls.forEach((w, i) => {
+    assert.ok(Math.abs(w.start.x * width - segments[i][0][0]) < 4, `wall ${i}, x=${w.start.x * width}`)
+    assert.ok(Math.abs(w.start.y * height - segments[i][0][1]) < 4, `wall ${i}, y=${w.start.y * height}`)
+  })
+  const lower = { ...floor, walls: outline.map(([x, y], i) => ({ id: String(i), kind: 'external' as const, thickness: .3, height: 2.5,
+    start: { x: x / 32 - 8, y: y / 32 + 4 }, end: { x: outline[(i+1)%8][0] / 32 - 8, y: outline[(i+1)%8][1] / 32 + 4 } })) }
+  const result = buildFloorPlanImport({ ...inputs, trace: fitted, image: { ...inputs.image, width, height },
+    calibration: { start: { x: 0, y: 0 }, end: { x: 1, y: 0 }, distance: width / 32 },
+    reference: lowerFloorReference(lower, width / 32, height / 32) })
+  const position = result.option?.edits.groundImage?.position
+  assert.ok(position && Math.hypot(position.x + 8, position.y - 4) < .15)
+  assert.deepEqual(result.warnings, [])
 })
 
 test('unmatched openings keep their traced width and are replaced by a fitted editor model', () => {

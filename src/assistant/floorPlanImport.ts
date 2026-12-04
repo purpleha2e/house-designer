@@ -4,9 +4,10 @@ import { buildWallTopology, getCollapsedWallIds } from '../wallTopology.ts'
 import { getDoorWallOffset, getWallAngle, getWallLength, syncWallOpenings } from '../modelPlacement.ts'
 import { wallDoesNotCrossOtherWalls } from '../wallJoinConstraints.ts'
 import { cutoutWidth, floorPlanOpeningDefaults, isFloorPlanImportModel, matchingFloorPlanOpenings, sizedFloorPlanOpening } from './floorPlanOpeningDefaults.ts'
-import { pointInPolygon } from './planGeometry.ts'
+import { bounds, pointInPolygon } from './planGeometry.ts'
+import { straightenFloorPlanWalls } from './floorPlanAngles.ts'
 import type { DesignOperation, DesignOption, DesignProposal } from './proposal.ts'
-import type { FloorPlanTrace, TracedOpeningType } from './floorPlanTrace.ts'
+import { floorPlanTraceLimits, validCornerMatches, type FloorPlanReference, type FloorPlanTrace, type TracedOpeningType } from './floorPlanTrace.ts'
 
 export type FloorPlanImage = { name: string; dataUrl: string; width: number; height: number }
 export type PlanCalibration = { start: Point; end: Point; distance: number }
@@ -27,6 +28,96 @@ export function canImportOntoFloor(floor: FloorLevel) {
 export function floorPlanScale(image: Pick<FloorPlanImage, 'width' | 'height'>, calibration: PlanCalibration) {
   const pixels = Math.hypot((calibration.start.x - calibration.end.x) * image.width, (calibration.start.y - calibration.end.y) * image.height)
   return pixels >= 10 && Number.isFinite(calibration.distance) && calibration.distance > 0 ? calibration.distance / pixels : null
+}
+
+export function floorBelowImport(floors: FloorLevel[], target: FloorLevel) {
+  return floors.filter(floor => floor.elevation < target.elevation).sort((a, b) => b.elevation - a.elevation)[0]
+}
+
+export function lowerFloorReference(lower: FloorLevel | undefined, ...dimensions: [] | [number, number]): FloorPlanReference | undefined {
+  if (!lower?.walls.length) return
+  const walls = (dimensions.length ? [...lower.walls] : lower.walls.filter(w => w.kind === 'external'))
+    .sort((a, b) => Number(b.kind === 'external') - Number(a.kind === 'external'))
+    .slice(0, floorPlanTraceLimits.walls)
+  if (!walls.length) return
+  return { ...(dimensions.length ? { imageWidthMetres: dimensions[0], imageHeightMetres: dimensions[1] } : { basis: 'lower-boundary' as const }),
+    walls: walls.map(({ start, end, kind }) =>
+    [start.x, start.y, end.x, end.y, kind === 'external' ? 1 : 0]) }
+}
+
+// A provisional image rectangle for building walls at architectural scale. The
+// exterior faces are matched and checked before a boundary import can be applied.
+export function boundaryImagePlacement(trace: FloorPlanTrace, lower: FloorLevel) {
+  const endpoints = (walls: FloorPlanTrace['walls']) => walls.filter(w => w.kind === 'external').flatMap(w => [w.start, w.end])
+  const upper = bounds(endpoints(trace.walls)), below = bounds(endpoints(lower.walls))
+  const width = (below.maxX - below.minX) / (upper.maxX - upper.minX)
+  const length = (below.maxY - below.minY) / (upper.maxY - upper.minY)
+  if (!(width > 0 && length > 0 && Math.max(width, length) <= 300)) return null
+  return { width, length, position: { x: below.minX - upper.minX * width, y: below.minY - upper.minY * length } }
+}
+
+function matchedImageOrigin(trace: FloorPlanTrace, reference: FloorPlanReference, width: number, height: number): Point | null {
+  if (!validCornerMatches(trace.cornerMatches, trace.walls.length, reference.walls.length)) return null
+  const corners: Point[] = [], offsets: Point[] = []
+  for (const [upperId, lowerId] of trace.cornerMatches) {
+    const wall = trace.walls[Math.floor(upperId / 2)]
+    const upper = upperId % 2 ? wall.end : wall.start
+    const [x1, y1, x2, y2] = reference.walls[Math.floor(lowerId / 2)]
+    const lower = lowerId % 2 ? { x: x2, y: y2 } : { x: x1, y: y1 }
+    const offset = { x: lower.x - upper.x * width, y: lower.y - upper.y * height }
+    // A rotation, a scale mismatch or conflicting pairs cannot be resolved by moving the image.
+    if (offsets.some(other => length(other, offset) > .25)) return null
+    if (corners.some(other => length(lower, other) < .05)) continue
+    corners.push(lower)
+    offsets.push(offset)
+  }
+  if (!corners.some(a => corners.some(b => length(a, b) >= 1))) return null
+  return { x: offsets.reduce((sum, p) => sum + p.x, 0) / offsets.length,
+    y: offsets.reduce((sum, p) => sum + p.y, 0) / offsets.length }
+}
+
+// Repeated offsets between exterior corners vote for an alignment, even if
+// adjoining walls were split or the two storeys have different footprints.
+function outlineOrigin(trace: FloorPlanTrace, reference: FloorPlanReference, width: number, height: number): Point | null {
+  const distinct = (points: Point[]) => points.filter((p, i) => !points.slice(0, i).some(q => length(p, q) < .08))
+  const upper = distinct(trace.walls.filter(w => w.kind === 'external').flatMap(w => [w.start, w.end])
+    .map(p => ({ x: p.x * width, y: p.y * height })))
+  const lower = distinct(reference.walls.filter(w => w[4]).flatMap(([x, y, x2, y2]) => [{ x, y }, { x: x2, y: y2 }]))
+  if (Math.min(lower.length, upper.length) < 3) return null
+  const bins = new Map<string, { x: number; y: number; count: number }>()
+  for (const p of upper) for (const q of lower) {
+    const dx = q.x - p.x, dy = q.y - p.y
+    const key = `${Math.round(dx / .25)},${Math.round(dy / .25)}`
+    const bin = bins.get(key) ?? { x: 0, y: 0, count: 0 }
+    bin.x += dx; bin.y += dy; bin.count++
+    bins.set(key, bin)
+  }
+  const candidates: Array<{ offset: Point; votes: number; error: number }> = []
+  for (const bin of [...bins.values()].sort((a, b) => b.count - a.count).slice(0, 32)) {
+    const guess = { x: bin.x / bin.count, y: bin.y / bin.count }
+    const pairs: Array<{ p: Point; q: Point; error: number }> = []
+    for (const p of upper) for (const q of lower) {
+      const error = Math.hypot(p.x + guess.x - q.x, p.y + guess.y - q.y)
+      if (error <= .25) pairs.push({ p, q, error })
+    }
+    const used = new Set<Point>()
+    const matches = pairs.sort((a, b) => a.error - b.error).filter(({ p, q }) => {
+      if (used.has(p) || used.has(q)) return false
+      used.add(p); used.add(q); return true
+    })
+    if (matches.length < Math.max(3, .45 * Math.min(upper.length, lower.length))) continue
+    const a = matches[0].p
+    const b = matches.reduce((best, m) => length(a, m.p) > length(a, best) ? m.p : best, a)
+    const span = length(a, b)
+    if (span < 1 || !matches.some(({ p }) => Math.abs((p.x-a.x)*(b.y-a.y) - (p.y-a.y)*(b.x-a.x)) / span > .5)) continue
+    candidates.push({ offset: { x: matches.reduce((sum, m) => sum + m.q.x - m.p.x, 0) / matches.length,
+      y: matches.reduce((sum, m) => sum + m.q.y - m.p.y, 0) / matches.length },
+      votes: matches.length, error: matches.reduce((sum, m) => sum + m.error, 0) / matches.length })
+  }
+  candidates.sort((a, b) => b.votes - a.votes || a.error - b.error)
+  const best = candidates[0]
+  if (!best || candidates.some(c => c.votes === best.votes && length(c.offset, best.offset) > .35 && c.error <= best.error + .06)) return null
+  return best.offset
 }
 
 function projectionFraction(point: Point, start: Point, end: Point) {
@@ -87,7 +178,9 @@ function snapTracedWalls(walls: Wall[]) {
     }
     junctions.set(endpoint, closest)
   }
-  return joined.map(wall => ({ ...wall, start: junctions.get(wall.start) ?? wall.start, end: junctions.get(wall.end) ?? wall.end }))
+  return straightenFloorPlanWalls(joined.map(wall => ({
+    ...wall, start: junctions.get(wall.start) ?? wall.start, end: junctions.get(wall.end) ?? wall.end,
+  })))
 }
 
 function roomFunction(name: string): RoomFunction | undefined {
@@ -131,7 +224,7 @@ function modelForOpening(definition: ModelDefinition, id: string, wall: Wall, wa
   return { model, operation }
 }
 
-function floorProposal(id: string, projectId: string, revision: string, floor: FloorLevel, method: 'plan-import' | 'opening-fit',
+function floorProposal(id: string, projectId: string, revision: string, floor: FloorLevel, method: 'plan-import' | 'opening-fit' | 'floor-alignment',
   operations: DesignOperation[], warnings: string[], rooms: DesignProposal['rooms'] = []): DesignProposal {
   return { version: 1, id, projectId, floorId: floor.id, floorName: floor.name, sourceRevision: revision,
     method, workspaceSignature: '', stairId: '', priority: 'bedrooms',
@@ -143,22 +236,32 @@ function floorProposal(id: string, projectId: string, revision: string, floor: F
   }
 }
 
+export function installedFloorAlignment(floor: FloorLevel, projectId: string, revision: string): DesignOption {
+  return { proposal: floorProposal('align-' + floor.id, projectId, revision, floor, 'floor-alignment', [], []),
+    edits: { walls: floor.walls, rooms: floor.rooms, models: floor.models, removedModelIds: floor.models.map(m => m.id),
+      groundImage: floor.groundImage, floorFootprints: floor.floorFootprints } }
+}
+
 function storedDoorType(type: TracedOpeningType): WallOpening['traceDoor'] {
   if (type.kind === 'door') return type.doorStyle ?? (type.doorLeaves === 1 ? 'single' : type.doorLeaves === 2 ? 'double' : undefined)
 }
 
-export function buildFloorPlanImport({ trace, image, calibration, floor, models, projectId, revision, id, partitionThickness }: {
-  trace: FloorPlanTrace; image: FloorPlanImage; calibration: PlanCalibration; floor: FloorLevel;
+export function buildFloorPlanImport({ trace, image, calibration, floor, models, projectId, revision, id, partitionThickness, reference, imageOrigin }: {
+  trace: FloorPlanTrace; image: FloorPlanImage; calibration: PlanCalibration | Pick<GroundImage, 'position' | 'width' | 'length'>; floor: FloorLevel; reference?: FloorPlanReference; imageOrigin?: Point;
   models: ReadonlyMap<string, ModelDefinition>; projectId: string; revision: string; id: string; partitionThickness: number;
 }): FloorPlanImportResult {
-  const scale = floorPlanScale(image, calibration)
   if (!canImportOntoFloor(floor)) return { option: null, issue: 'Choose an empty floor to import the plan.', warnings: [] }
-  if (!scale || Math.max(image.width, image.height) * scale > 300) return { option: null, issue: 'Check the scale points and enter their actual distance in metres.', warnings: [] }
+  const scale = 'start' in calibration ? floorPlanScale(image, calibration) : null
+  const width = 'width' in calibration ? calibration.width : image.width * (scale ?? 0)
+  const height = 'length' in calibration ? calibration.length : image.height * (scale ?? 0)
+  if (!(width > 0 && height > 0 && Math.max(width, height) <= 300)) return { option: null, issue: 'Check the scale points and enter their actual distance in metres.', warnings: [] }
   if (!trace.walls.length) return { option: null, issue: 'No walls were found. Try a clearer floor plan.', warnings: [] }
 
-  const toMetres = (point: Point): Point => ({ x: point.x * image.width * scale, y: point.y * image.height * scale })
-  const groundImage: GroundImage = { dataUrl: image.dataUrl, name: image.name, position: { x: 0, y: 0 },
-    width: image.width * scale, length: image.height * scale, opacity: .45, visible: true }
+  const origin = 'position' in calibration ? calibration.position : imageOrigin ?? (reference && (outlineOrigin(trace, reference, width, height) ?? matchedImageOrigin(trace, reference, width, height)))
+  const position = origin ?? { x: 0, y: 0 }
+  const toMetres = (point: Point): Point => ({ x: position.x + point.x * width, y: position.y + point.y * height })
+  const groundImage: GroundImage = { dataUrl: image.dataUrl, name: image.name, position,
+    width, length: height, opacity: .45, visible: true }
   const tracedWalls = snapTracedWalls(trace.walls.map((wall, index) => ({ ...wall, start: toMetres(wall.start), end: toMetres(wall.end),
     id: `${id}-wall-${index}`, thickness: wall.kind === 'external' ? .3 : partitionThickness, height: floor.roomHeight })))
   const keptWalls = usableWalls(tracedWalls)
@@ -175,6 +278,7 @@ export function buildFloorPlanImport({ trace, image, calibration, floor, models,
   })
   const garages = rooms.filter(room => garageRoom.test(room.name)).map(room => room.polygon)
   const warnings: string[] = []
+  if (reference && !origin) warnings.push('Automatic alignment is uncertain. Use Match corners to position this floor.')
   const omittedWalls = tracedWalls.length - walls.length
   if (omittedWalls) warnings.push(`Skipped ${omittedWalls} short or conflicting wall ${omittedWalls === 1 ? 'segment' : 'segments'}.`)
   if (!topology.rooms.length) warnings.push('No enclosed rooms were detected. Join the walls in the main editor to create rooms.')

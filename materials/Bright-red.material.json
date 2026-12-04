@@ -1,0 +1,19 @@
+{
+  "id": "local-material-b0c56d03-6e1e-4a74-90a0-745ed4c9eee7",
+  "manufacturer": "My materials",
+  "folder": "Paint",
+  "productName": "Bright red",
+  "category": "wall-covering",
+  "collection": "Local library",
+  "pbr": {
+    "baseColor": "#ff0000",
+    "roughness": 0.12,
+    "metalness": 0,
+    "normalStrength": 1,
+    "realWorldWidthMeters": 1,
+    "realWorldHeightMeters": 1,
+    "imageBasedLighting": true,
+    "textureSourceHashes": {}
+  },
+  "maxTextureSize": 1024
+}

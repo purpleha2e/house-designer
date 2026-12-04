@@ -160,8 +160,13 @@ function projectionIsOnSideAttachmentSnapLine(
   projection: Projection,
   targetWall: Wall,
   sideSnapTolerance: number,
+  attachedWall: Wall,
 ) {
+  const flushOffset = Math.abs(targetWall.thickness - attachedWall.thickness) / 2
+  const atExteriorCap = targetWall.kind === 'external' && attachedWall.kind === 'internal' &&
+    Math.min(distance(projection.point, targetWall.start), distance(projection.point, targetWall.end)) <= sideSnapTolerance
   return (
+    (atExteriorCap && Math.abs(projection.distance - flushOffset) <= sideSnapTolerance) ||
     projection.distance <= sideSnapTolerance ||
     Math.abs(projection.distance - targetWall.thickness / 4) <=
       sideSnapTolerance ||
@@ -325,6 +330,7 @@ function buildSideAttachments({
               projection,
               targetWall,
               sideSnapTolerance,
+              wall,
             ),
         )
         .sort(

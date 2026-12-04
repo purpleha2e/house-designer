@@ -3,21 +3,21 @@
     {
       "action": "2D switch",
       "id": "ground",
-      "elapsedMs": 861
+      "elapsedMs": 760
     },
     {
       "action": "2D switch",
       "id": "loft",
-      "elapsedMs": 855
+      "elapsedMs": 729
     },
     {
       "action": "2D switch",
       "id": "first",
-      "elapsedMs": 785
+      "elapsedMs": 715
     },
     {
       "action": "3D isolate",
-      "elapsedMs": 158
+      "elapsedMs": 703
     }
   ],
   "initial": {
@@ -26,27 +26,27 @@
     "objects": [
       {
         "name": "model-transform-0-light",
-        "uuid": "b6d7e550-439b-4e73-ba81-2c2e46801f1d"
+        "uuid": "06c83989-930d-4a1e-a044-dd9890127884"
       },
       {
         "name": "model-transform-0-window",
-        "uuid": "ffbd6bc6-12df-4009-b2d3-00447d2657c1"
+        "uuid": "9ac9dde9-985b-4961-a0a3-b06b3698bbf6"
       },
       {
         "name": "model-transform-1-light",
-        "uuid": "4b4d26f6-6288-4d66-b9fc-4e1a6dea8e69"
+        "uuid": "0d3ee43d-ea50-4dcb-b11f-717434d13d33"
       },
       {
         "name": "model-transform-1-window",
-        "uuid": "dc956a76-574f-4eb7-b774-38430ba90b38"
+        "uuid": "75bad109-d149-4075-b23e-a32e12c2f24e"
       },
       {
         "name": "model-transform-2-light",
-        "uuid": "e542dbe0-a2fb-4720-8b26-2d8be5005c40"
+        "uuid": "ab5bfd55-a8d0-4950-90e7-b68441d4d1d8"
       },
       {
         "name": "model-transform-2-window",
-        "uuid": "1e5cd067-4529-45ed-baa0-2755b0799002"
+        "uuid": "f5ec6e0d-baba-4081-b4fa-eaf8e16c700c"
       }
     ],
     "atlas": {
@@ -54,11 +54,11 @@
       "lights": 3,
       "faces": 18,
       "completed": 18,
-      "texture": "3019921b-3d79-49fd-bb51-234b768e372d",
+      "texture": "c1b5f09f-3fe4-4121-9882-efe1ebb1e1e0",
       "width": 2570,
       "height": 2056,
       "tile": 512,
-      "builds": 2
+      "builds": 1
     },
     "camera": [
       6,
@@ -71,7 +71,7 @@
       0.09379623704253996,
       0.8884507093343063
     ],
-    "warmup": 24,
+    "warmup": 30,
     "gi": 3
   },
   "errors": []

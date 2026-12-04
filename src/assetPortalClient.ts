@@ -56,6 +56,11 @@ export async function portalRequest<T>(path: string, { body, method = 'GET', tok
   }
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
+    if (response.status === 401 && token) {
+      // A delayed rejection for an old login must not clear a newer one.
+      if (readPortalToken() === token) setPortalToken(null)
+      throw new PortalRequestError('Your catalogue session has ended. Sign in again to continue.', 401)
+    }
     if (response.status === 404 && path === '/api/portal/models/publish') {
       throw new PortalRequestError('Restart the asset portal to publish from the Object Browser.', response.status)
     }

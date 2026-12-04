@@ -57,6 +57,22 @@ test('builds a canonical perimeter for an isolated wall', () => {
   ])
 })
 
+test('a split straight run has square ends and a leaning branch stops flush at its near face', () => {
+  const joint = { x: 4, y: 0 }
+  const left = wall({ id: 'left', end: joint })
+  const right = wall({ id: 'right', start: joint, end: { x: 7, y: 0 } })
+  const branch = wall({ id: 'branch', start: { x: 4.025, y: -1 }, end: joint, thickness: .15 })
+  for (const walls of [[left, right, branch], [branch, right, left].map(w => ({ ...w, start: w.end, end: w.start }))]) {
+    const plan = buildWallBodyPerimeters(walls)
+    for (const { wallId, points } of plan.wallBodies) {
+      if (wallId === 'branch') assert.equal(points.filter(p => Math.abs(p.y + .1) < 1e-8).length, 2)
+      else assert.equal(points.filter(p => Math.abs(p.x - 4) < 1e-8).length, 2)
+    }
+    assert.equal(plan.perimeters.length, 1)
+    assert.deepEqual(plan.diagnostics, [])
+  }
+})
+
 test('builds one clean mitered body for two endpoint-snapped walls', () => {
   const horizontal = wall({ id: 'horizontal' })
   const vertical = wall({

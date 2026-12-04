@@ -1,6 +1,8 @@
 import { BoxGeometry, Group, Material, Matrix4, Mesh, MeshStandardMaterial, Triangle, Vector3, Vector4, type Scene } from 'three'
 import type { FloorLevel, SurfaceMaterialAssignment, Wall, WallOpening } from './types.ts'
 import { shaderWarmupGeneration } from './shaderWarmupState.ts'
+import { getDefaultWallGridTexture } from './materials/defaultWallGrid.ts'
+import { getCanonicalWallUvDistance, getWallGridOriginU } from './wallEngine/wallUv.ts'
 import { captureMaterialShaderKey, composedMaterialShaderKey } from './shaderKeyTransform.ts'
 import { getWallMaterialAssignmentForSide, getWallSurfaceMaterialAssignments, resolveWallEngineFinish } from './wallEngine/wallRenderPreparation.ts'
 import { resolvedWallMaterialBatchKey, wallMaterialBatchKey } from './wallEngine/wallMaterialBatchKey.ts'
@@ -86,7 +88,7 @@ function createWallOpeningPreview(scene: Scene) {
   const materialFor = (mesh: Mesh, floor: FloorLevel, wall: Wall, opening: WallOpening, side: -1 | 1) => {
     const material = findWallOpeningPreviewMaterial(mesh, floor, wall, opening, side, assignments)
     if (material) return material
-    const fallback = new MeshStandardMaterial({ color: wall.kind === 'external' ? '#94a3b8' : '#cbd5e1' })
+    const fallback = new MeshStandardMaterial({ map: getDefaultWallGridTexture(), roughness: 0.82 })
     materials.add(fallback)
     return fallback
   }
@@ -96,8 +98,22 @@ function createWallOpeningPreview(scene: Scene) {
     const geometry = new BoxGeometry(opening.width, opening.height, wall.thickness)
     if (reveal) { const groups = geometry.groups.slice(0, 4); geometry.clearGroups(); groups.forEach(g => geometry.addGroup(g.start, g.count, 0)) }
     // Preserve the wall's UV scale instead of stretching its finish over the patch.
-    const p = geometry.attributes.position, uv = geometry.attributes.uv
-    for (let i = 0; i < p.count; i++) uv.setXY(i, opening.center + p.getX(i), floor.elevation + opening.bottom + opening.height / 2 + p.getY(i))
+    const p = geometry.attributes.position, n = geometry.attributes.normal, uv = geometry.attributes.uv
+    const frontMaterial = materialFor(mesh, floor, wall, opening, 1)
+    const backMaterial = materialFor(mesh, floor, wall, opening, -1)
+    const gridOrigin = (material: Material, side: -1 | 1) =>
+      material instanceof MeshStandardMaterial && material.map === getDefaultWallGridTexture()
+        ? getWallGridOriginU(floor.walls, wall, side) : undefined
+    const frontOrigin = gridOrigin(frontMaterial, 1), backOrigin = gridOrigin(backMaterial, -1)
+    for (let i = 0; i < p.count; i++) {
+      const along = opening.center + p.getX(i)
+      const u = getCanonicalWallUvDistance(wall, { x: wall.start.x + along * ux, y: wall.start.y + along * uz })
+      const origin = n.getZ(i) < -.5 ? backOrigin : frontOrigin
+      const height = (origin === undefined ? floor.elevation : 0) + opening.bottom + opening.height / 2 + p.getY(i)
+      const depth = p.getZ(i) + wall.thickness / 2
+      if (origin !== undefined && n.getY(i) > .99) uv.setXY(i, .5, .5)
+      else uv.setXY(i, Math.abs(n.getX(i)) > .5 ? depth : u - (origin ?? 0), Math.abs(n.getY(i)) > .5 ? depth : height)
+    }
     for (const name of ['uv1', 'uv2', 'uv3']) if (mesh.geometry.attributes[name]) geometry.setAttribute(name, uv.clone())
     const copies = new Map<Material, Material>()
     const copy = (original: Material) => {
@@ -113,7 +129,7 @@ function createWallOpeningPreview(scene: Scene) {
       }
       return material
     }
-    const front = copy(materialFor(mesh, floor, wall, opening, 1)), back = copy(materialFor(mesh, floor, wall, opening, -1))
+    const front = copy(frontMaterial), back = copy(backMaterial)
     const patch = new Mesh(geometry, reveal ? front : [front, front, front, front, front, back])
     patch.position.set(wall.start.x + ux * opening.center, floor.elevation + opening.bottom + opening.height / 2, wall.start.y + uz * opening.center)
     patch.rotation.y = -Math.atan2(uz, ux); patch.receiveShadow = mesh.receiveShadow

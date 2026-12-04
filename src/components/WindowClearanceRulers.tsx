@@ -2,6 +2,7 @@ import { useEffect, useRef, type RefObject } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import { Vector3, type Object3D } from 'three'
 import type { Wall } from '../types'
+import { useMeasurementUnits } from '../editorSettings'
 import { editWindowClearance, getWindowClearances, parseClearanceDistance, type WindowClearance } from '../windowClearances'
 
 const svgNamespace = 'http://www.w3.org/2000/svg'
@@ -17,6 +18,7 @@ export function WindowClearanceRulers({ object, wall, walls, modelId, openingTyp
   onChange: (placement: { center: number; bottom: number }) => void
 }) {
   const gl = useThree(state => state.gl)
+  const units = useMeasurementUnits()
   const overlay = useRef<SVGSVGElement | null>(null)
   const rows = useRef(new Map<string, { group: SVGGElement; path: SVGPathElement; box: SVGRectElement; text: SVGTextElement }>())
   const scratch = useRef({ point: new Vector3(), camera: new Vector3() })
@@ -33,7 +35,7 @@ export function WindowClearanceRulers({ object, wall, walls, modelId, openingTyp
     Object.assign(editor.style, { position: 'absolute', display: 'none', zIndex: '3', width: '220px', maxWidth: 'calc(100% - 16px)', padding: '8px', boxSizing: 'border-box', background: '#f8fafc', color: '#0c4a6e', border: '1px solid #075985', borderRadius: '5px', boxShadow: '0 3px 12px #0004', font: '12px system-ui, sans-serif', pointerEvents: 'auto' })
     input.type = 'text'; input.inputMode = 'decimal'; input.autocomplete = 'off'
     Object.assign(input.style, { width: '100%', boxSizing: 'border-box', padding: '5px', font: '600 14px system-ui, sans-serif', color: '#0c4a6e', background: 'white', border: '1px solid #075985', borderRadius: '3px' })
-    hint.textContent = 'Metres, cm or mm · Enter to apply · Esc to cancel'
+    hint.textContent = `Distance (${units.symbol}) · Enter to apply · Esc to cancel`
     hint.style.marginTop = '5px'; error.style.color = '#b91c1c'; error.setAttribute('role', 'alert')
     editor.append(input, hint, error)
     let editing: { kind: WindowClearance['kind']; source: Parameters<typeof getWindowClearances>[0]; group: SVGGElement } | null = null
@@ -49,7 +51,7 @@ export function WindowClearanceRulers({ object, wall, walls, modelId, openingTyp
       if (event.key !== 'Enter' || !editing) return
       event.preventDefault()
       try {
-        const placement = editWindowClearance(editing.source, editing.kind, parseClearanceDistance(input.value))
+        const placement = editWindowClearance(editing.source, editing.kind, parseClearanceDistance(input.value, units.symbol))
         commit.current(placement); close(true)
       } catch (cause) {
         error.textContent = cause instanceof Error ? cause.message : 'Unable to apply this distance.'
@@ -77,7 +79,7 @@ export function WindowClearanceRulers({ object, wall, walls, modelId, openingTyp
           const source = liveInput.current, measurement = source && getWindowClearances(source).find(m => m.kind === kind)
           if (!source || !measurement) return
           editing = { kind, source: { ...source }, group }
-          input.value = measurement.distance.toFixed(3); input.setAttribute('aria-label', `Edit ${captions[kind].toLowerCase()}`)
+          input.value = units.length(measurement.distance).toFixed(3); input.setAttribute('aria-label', `Edit ${captions[kind].toLowerCase()}`)
           input.removeAttribute('aria-invalid'); error.textContent = ''
           editor.style.left = `${Math.max(8, Math.min(root.clientWidth - 228, Number(text.getAttribute('x')) - 110))}px`
           editor.style.top = `${Math.max(8, Math.min(root.clientHeight - 120, Number(text.getAttribute('y')) + 16))}px`
@@ -93,7 +95,7 @@ export function WindowClearanceRulers({ object, wall, walls, modelId, openingTyp
     gl.domElement.parentElement?.append(root, editor); overlay.current = root
     const elements = rows.current
     return () => { root.remove(); editor.remove(); overlay.current = null; elements.clear() }
-  }, [gl, modelId, openingType])
+  }, [gl, modelId, openingType, units])
 
   useFrame(({ camera, size }) => {
     const root = overlay.current, model = object.current
@@ -127,7 +129,7 @@ export function WindowClearanceRulers({ object, wall, walls, modelId, openingTyp
       row.group.dataset.distance = measurement.distance.toFixed(6)
       row.group.dataset.target = measurement.target
       row.path.setAttribute('d', `M${a.x},${a.y}L${b.x},${b.y}M${a.x - nx * 5},${a.y - ny * 5}L${a.x + nx * 5},${a.y + ny * 5}M${b.x - nx * 5},${b.y - ny * 5}L${b.x + nx * 5},${b.y + ny * 5}`)
-      const label = `${measurement.distance.toFixed(3)} m`, labelWidth = label.length * 7.5 + 12
+      const label = units.formatLength(measurement.distance, 3), labelWidth = label.length * 7.5 + 12
       const x = Math.max(labelWidth / 2 + 2, Math.min(size.width - labelWidth / 2 - 2, (a.x + b.x) / 2 + nx * (Math.abs(nx) > .7 ? labelWidth / 2 + 8 : 18)))
       const y = Math.max(13, Math.min(size.height - 13, (a.y + b.y) / 2 + ny * 18))
       const caption = measurement.kind === 'sill' && openingType === 'patio-door' ? 'Floor to threshold' : captions[measurement.kind]

@@ -111,7 +111,14 @@
 }
 .floor-plan-import-scale { align-items: center; justify-content: space-between; }
 .floor-plan-import-scale input { width: 65px; }
+.floor-plan-scale-method { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 5px 8px 7px; border: 1px solid #afbed0; border-radius: 4px; }
+.floor-plan-scale-method label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .floor-plan-import-error { color: #9a2929; }
+.floor-plan-alignment { margin: 0; }
+.floor-plan-alignment svg { display: block; width: 100%; height: 115px; background: #f4f7fb; }
+.floor-plan-alignment svg[role="group"] { height: 200px; }
+.floor-plan-alignment circle { cursor: pointer; }
+.floor-plan-alignment circle:hover, .floor-plan-alignment circle:focus { stroke: #e89a58; }
 
 .assistant-fit-draft {
   position: absolute;

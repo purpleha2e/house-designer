@@ -1,3 +1,4 @@
+import { defaultFloorFinishId, outdoorDirtId } from '../src/materials/defaultFloorFinishes.ts'
 import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -65,7 +66,7 @@ async function metadataFiles(root) {
 
 async function prepare(projectPath, title, allowUnbaked = false, retiredModelIds = []) {
   const project = JSON.parse(await readFile(projectPath, 'utf8'))
-  if (!Array.isArray(project.floors) || !project.floors.length) throw new Error('Choose a saved House Designer project with at least one floor.')
+  if (!Array.isArray(project.floors) || !project.floors.length) throw new Error('Choose a saved Habreno project with at least one floor.')
   let indirectLighting
   if (savedIndirectLightingMatches(project.indirectLighting, indirectProjectKey(project))) {
     try {
@@ -81,10 +82,12 @@ async function prepare(projectPath, title, allowUnbaked = false, retiredModelIds
   const usedMaterialIds = new Set([...strings].filter(value => value.startsWith('portal-material-')))
   const usedPortalModelIds = new Set([...usedModelIds].filter(value => value.startsWith('portal-model-')))
   const assets = []
+  const defaultMaterialIds = new Set([outdoorDirtId, ...project.floors.map(floor => defaultFloorFinishId(floor.elevation))])
   for (const path of await metadataFiles(resolve(workspace, 'manufacturer-assets'))) {
     const asset = JSON.parse(await readFile(path, 'utf8'))
     const id = `portal-${asset.assetKind}-${asset.id}`
-    if (usedMaterialIds.has(id) || usedPortalModelIds.has(id) || (asset.bundledMaterialId && strings.has(asset.bundledMaterialId))) assets.push(asset)
+    if (defaultMaterialIds.has(id) || usedMaterialIds.has(id) || usedPortalModelIds.has(id) ||
+      (asset.bundledMaterialId && strings.has(asset.bundledMaterialId))) assets.push(asset)
   }
   const catalog = createRuntimePortalCatalog({ manufacturers: [{ assets }] })
   // Local materials carry their own image data. A viewer never needs the
@@ -169,7 +172,7 @@ async function prepare(projectPath, title, allowUnbaked = false, retiredModelIds
   // Retain the old URL for already-open viewers and publishing validation.
   await writeFile(resolve(publicDir, 'house.json'), contents)
   await writeFile(resolve(publicDir, 'manifest.webmanifest'), JSON.stringify({
-    name: `${title} house tour`, short_name: title, id: './', start_url: './', scope: './',
+    name: `${title} | Habreno house tour`, short_name: title, id: './', start_url: './', scope: './',
     display: 'standalone', background_color: '#eef2f7', theme_color: '#172033',
   }))
   await writeFile(resolve(publicDir, '.nojekyll'), '')

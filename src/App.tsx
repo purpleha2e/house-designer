@@ -1,3 +1,5 @@
+import { EditorSettingsContext, readEditorSettings, settingsStorageKey } from './editorSettings'
+import { EditorSettingsDialog } from './components/EditorSettingsDialog'
 import { replaceRoofMaterialAssignment, roofSurfaceTargetsMatch } from './roofMaterialAssignments'
 import { browserProjectOpenFile, browserProjectSaveFile, writeProjectFile, type ProjectDeviceFile } from './projectDeviceSave'
 import { getSelectionContextFloor } from './surfaceSelection'
@@ -42,8 +44,8 @@ import { MaterialCatalogueContext } from './materials/materialCatalogueContext'
 import { emptyMaterialCatalogue, type MaterialCatalogueChange, type MaterialCatalogueLayout } from './materials/materialCatalogueLayout'
 import { AccountDialog } from './components/AccountDialog'
 import { workspaceClient } from './workspace/workspaceClient'
-import { collectLocalMaterialDefinitions, isLocalMaterial, loadLocalMaterials, readLocalMaterial, remapHouseMaterialReferences,
-  restoreHouseMaterials, saveLocalMaterial, subscribeLocalMaterials } from './materials/localMaterials'
+import { collectLocalMaterialDefinitions, isLocalMaterial, loadPersonalMaterialLibrary, readLocalMaterial, removeLocalMaterial, remapHouseMaterialReferences,
+  equalMaterialData, restoreHouseMaterials, saveLocalMaterial, subscribeLocalMaterials } from './materials/localMaterials'
 import { ModelSelector } from './components/ModelSelector'
 import { CatalogueBuilderContext } from './components/ObjectBuilder'
 import { WindowBuilder } from './components/WindowBuilder'
@@ -166,6 +168,7 @@ const DEFAULT_SLAB_THICKNESS = 0.3
 const PROJECT_FILE_EXTENSION = '.house.json'
 const PROJECT_FILE_NAME = `house-design${PROJECT_FILE_EXTENSION}`
 const PROJECT_FILE_MIME_TYPE = 'application/json'
+const staticEditor = import.meta.env.VITE_STATIC_EDITOR === '1'
 const DEFAULT_SUN_POSITION: SunPosition = {
   azimuth: Math.atan2(6, 4),
   elevation: 0.78,
@@ -459,10 +462,13 @@ async function readProjectFromDevice(onNativePicker: () => void): Promise<Loaded
 }
 
 function cloneProjectSnapshot(snapshot: ProjectSnapshot): ProjectSnapshot {
-  return structuredClone(snapshot)
+  // The catalog replaces material records on edit. Keep that revision in undo
+  // history without copying the embedded images for every wall movement.
+  const { materialDefinitions, ...state } = snapshot
+  return { ...structuredClone(state), materialDefinitions: materialDefinitions?.slice() }
 }
 
-function serializeSavedProject(project: SavedProject) {
+function getCleanProjectState(project: SavedProject) {
   // Personal libraries arrive asynchronously and include designs which have
   // never been placed in this house. Saving can still carry that library, but
   // loading it is not an edit to the project (nor is navigating either view).
@@ -471,16 +477,22 @@ function serializeSavedProject(project: SavedProject) {
   const modelDefinitions = (project.modelDefinitions ?? []).filter(model => modelIds.has(model.id))
   const materialDefinitions = collectLocalMaterialDefinitions(
     { floors: project.floors, surfaceAssignments: project.surfaceAssignments, modelDefinitions }, project.materialDefinitions ?? [])
-  return JSON.stringify({
+  const layout = JSON.stringify({
     ...Object.fromEntries(Object.entries(project).filter(([key]) => !['indirectLighting', 'activeFloorId', 'twoDView'].includes(key))),
     modelDefinitions,
-    materialDefinitions,
+    materialDefinitions: undefined,
     threeDView: project.threeDView && {
       diffuseProbeResolution: project.threeDView.diffuseProbeResolution,
       exposureStops: project.threeDView.exposureStops,
       ambientLighting: project.threeDView.ambientLighting,
     },
   })
+  return { layout, materialDefinitions }
+}
+
+function matchesCleanProject(project: SavedProject, previous: ReturnType<typeof getCleanProjectState> | null) {
+  const current = getCleanProjectState(project)
+  return current.layout === previous?.layout && equalMaterialData(current.materialDefinitions, previous.materialDefinitions)
 }
 
 function getSavedProjectModelDefinitions(floors: FloorLevel[]) {
@@ -791,7 +803,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const [pendingModelId, setPendingModelId] = useState<string | null>(null)
   const [catalogueAccountOpen, setCatalogueAccountOpen] = useState(false)
   const [isMaterialEditorOpen, setIsMaterialEditorOpen] = useState(false)
-  const { session: portalSession, checking: checkingPortal } = usePortalSession()
+  const { session: portalSession, checking: checkingPortal } = usePortalSession(catalogueAccountOpen)
   const portalAdminToken = portalSession?.user.role === 'admin' ? portalSession.token : null
   const objectBrowserVisible = isModelSelectorOpen && !catalogueAccountOpen
   const [isAccountOpen, setIsAccountOpen] = useState(false)
@@ -802,6 +814,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const [isEngineConsoleOpen, setIsEngineConsoleOpen] = useState(false)
   const [clipboardItem, setClipboardItem] = useState<ClipboardItem | null>(null)
   const [historyVersion, setHistoryVersion] = useState(0)
+  const [editorSettings, setEditorSettings] = useState(readEditorSettings)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [assistantOpen, setAssistantOpen] = useState(false)
   const [assistantPreview, setAssistantPreview] = useState<{ proposal: DesignProposal; previewFloors: FloorLevel[]; floors: FloorLevel[]; revision: string;
     stair?: FloorEdits['stair']; overlays?: FloorEdits['overlays']; modelDefinitions?: ModelDefinition[] } | null>(null)
@@ -810,13 +824,15 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const [availableMaterials, setAvailableMaterials] = useState(
     () => [...surfaceMaterialCatalog],
   )
-  const [personalMaterials, setPersonalMaterials] = useState<SurfaceMaterialProduct[]>([])
+  const [personalLibrary, setPersonalLibrary] = useState(() => ({ materials: [] as SurfaceMaterialProduct[], removedIds: new Set<string>() }))
+  const personalMaterials = personalLibrary.materials
   const [personalLibraryStatus, setPersonalLibraryStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const personalLibraryRead = useRef(0)
   const materialBrowserItems = useMemo(() => [
     ...availableMaterials.filter(material => !isLocalMaterial(material)), ...personalMaterials,
   ], [availableMaterials, personalMaterials])
-  const stillMaterials = useMemo(() => availableMaterials.filter(material => !material.videoClip), [availableMaterials])
+  const selectableMaterials = useMemo(() => availableMaterials.filter(material => !personalLibrary.removedIds.has(material.id)), [availableMaterials, personalLibrary.removedIds])
+  const stillMaterials = useMemo(() => selectableMaterials.filter(material => !material.videoClip), [selectableMaterials])
   const builderMaterials = catalogueBuilder ? stillMaterials.filter(material => !isLocalMaterial(material)) : stillMaterials
   const doorMaterials = useMemo(() => {
     const choices = new Map(stillMaterials.map(material => [material.id, material]))
@@ -838,11 +854,11 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const [surfaceAssignments, setSurfaceAssignments] = useState<
     SurfaceMaterialAssignment[]
   >(initialProject.surfaceAssignments)
-  const lastCleanProjectRef = useRef<string | null>(null)
+  const lastCleanProjectRef = useRef<ReturnType<typeof getCleanProjectState> | null>(null)
   // useRef evaluates its argument on every render. Serialising the embedded
   // house there blocked selection/menu updates even though the value was ignored.
   if (lastCleanProjectRef.current === null) {
-    lastCleanProjectRef.current = serializeSavedProject(initialProject)
+    lastCleanProjectRef.current = getCleanProjectState(initialProject)
   }
   useEffect(() => installViewportInputPriority(window), [])
 
@@ -905,9 +921,10 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     const request = ++personalLibraryRead.current
     setPersonalLibraryStatus('loading')
     try {
-      const materials = await loadLocalMaterials()
+      const library = await loadPersonalMaterialLibrary()
+      const materials = library.materials
       if (request !== personalLibraryRead.current) return
-      setPersonalMaterials(materials)
+      setPersonalLibrary(library)
       setPersonalLibraryStatus('ready')
       // Pickers can use new library items without changing a finish already rendered by this house.
       const missing = materials.filter(material => !surfaceMaterialsById.has(material.id))
@@ -1381,6 +1398,19 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     clearThreeDSelection()
   }
 
+  const fillUnfittedOpening = (wallId: string, openingId: string) => {
+    const wall = activeFloor.walls.find(w => w.id === wallId)
+    if (!wall?.openings?.some(o => o.id === openingId && o.unfitted)) return
+    recordHistory()
+    setFloors(current => current.map(floor => floor.id !== activeFloor.id ? floor : {
+      ...floor, walls: floor.walls.map(w => w.id !== wallId ? w : {
+        ...w, openings: w.openings?.filter(o => o.id !== openingId || !o.unfitted),
+      }),
+    }))
+    setSurfaceAssignments(current => current.filter(({ target }) => !(target.type === 'portal-floor' &&
+      target.floorId === activeFloor.id && target.wallId === wallId && target.openingId === openingId)))
+  }
+
   const deleteModelSelection = (targetId: string) => {
     deleteObjects({ modelIds: selectedModelIds.includes(targetId) ? selectedModelIds : [targetId] })
   }
@@ -1419,6 +1449,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       },
     ])
     setActiveFloorId(id)
+    setSelectedFloorViewId(ALL_FLOORS_VIEW_ID)
     setSelectedWallId(null)
     setSelectedWallIds([])
     setSelectedRoomSignature(null)
@@ -1441,6 +1472,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     }
     setFloors(currentFloors => [...currentFloors, loft])
     setActiveFloorId(loft.id)
+    setSelectedFloorViewId(ALL_FLOORS_VIEW_ID)
     setSelectedWallId(null)
     setSelectedWallIds([])
     setSelectedRoomSignature(null)
@@ -2557,7 +2589,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         }
       }
       // A download request cannot confirm that the browser wrote a file.
-      if (!downloaded && projectGeneration.current === savingGeneration) lastCleanProjectRef.current = serializeSavedProject(project)
+      if (!downloaded && projectGeneration.current === savingGeneration) lastCleanProjectRef.current = getCleanProjectState(project)
       setLoadFeedback({ error: false, message: downloaded
         ? `Download requested for ${savedName}. Check your browser’s downloads.` : `Saved ${savedName}.` })
       // Native writes are complete only after close(); downloads remain unconfirmed.
@@ -2594,7 +2626,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       traceEditorPreparation('json-parse', projectGeneration.current + 1, { request, cpuMs: editorPreparationTime() - parseAt })
 
       if (!isSavedProject(parsedProject)) {
-        setLoadFeedback({ error: true, message: `${loadedFile.fileName} is not a supported House Designer project.` })
+        setLoadFeedback({ error: true, message: `${loadedFile.fileName} is not a supported Habreno project.` })
         window.alert('The selected house design could not be loaded.')
         return
       }
@@ -2602,7 +2634,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       if (Array.isArray(parsedProject.materialDefinitions)) {
         parsedProject.materialDefinitions = parsedProject.materialDefinitions.map(readLocalMaterial)
       }
-      if (serializeSavedProject(getCurrentSavedProject()) !== lastCleanProjectRef.current) {
+      if (!matchesCleanProject(getCurrentSavedProject(), lastCleanProjectRef.current)) {
         setLoadFeedback(null)
         const discard = await new Promise<boolean>(resolve => {
           const onDecision = (value: boolean) => {
@@ -2677,7 +2709,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           : [],
       )
       setWallKind(parsedProject.wallKind)
-      lastCleanProjectRef.current = serializeSavedProject({
+      lastCleanProjectRef.current = getCleanProjectState({
         activeFloorId: loadedActiveFloorId,
         floors: loadedFloors,
         modelDefinitions: getSavedProjectModelDefinitions(loadedFloors),
@@ -2713,7 +2745,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const newProject = async () => {
     const currentProject = getCurrentSavedProject()
     const hasUnsavedChanges =
-      serializeSavedProject(currentProject) !== lastCleanProjectRef.current
+      !matchesCleanProject(currentProject, lastCleanProjectRef.current)
 
     if (hasUnsavedChanges) {
       const saveFirst = window.confirm(
@@ -2773,7 +2805,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     historyFutureRef.current = []
     historyCoalesceRef.current = null
     updateHistoryAvailability()
-    lastCleanProjectRef.current = serializeSavedProject(project)
+    lastCleanProjectRef.current = getCleanProjectState(project)
     setSceneRevision((currentRevision) => currentRevision + 1)
   }
 
@@ -3352,7 +3384,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const assistantRevision = `${projectLoadRevision}:${historyVersion}:${modelAssetVersion}:${internalWallThickness}`
   const currentAssistantPreview = assistantPreview?.floors === floors && assistantPreview.revision === assistantRevision ? assistantPreview : null
   const modelPreviewFloors = useMemo(() => {
-    if (currentAssistantPreview?.proposal.method !== 'model-variants') return floors
+    if (!currentAssistantPreview || !['model-variants', 'floor-alignment', 'plan-import'].includes(currentAssistantPreview.proposal.method ?? '')) return floors
     const replacements = new Map(currentAssistantPreview.previewFloors.map(floor => [floor.id, floor]))
     return floors.map(floor => replacements.get(floor.id) ?? floor)
   }, [currentAssistantPreview, floors])
@@ -3400,6 +3432,17 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       setSceneRevision(value => value + 1)
     }
     setFloors(nextFloors)
+    if (proposal.method === 'floor-alignment') {
+      const originalRooms = floors.find(f => f.id === proposal.floorId)!.rooms
+      const updated = new Map(edits.rooms.map(r => [r.id, r.signature]))
+      const signatures = new Map(originalRooms.map(r => [r.signature, updated.get(r.id)]))
+      setSurfaceAssignments(current => current.map(assignment => {
+        const target = assignment.target
+        if ((target.type !== 'room-floor' && target.type !== 'ceiling') || target.floorId !== proposal.floorId || !target.roomSignature) return assignment
+        const roomSignature = signatures.get(target.roomSignature)
+        return roomSignature ? { ...assignment, target: { ...target, roomSignature } } : assignment
+      }))
+    }
     if (proposal.method === 'plan-import') setShowImages(true)
     if (removedWalls.size || removedOpenings.size) setSurfaceAssignments(assignments => assignments.filter(({ target: surface }) =>
       !('wallId' in surface && removedWalls.has(surface.wallId)) &&
@@ -3582,7 +3625,14 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   ])
 
   return (
-    <MaterialCatalogueContext.Provider value={materialCatalogue}><main className="app-shell">
+    <EditorSettingsContext.Provider value={editorSettings}><MaterialCatalogueContext.Provider value={materialCatalogue}><main className="app-shell">
+      {settingsOpen && <EditorSettingsDialog materials={selectableMaterials} onClose={() => setSettingsOpen(false)} onSave={settings => {
+        try { localStorage.setItem(settingsStorageKey, JSON.stringify(settings)) } catch {
+          setLoadFeedback({ error: true, message: 'Settings apply for this session. Browser storage is unavailable.' })
+        }
+        setEditorSettings(settings)
+        setSettingsOpen(false)
+      }} />}
       {loadConfirmation && <ProjectLoadConfirmation {...loadConfirmation} />}
       {loadFeedback && <div className="project-load-feedback" role={loadFeedback.error ? 'alert' : 'status'}>
         <span>{loadFeedback.message}</span>
@@ -3592,7 +3642,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       </div>}
       {isAccountOpen && <AccountDialog onClose={() => { setIsAccountOpen(false); setCloudSaveRequested(false) }}
         onSignedIn={cloudSaveRequested ? () => { setIsAccountOpen(false); setCloudSaveRequested(false); void saveProject('cloud') } : undefined} />}
-      {isMaterialEditorOpen ? <MaterialEditor materials={materialBrowserItems}
+      {isMaterialEditorOpen ? <MaterialEditor materials={materialBrowserItems} onRemove={removeLocalMaterial}
         libraryStatus={personalLibraryStatus} onRetryLibrary={refreshPersonalLibrary}
         onClose={() => setIsMaterialEditorOpen(false)}
         catalogue={{ token: portalAdminToken, onPublished: refreshPortalCatalog, onUpdate: updateMaterialCatalogue,
@@ -3707,7 +3757,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           showImages={showImages}
           onShowImagesChange={setShowImages}
           projectMenu={onClose => (
-            <Toolbar onClose={onClose}
+            <Toolbar onClose={onClose} onOpenSettings={() => setSettingsOpen(true)}
               isEngineConsoleOpen={isEngineConsoleOpen}
               onEngineConsoleOpenChange={setIsEngineConsoleOpen}
               onLoadProject={() => { void loadProject() }}
@@ -3719,14 +3769,14 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
               onNewProject={newProject}
               onOpenMaterialEditor={openMaterialEditor}
               onOpenObjectBrowser={() => openObjectBrowser()}
-              onOpenPortalAccount={() => setCatalogueAccountOpen(true)}
+              onOpenPortalAccount={staticEditor ? undefined : () => setCatalogueAccountOpen(true)}
               isPortalSignedIn={!!portalSession}
-              onOpenAccount={() => setIsAccountOpen(true)}
+              onOpenAccount={staticEditor ? undefined : () => setIsAccountOpen(true)}
               onOpenDesignAssistant={() => setAssistantOpen(true)}
               onSaveProject={() => { void saveProject() }}
               onSaveToDevice={() => { void saveProject('device') }}
               onDownloadCopy={() => { void saveProject('download') }}
-              onSaveToCloud={() => { void saveProject('cloud') }}
+              onSaveToCloud={staticEditor ? undefined : () => { void saveProject('cloud') }}
               canSave={!!saveDestination && !isSavingProject}
               saveToDevice={saveDestination?.kind === 'device'}
               isSaving={isSavingProject}
@@ -3766,6 +3816,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           onEditModelVariety={editPlacedModelVariety}
           onDeleteRoof={id => deleteObjects({ roofIds: [id] })}
           onDeleteWalls={wallIds => deleteObjects({ wallIds })}
+          onFillOpening={fillUnfittedOpening}
           onExitAddWall={exitWallTool}
           onStopAddingWalls={stopAddingWalls}
           onStartMeasuring={() => setIsRoofMode(false)}
@@ -3809,7 +3860,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
                 selectedWall={selectedWall ?? selectedSurfaceWall ?? undefined}
                 surfaceAssignments={surfaceAssignments}
                 surfaceMaterials={selectedModel?.definition?.catalogueFinishes?.length
-                  ? [...availableMaterials, ...selectedModel.definition.catalogueFinishes] : availableMaterials}
+                  ? [...selectableMaterials, ...selectedModel.definition.catalogueFinishes] : selectableMaterials}
                 onClose={() => setIsPropertiesOpen(false)}
                 onDeleteModel={deleteModelSelection}
                 onAddDormerWindow={addWindowToDormer}
@@ -4108,7 +4159,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           }
         }} /> : null}
       </CatalogueBuilderContext.Provider>
-    </main></MaterialCatalogueContext.Provider>
+    </main></MaterialCatalogueContext.Provider></EditorSettingsContext.Provider>
   )
 }
 

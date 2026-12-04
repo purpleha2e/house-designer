@@ -8,10 +8,13 @@ export type WindowClearance = {
   target: 'wall' | 'opening' | 'floor' | 'ceiling'
 }
 
-export function parseClearanceDistance(text: string) {
-  const match = text.trim().match(/^(\d+(?:\.\d*)?|\.\d+)\s*(mm|cm|m)?$/i)
-  if (!match) throw new Error('Enter a positive distance in m, cm or mm (zero is allowed).')
-  const value = Number(match[1]) / (match[2]?.toLowerCase() === 'mm' ? 1000 : match[2]?.toLowerCase() === 'cm' ? 100 : 1)
+const metresPerUnit = { m: 1, cm: 0.01, mm: 0.001, ft: 0.3048, in: 0.0254 }
+
+export function parseClearanceDistance(text: string, defaultUnit: 'm' | 'ft' = 'm') {
+  const match = text.trim().match(/^(\d+(?:\.\d*)?|\.\d+)\s*(mm|cm|m|ft|in)?$/i)
+  if (!match) throw new Error('Enter a distance of zero or more in m, cm, mm, ft or in.')
+  const unit = (match[2]?.toLowerCase() ?? defaultUnit) as keyof typeof metresPerUnit
+  const value = Number(match[1]) * metresPerUnit[unit]
   if (!Number.isFinite(value)) throw new Error('Enter a finite distance.')
   return value
 }

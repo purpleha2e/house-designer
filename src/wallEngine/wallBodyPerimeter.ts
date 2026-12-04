@@ -1,6 +1,7 @@
 import * as polygonClipping from 'polygon-clipping'
 import type { MultiPolygon, Polygon } from 'polygon-clipping'
 import type { Point, Wall } from '../types.ts'
+import { getStraightTJunction } from './straightTJunction.ts'
 import {
   buildWallGraph,
   type WallGraph,
@@ -1046,7 +1047,71 @@ function buildWallBodySidePoints(
 
 function buildWallBodySidePointsById(walls: Wall[], graph: WallGraph, chamferThreshold: number) {
   const targets = buildEndpointTargetsByKey(walls, graph)
-  return new Map(walls.map(wall => [wall.id, buildWallBodySidePoints(wall, targets, chamferThreshold)]))
+  const byId = new Map(walls.map(wall => [wall.id, wall]))
+  const mixedCorners = graph.endpointNodes.map(node => {
+    const perimeter = node.endpoints.filter(ref => byId.get(ref.wallId)?.kind === 'external')
+    const partitions = node.endpoints.filter(ref => {
+      const wall = byId.get(ref.wallId)!
+      if (wall.kind !== 'internal' || perimeter.length < 2) return false
+      const direction = getEndpointOutwardDirection(wall, ref.endpoint)
+      return perimeter.some(host =>
+        dot(direction, getEndpointOutwardDirection(byId.get(host.wallId)!, host.endpoint)) < -Math.cos(Math.PI / 12))
+    })
+    return { perimeter, partitions }
+  }).filter(node => node.partitions.length > 0)
+
+  // Solve the exterior corner first. A thinner, almost collinear partition
+  // would otherwise intersect the extension of an exterior face far down its run.
+  for (const { perimeter } of mixedCorners) {
+    for (const { wallId, endpoint } of perimeter) {
+      const key = `${wallId}:${endpoint}`
+      targets.set(key, (targets.get(key) ?? []).filter(target => target.wall.kind === 'external'))
+    }
+  }
+  const solved = new Map(walls.map(wall => [wall.id, buildWallBodySidePoints(wall, targets, chamferThreshold)]))
+  // At a T the two halves of the through wall share a square cut. The
+  // branch stops at its near face, even when the branch leans slightly.
+  for (const node of graph.endpointNodes) {
+    if (node.endpoints.length !== 3) continue
+    const tee = getStraightTJunction(node.endpoints.map(ref => ({ endpoint: ref.endpoint, wall: byId.get(ref.wallId)! })))
+    if (!tee || Math.abs(tee.run[0].wall.thickness - tee.run[1].wall.thickness) > POINT_EPSILON) continue
+    const { branch: { wall, endpoint }, branchDirection, axis } = tee
+    const normal = getWallNormal(tee.run[0].wall)
+    const towardBranch = dot(normal, branchDirection)
+    const half = tee.run[0].wall.thickness / 2
+    const clipped = (side: WallSide) => {
+      const tip = getWallSidePoint(wall, endpoint, side)
+      const offset = dot({ x: tip.x - axis.joint.x, y: tip.y - axis.joint.y }, normal)
+      const inset = (Math.sign(towardBranch) * half - offset) / towardBranch
+      return { x: tip.x + branchDirection.x * inset, y: tip.y + branchDirection.y * inset }
+    }
+    if (branchDirection.length <= half / Math.abs(towardBranch) + wall.thickness / 2) continue
+    for (const arm of tee.run) {
+      solved.get(arm.wall.id)![arm.endpoint] = {
+        [-1]: getWallSidePoint(arm.wall, arm.endpoint, -1), [1]: getWallSidePoint(arm.wall, arm.endpoint, 1),
+      }
+    }
+    solved.get(wall.id)![endpoint] = { [-1]: clipped(-1), [1]: clipped(1) }
+  }
+  for (const { perimeter, partitions } of mixedCorners) {
+    const bodies = perimeter.map(({ wallId }) => buildWallBodyPolygon(byId.get(wallId)!, solved.get(wallId)!).points)
+    for (const { wallId, endpoint } of partitions) {
+      const wall = byId.get(wallId)!
+      const direction = getEndpointOutwardDirection(wall, endpoint)
+      for (const side of [-1, 1] as const) {
+        const origin = getWallSidePoint(wall, endpoint === 'start' ? 'end' : 'start', side)
+        let hit: ReturnType<typeof raySegmentIntersection> = null
+        for (const body of bodies) {
+          for (let i = 0; i < body.length; i++) {
+            const intersection = raySegmentIntersection(origin, direction, body[i], body[(i + 1) % body.length])
+            if (intersection && (!hit || intersection.distance < hit.distance)) hit = intersection
+          }
+        }
+        solved.get(wallId)![endpoint][side] = hit?.point ?? getWallSidePoint(wall, endpoint, side)
+      }
+    }
+  }
+  return solved
 }
 
 const mountingFacePoints = new WeakMap<Wall[], Map<string, WallBodySidePoints>>()

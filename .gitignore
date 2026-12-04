@@ -22,6 +22,7 @@ dist-ssr
 manufacturer-assets/
 .workspace-data/
 tmp/lighting-lab/
+tmp/habreno-releases/
 
 # Local recovery/export artifacts
 recovered-chrome-localstorage-*/

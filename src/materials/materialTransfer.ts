@@ -19,7 +19,7 @@ export async function prepareLocalMaterialForSave(draft: SurfaceMaterialProduct,
       const response = await fetch(original)
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const embedded = original === preview && preview.startsWith('data:') ? { url: preview, hash: hashes[key] } : undefined
-      const image = await prepareMaterialImage(await response.blob(), maxEdge, embedded)
+      const image = await prepareMaterialImage(await response.blob(), maxEdge, { embedded })
       copy.pbr[key] = image.url
       hashes[key] = image.hash
     } catch {
@@ -32,7 +32,7 @@ export async function prepareLocalMaterialForSave(draft: SurfaceMaterialProduct,
 
 export type PublicMaterialDetails = { name: string; brand: string; collection: string; category: string }
 
-const defaultBrand = 'House Designer'
+const defaultBrand = 'Habreno'
 const collectionName = (value?: string) => value === 'Local library' || value === 'Portal uploads' ? undefined : value
 const matchLabel = (value: string, options: string[]) => {
   const label = normalizeMaterialLabel(value)

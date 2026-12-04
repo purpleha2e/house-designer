@@ -31,12 +31,12 @@ const castingLights = () => evaluate(`(() => {
   })
   return lights
 })()`)
-async function groundBrightness() {
+async function sampleBrightness(x, y, z) {
   await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
   const clip = await evaluate(`(() => {
     const { camera, gl } = perfScene()
     const rect = gl.domElement.getBoundingClientRect()
-    const p = camera.position.clone().set(.2, -.01, -1.5).project(camera)
+    const p = camera.position.clone().set(${x}, ${y}, ${z}).project(camera)
     return { x: Math.round(rect.left + (p.x + 1) * rect.width / 2) - 2,
       y: Math.round(rect.top + (1 - p.y) * rect.height / 2) - 2, width: 5, height: 5, scale: 1 }
   })()`)
@@ -75,6 +75,8 @@ try {
     camera.updateMatrixWorld(true)
     invalidate()
   }`)
+  const groundBrightness = () => sampleBrightness(.2, -.01, -1.5)
+  const wallBrightness = () => sampleBrightness(.4, 1.45, -.125)
   const unshadowed = await groundBrightness()
   await evaluate(`${toggle}.click()`)
   await wait(`(() => {
@@ -87,6 +89,7 @@ try {
   assert.equal(await evaluate(`${toggle}.getAttribute('aria-pressed')`), 'true')
   assert.deepEqual(await castingLights(), ['sun-light'])
   const shadowed = await groundBrightness()
+  const shadedWall = await wallBrightness()
   assert.ok(unshadowed - shadowed > 20, `Expected a visible shadow on the ground (${unshadowed} → ${shadowed}).`)
   await wait(`!!${sunDial}`, 4000)
   const dialPoint = await evaluate(`(() => {
@@ -96,6 +99,9 @@ try {
   await call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, ...dialPoint })
   await wait(`(${sunLight})?.position.z < 0`, 4000)
   assert.ok(await groundBrightness() - shadowed > 20, 'Moving the dial should move the shadow while dragging.')
+  const litWall = await wallBrightness()
+  console.log({ shadedWall, litWall, shadowed, unshadowed })
+  assert.ok(litWall - shadedWall > 30, 'Sunlit white walls should be visibly brighter than the same wall facing away from the sun.')
   await call('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, ...dialPoint })
 
   const door = "perfScene().scene.getObjectByName('model-transform-folding-door')"

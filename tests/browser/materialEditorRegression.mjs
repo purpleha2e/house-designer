@@ -91,11 +91,29 @@ try {
       const canvas=document.createElement('canvas');canvas.width=${label === 'Roughness' ? 80 : 4096};canvas.height=${label === 'Roughness' ? 160 : 128};
       const c=canvas.getContext('2d');c.fillStyle=${JSON.stringify(label === 'Normal' ? '#8080ff' : '#b86435')};c.fillRect(0,0,4096,128);
       c.fillStyle='#999999';c.fillRect(0,60,4096,8);
+      if (${label === 'Normal'}) {
+        // A diagonal corrugation encoded in DirectX: both tangent components
+        // have the same sign when moving across the image down and to the right.
+        const patch=c.createImageData(64,64)
+        for(let y=0;y<64;y++) for(let x=0;x<64;x++){
+          const slope=Math.sin((x+y)*Math.PI/32), length=Math.hypot(slope,slope,1)
+          const rg=127.5*(1+slope/length)
+          patch.data.set([rg,rg,127.5*(1+1/length),255],4*(y*64+x))
+        }
+        for(let y=0;y<canvas.height;y+=64) for(let x=0;x<canvas.width;x+=64) c.putImageData(patch,x,y)
+      }
       const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
       const transfer=new DataTransfer();transfer.items.add(new File([blob],'sample.png',{type:'image/png'}));
       const input=document.querySelector('input[aria-label="${label} map"]');input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));
     })()`)
     await wait(`!!document.querySelector('img[alt="${label} map"]')&&!document.querySelector('button.material-save').disabled`, `${label} prepared off-thread`)
+    if (label === 'Normal') {
+      assert.match(await evaluate("document.querySelector('.material-editor-status').textContent"), /pixel pattern suggests DirectX/)
+      const flip = "[...document.querySelectorAll('label')].find(l => l.textContent.includes('Flip normal green channel')).querySelector('input')"
+      assert.equal(await evaluate(`(${flip}).checked`), true)
+      await evaluate(`(${flip}).click()`)
+      assert.equal(await evaluate(`(${flip}).checked`), false)
+    }
   }
   const invertRoughness = `Array.from(document.querySelectorAll('label')).find(label => label.textContent.trim() === 'Invert roughness map').querySelector('input')`
   const roughnessSample = `(() => {
@@ -117,9 +135,12 @@ try {
   await setInput('input[aria-label="Normal strength"]', '1.5')
   await click('Save')
   await wait(`!!window.materialEditorSaved`, 'device save and local library copy')
+  const savedIndicator = "document.querySelector('.material-editor-actions .material-saved[role=status]')"
+  await wait(`${savedIndicator}?.textContent.trim() === '✓ Saved' && !document.querySelector('.material-editor-actions button')`, 'local save confirmation replaces the actions')
   let saved = await evaluate('window.materialEditorSaved')
   assert.equal(saved.productName, 'Local brick sample')
   assert.equal(saved.pbr.normalStrength, 1.5)
+  assert.equal(saved.pbr.normalFlipY, false, 'manual choice survives saving after automatic detection')
   assert.equal(saved.pbr.metalness, 1)
   assert.equal(saved.pbr.roughness, 1)
   assert.equal(saved.pbr.roughnessInvert, true)
@@ -191,8 +212,12 @@ try {
   assert.ok(await evaluate(`!!document.querySelector('.material-tree-item[aria-pressed="true"]')`), 'material search retains the folder hierarchy')
   await setInput('.material-tree input[type="search"]', '')
   await evaluate(`window.showSaveFilePicker=async options=>{window.nativeSaveOptions=options;return {createWritable:async()=>({write:async text=>{window.nativeSavedMaterial=text},close:async()=>{window.nativeSaveClosed=true}})}}`)
+  await evaluate(`document.querySelector('.material-editor-form').dispatchEvent(new KeyboardEvent('keydown', {key:'s',ctrlKey:true,bubbles:true,cancelable:true}))`)
+  assert.equal(await evaluate('window.nativeSaveOptions'), undefined)
+  await setInput('input[aria-label="Roughness"]', '.9')
+  await setInput('input[aria-label="Roughness"]', '1')
   await click('Save')
-  await wait(`window.nativeSaveClosed&&!document.querySelector('.material-save').disabled`, 'native save stream closed')
+  await wait(`window.nativeSaveClosed && !!${savedIndicator}`, 'native save stream closed and confirmed')
   assert.deepEqual(JSON.parse(await evaluate('window.nativeSavedMaterial')), await evaluate('window.materialEditorSaved'))
   await setInput('input[aria-label="Roughness"]', '.4')
   await evaluate(`window.showSaveFilePicker=async()=>{throw new DOMException('Cancelled','AbortError')}`)
@@ -320,15 +345,24 @@ try {
       const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
       if (path === '/api/portal/catalog') return Promise.resolve(Response.json({ manufacturers: [], materialCatalogue }));
       if (path === '/api/portal/material-catalogue' && options?.method === 'PATCH') {
-        if (options.headers.get('authorization') !== 'Bearer test-admin') return Promise.resolve(new Response(null, { status: 403 }));
+        const token = options.headers.get('authorization');
+        if (window.expiredFolderSession && token === 'Bearer test-admin') return Promise.resolve(Response.json({ error: 'Not signed in' }, { status: 401 }));
+        if (!['Bearer test-admin', 'Bearer renewed-admin'].includes(token)) return Promise.resolve(new Response(null, { status: 403 }));
         const change = JSON.parse(options.body);
+        if (change.action === 'create-folder') {
+          materialCatalogue.folders.push(change.path);
+          window.createdCatalogueFolder = change.path;
+          return Promise.resolve(Response.json({ materialCatalogue }));
+        }
         const entry = materialCatalogue.entries[change.id] ??= {};
         if (change.action === 'move-material') entry.folder = change.folder;
         else if (change.action === 'set-removed') entry.removed = change.removed;
         window.lastCatalogueChange = change;
         return Promise.resolve(Response.json({ materialCatalogue }));
       }
-      if (path === '/api/portal/session') return Promise.resolve(Response.json({ user: { role: 'admin' }, manufacturer: null }));
+      if (path === '/api/portal/login') return Promise.resolve(Response.json({ token: 'renewed-admin', user: { role: 'admin' }, manufacturer: null }));
+      if (path === '/api/portal/session') return Promise.resolve(window.portalRestarted || (window.expiredFolderSession && options.headers.get('authorization') === 'Bearer test-admin')
+        ? Response.json({ error: 'Not signed in' }, { status: 401 }) : Response.json({ user: { role: 'admin' }, manufacturer: null }));
       if (path.startsWith('/api/portal/materials/') && options?.method === 'PATCH') {
         window.editedMaterialId = decodeURIComponent(path.split('/').pop());
         const material = ${JSON.stringify(bundled)};
@@ -402,9 +436,9 @@ try {
   assert.equal(await evaluate(`${saveButton}.matches(':hover')`), true)
   assert.equal(await evaluate(`getComputedStyle(${saveButton}).cursor`), 'wait')
   await evaluate('window.completeMaterialSave()')
-  await wait(`document.querySelector('.material-editor-status').textContent.includes('Saved changes')`, 'public edit saved')
-  assert.equal(await evaluate(`${saveButton}.disabled`), true)
-  assert.equal(await evaluate(`getComputedStyle(${saveButton}).cursor`), 'default')
+  await wait(`${savedIndicator}?.textContent.trim() === '✓ Saved'`, 'public edit saved')
+  assert.equal(await evaluate(`!!document.querySelector('.material-editor-actions button')`), false)
+  assert.equal(await evaluate(`document.querySelector('.material-editor-status').textContent`), '')
   assert.equal(await evaluate('window.editedMaterialId'), bundled.id)
   await setInput('input[aria-label="Roughness"]', '.51')
   assert.equal(await evaluate(`${saveButton}.disabled`), false)
@@ -427,6 +461,23 @@ try {
   await setInput('input[aria-label="Search materials"]', bundled.productName)
   await evaluate(`(${rowAction('Edit')}).click()`)
   assert.equal(await evaluate(`document.querySelector('input[aria-label="Roughness"]:enabled').value`), '0.37')
+  await evaluate(`document.querySelector('button[aria-label="Folder: Catalogue"]').click(); window.expiredFolderSession=true`)
+  await click('+ New folder')
+  await setInput('.material-folder-create input', 'Ground')
+  await click('Create folder')
+  await wait(`!localStorage.getItem('houseDesignerAssetPortalToken') && document.querySelector('.material-folder-create button[type="submit"]').disabled`, 'rejected folder request clears the shared catalogue sign-in')
+  await click('Sign in again')
+  await setInput('.portal-account-dialog input[name="email"]', 'admin@example.invalid')
+  await setInput('.portal-account-dialog input[name="password"]', 'test-password')
+  await click('Sign in')
+  await wait(`!document.querySelector('.portal-account-dialog') && !document.querySelector('.material-folder-create button[type="submit"]').disabled`, 'folder creation is available after signing back in')
+  assert.equal(await evaluate(`document.querySelector('.material-folder-create input').value`), 'Ground')
+  await click('Create folder')
+  await wait(`window.createdCatalogueFolder === 'Ground'`, 'catalogue folder created with the renewed session')
+  await click('Back to designer')
+  await evaluate(`window.portalRestarted=true; document.querySelector('${projectMenu}').click()`)
+  await click('Catalogue account')
+  await wait(`!!document.querySelector('.portal-account-dialog input[name="password"]') && !localStorage.getItem('houseDesignerAssetPortalToken')`, 'opening the account rechecks the session after a portal restart')
   await call('Page.removeScriptToEvaluateOnNewDocument', { identifier })
   await evaluate(`localStorage.removeItem('houseDesignerAssetPortalToken')`)
   if (process.env.MATERIAL_EDITOR_APP_URL) {

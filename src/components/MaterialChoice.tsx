@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { MaterialTextureTransform, SurfaceMaterialProduct } from '../types'
 import { MIN_OBJECT_TEXTURE_SCALE, normalizeTextureRotation } from '../modelMaterialOverrides'
 import { useMaterialFolders } from '../materials/useMaterialFolders'
+import { surfaceMaterialsById } from '../materials/materialCatalog'
 import { MaterialLibraryTree, MaterialSwatch } from './MaterialLibraryTree'
 
 function MaterialChooser({ label, value, materials, originalLabel, onChoose, onClose }: {
@@ -40,10 +41,11 @@ export function MaterialChoice({ label, value, materials, original, onChange, te
   onTextureChange?: (field: keyof MaterialTextureTransform, value: number) => void
 }) {
   const [open, setOpen] = useState(false)
-  const originalMaterial = materials.find(material => material.id === original?.materialId)
-  const material = value ? materials.find(material => material.id === value) : originalMaterial
+  const resolveFinish = (id?: string) => id ? materials.find(material => material.id === id) ?? surfaceMaterialsById.get(id) : undefined
+  const originalMaterial = resolveFinish(original?.materialId)
+  const material = value ? resolveFinish(value) : originalMaterial
   const originalLabel = originalMaterial?.productName ?? original?.label ?? (original?.color ? `Original · ${original.color}` : 'Original model material')
-  const name = material?.productName ?? (value ? 'Unavailable material' : originalLabel)
+  const name = material?.productName ?? (!value || value === original?.materialId ? originalLabel : 'Unavailable material')
   const pbr = material?.pbr
   const textured = pbr?.baseColorTextureUrl || pbr?.normalTextureUrl || pbr?.roughnessTextureUrl ||
     pbr?.metalnessTextureUrl || pbr?.ambientOcclusionTextureUrl

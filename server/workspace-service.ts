@@ -7,7 +7,7 @@ import { createOpenAiAssistant, validAssistantInput, type ServerAssistantProvide
 import { parseAgentRequest } from './design-agent-input.ts'
 import { agentSettingsFromEnvironment, streamDesignAgent, type AgentSettings } from './design-agent-service.ts'
 import { createFloorPlanTracer, validatedFloorPlanImage, type FloorPlanTracer } from './floor-plan-trace.ts'
-import { floorPlanTraceTiming } from '../src/assistant/floorPlanTrace.ts'
+import { floorPlanTraceTiming, isFloorPlanReference } from '../src/assistant/floorPlanTrace.ts'
 
 const prefix = '/api/workspace'
 const cookieName = 'hd_workspace_session'
@@ -63,7 +63,7 @@ function validateUpload(url: URL, contents: Buffer) {
   } else if (kind === 'project') {
     const project = parseJson(contents)
     if (!Array.isArray(project.floors) || !project.floors.length || !project.floors.every(floor =>
-      floor && typeof floor.id === 'string' && Array.isArray(floor.walls))) throw new WorkspaceError(400, 'Choose a saved House Designer project.')
+      floor && typeof floor.id === 'string' && Array.isArray(floor.walls))) throw new WorkspaceError(400, 'Choose a saved Habreno project.')
   } else if (kind === 'object') {
     if (contents.length < 20 || contents.readUInt32LE(0) !== 0x46546c67 || contents.readUInt32LE(4) !== 2 ||
       contents.readUInt32LE(8) !== contents.length) throw new WorkspaceError(400, 'Choose a GLB version 2 object file.')
@@ -109,7 +109,10 @@ export async function createWorkspaceService({ directory, quotaBytes, maxUploadB
         response.once('close', disconnect)
         let heartbeat: ReturnType<typeof setInterval> | undefined
         try {
-          const image = await validatedFloorPlanImage(parseJson(await body(request, 3_000_000)))
+          const input = parseJson(await body(request, 3_025_000))
+          const reference = input.reference
+          if (reference !== undefined && !isFloorPlanReference(reference)) throw new WorkspaceError(400, 'Invalid lower-floor reference.')
+          const image = await validatedFloorPlanImage(input)
           if (!image) throw new WorkspaceError(400, 'Choose a valid floor plan image.')
           if (controller.signal.aborted) return
           if (request.headers.accept?.includes('application/x-ndjson')) {
@@ -119,7 +122,7 @@ export async function createWorkspaceService({ directory, quotaBytes, maxUploadB
               if (!response.destroyed && !response.writableNeedDrain) response.write('{"type":"heartbeat"}\n')
             }, floorPlanTraceTiming.heartbeat)
           }
-          const trace = await traceFloorPlan(image, controller.signal)
+          const trace = await traceFloorPlan(image, controller.signal, reference)
           if (controller.signal.aborted) return
           if (response.headersSent) response.end(`${JSON.stringify({ type: 'result', trace })}\n`)
           else json(response, 200, trace)

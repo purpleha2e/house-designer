@@ -1,5 +1,5 @@
 {
-  "name": "house-designer",
+  "name": "habreno",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -13,6 +13,7 @@
     "test:workspace": "node --test --test-isolation=none --experimental-strip-types tests/workspaceService.test.ts",
     "test:workspace:browser": "node --experimental-strip-types tests/browser/workspaceRegression.mjs",
     "build": "tsc -b && vite build",
+    "build:test-site": "tsc -b && node --experimental-strip-types scripts/build-test-editor.mjs",
     "build:viewer": "tsc -b && node --experimental-strip-types scripts/build-viewer.mjs",
     "publish:colin": "node scripts/publish-colin.mjs",
     "dev:viewer": "node --experimental-strip-types scripts/build-viewer.mjs --serve",

@@ -18,6 +18,12 @@ const serverProxy = {
   '/manufacturer-assets': assetPortalTarget,
 }
 
+const localHttps = useHttps
+  ? existsSync(localPfx)
+    ? { pfx: readFileSync(localPfx) }
+    : { cert: readFileSync(localCert), key: readFileSync(localKey) }
+  : undefined
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), bundledModelMaterials(resolve(import.meta.dirname, 'src/models/assets'))],
@@ -26,30 +32,10 @@ export default defineConfig({
       input: { main: resolve(import.meta.dirname, 'index.html'), lightingLab: resolve(import.meta.dirname, 'lighting-lab/index.html') },
     },
   },
-  preview: useHttps
-    ? {
-        https: existsSync(localPfx)
-          ? { pfx: readFileSync(localPfx) }
-          : {
-              cert: readFileSync(localCert),
-              key: readFileSync(localKey),
-            },
-        proxy: serverProxy,
-      }
-    : {
-        proxy: serverProxy,
-      },
-  server: useHttps
-    ? {
-        https: existsSync(localPfx)
-          ? { pfx: readFileSync(localPfx) }
-          : {
-              cert: readFileSync(localCert),
-              key: readFileSync(localKey),
-            },
-        proxy: serverProxy,
-      }
-    : {
-        proxy: serverProxy,
-      },
+  preview: { https: localHttps, proxy: serverProxy },
+  server: {
+    https: localHttps,
+    proxy: serverProxy,
+    watch: { ignored: ['**/.tmp-*'] },
+  },
 })

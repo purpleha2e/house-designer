@@ -3,25 +3,52 @@ import { clipSolidPolygon, intersectSolid, prismSolid, solidBoundaryFaces, subtr
 import type { DormerStructuralAssembly } from './dormerPlacement.ts'
 import { getRoofThickness } from './roofThickness.ts'
 
+type UvScale = readonly [number, number, number]
+
 function geometry(faces: SolidFace[], materialIndex?: (face: SolidFace) => number,
-  roofUv?: (x: number, y: number, z: number) => number[]) {
+  roofUv?: (x: number, y: number, z: number) => number[], uvScales?: readonly (UvScale | undefined)[]) {
   const positions: number[] = [], uvs: number[] = []
   const result = new BufferGeometry()
   // Keep each material contiguous so the closed wall solid uses two draw calls.
   const orderedFaces = materialIndex ? [...faces].sort((a, b) => materialIndex(a) - materialIndex(b)) : faces
+  // Boolean cuts split a cheek or front into several polygons around a window.
+  // All pieces on the same wall plane start at the same bottom corner.
+  const gridCorners = new Map<string, [number, number]>()
+  const planeKey = (face: SolidFace) => face.plane.map(value => Math.round(value * 1e6)).join(':')
+  if (uvScales) for (const face of faces) {
+    if (Math.abs(face.plane[1]) > 1e-6 || !uvScales[materialIndex?.(face) ?? 0]) continue
+    const key = planeKey(face)
+    const cheek = Math.abs(face.plane[0]) > Math.abs(face.plane[2])
+    for (const [x, y, z] of face.points) {
+      const u = cheek ? z : x
+      const corner = gridCorners.get(key)
+      if (!corner || y < corner[1] - 1e-6 || (Math.abs(y - corner[1]) < 1e-6 && u < corner[0])) {
+        gridCorners.set(key, [u, y])
+      }
+    }
+  }
   for (const face of orderedFaces) {
     const start = positions.length / 3
     const normal = face.plane.slice(0, 3).map(Math.abs)
+    const index = materialIndex?.(face) ?? 0
+    const scale = uvScales?.[index]
+    const corner = scale && gridCorners.get(planeKey(face))
     for (let i = 1; i + 1 < face.points.length; i++) {
       for (const [x, y, z] of [face.points[0], face.points[i], face.points[i + 1]]) {
         positions.push(x, y, z)
         // Project onto each face's dominant plane, so cheek textures have area.
-        uvs.push(...(roofUv ? roofUv(x, y, z) : normal[1] >= Math.max(normal[0], normal[2]) ? [x, z]
-          : normal[0] > normal[2] ? [z, y] : [x, y]))
+        const u = x * (scale?.[0] ?? 1), v = y * (scale?.[1] ?? 1), w = z * (scale?.[2] ?? 1)
+        if (scale && face.plane[1] < -.99) {
+          uvs.push(.5, .5)
+        } else if (corner && scale) {
+          const cheek = normal[0] > normal[2]
+          uvs.push(((cheek ? z : x) - corner[0]) * (cheek ? scale[2] : scale[0]), (y - corner[1]) * scale[1])
+        } else uvs.push(...(roofUv ? roofUv(x, y, z) : normal[1] >= Math.max(normal[0], normal[2]) ? [u, w]
+          : normal[0] > normal[2] ? [w, v] : [u, v]))
       }
     }
     if (materialIndex) {
-      const index = materialIndex(face), count = positions.length / 3 - start
+      const count = positions.length / 3 - start
       const previous = result.groups.at(-1)
       if (previous?.materialIndex === index) previous.count += count
       else result.addGroup(start, count, index)
@@ -53,6 +80,7 @@ export function createDormerGeometries(
   depthScale = 1,
   roomPlanes: SolidPlane[] = [],
   wallJunctionSolids: SolidPlane[][] = [],
+  wallUvScales?: readonly (UvScale | undefined)[],
 ) {
   const { wallBaseY, wallHeight, roofHalfWidth, roofRise, depth } = assembly
   const halfWidth = Math.abs(assembly.walls[0].start.x)
@@ -138,7 +166,7 @@ export function createDormerGeometries(
       const exterior = face.points.every(p => Math.abs(p[2] - halfWall) < 1e-6) ||
         [-1, 1].some(side => face.points.every(p => Math.abs(p[0] - side * (halfWidth + halfWall)) < 1e-6))
       return exterior ? 0 : 1
-    }),
+    }, undefined, wallUvScales),
     top: geometry(faces.filter(face => face.tag === 'top'), undefined, roofUv),
     underside: geometry(interiorUnderside, undefined, roofUv),
     shell: geometry(faces.filter(face => face.tag === 'shell')),

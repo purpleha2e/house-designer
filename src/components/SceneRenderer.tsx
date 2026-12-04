@@ -19,7 +19,7 @@ import { MODELLING_IDLE_DRAW_INTERVAL_MS, ModellingViewportPerformance } from '.
 
 /** Own the display draw so asset/shader preparation cannot trigger synchronous
  * first-use compilation, and static display frames do not compete with GI. */
-export function SceneRenderer({ blocked, geometryPending, contentRevision = '', offscreen, composer, editing, wireframe, selectionRevision, opaquePending, onOpaqueReady, lightingStarted, onLightingReady, onSceneReady, staticScene = false, modellingDisplay = false, limitIdleDraws = false, designMode = false }: {
+export function SceneRenderer({ blocked, geometryPending, contentRevision = '', offscreen, composer, editing, wireframe, selectionRevision, opaquePending, onOpaqueReady, lightingStarted, onLightingReady, onSceneReady, requirePreparedFrame = false, staticScene = false, modellingDisplay = false, limitIdleDraws = false, designMode = false }: {
   blocked: boolean; offscreen: boolean; composer: RefObject<EffectComposer | null>
   editing: boolean; wireframe: boolean; geometryPending: boolean
   selectionRevision: string; opaquePending: boolean; onOpaqueReady: () => void
@@ -30,6 +30,7 @@ export function SceneRenderer({ blocked, geometryPending, contentRevision = '', 
   designMode?: boolean
   contentRevision?: string
   onSceneReady?: () => void
+  requirePreparedFrame?: boolean
 }) {
   const presentedCallback = useRef<(() => void) | undefined>(undefined)
   const fullFramePresented = useRef(false)
@@ -317,7 +318,7 @@ export function SceneRenderer({ blocked, geometryPending, contentRevision = '', 
       finally { gl.shadowMap.enabled = shadows }
       scene.userData.progressiveStartup ??= { startedAtMs: startedAt.current, phase: 'geometry', frames: 0 }
       scene.userData.progressiveStartup.geometryReadyMs ??= performance.now() - startedAt.current
-      if (!geometryPending && !workerPending && onSceneReady !== presentedCallback.current) {
+      if (!requirePreparedFrame && !geometryPending && !workerPending && onSceneReady !== presentedCallback.current) {
         presentedCallback.current = onSceneReady; onSceneReady?.()
       }
       return

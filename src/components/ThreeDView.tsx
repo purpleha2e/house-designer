@@ -1,3 +1,4 @@
+import { useEditorSettings, type EditorSettings } from '../editorSettings'
 import { carveRoofInfillByRooms, createRoofInfillGeometry, getRoofInfillWallRole } from '../roofInfillGeometry'
 import { roofSurfaceHighlightMaterialParameters } from '../roofSelection'
 import { wallSelectionMaterialParameters } from '../viewportSelection'
@@ -57,7 +58,8 @@ import { ROOM_EXPOSURE_STORAGE } from '../roomExposure'
 import {EDITOR_LIGHTING_VIEWS,editorLightingDisplay,editorLightingOverrides,type EditorLightingView} from '../editorViewLighting'
 import { initialViewportLightingModel, normalizeViewportLightingModel, type ViewportLightingModel } from '../viewportLightingModel'
 import { publishViewportLightingMode, recordViewportLightingWork } from '../viewportLightingWork'
-import { DesignLighting, designKeyLight } from './DesignLighting'
+import { DesignLighting, designSunLight } from './DesignLighting'
+import { SkyboxBackground } from './SkyboxBackground'
 import { openHouseLightingLab } from '../lightingLab/houseBridge'
 import type { EffectComposer as EffectComposerImpl } from 'postprocessing'
 import { SceneRenderer } from './SceneRenderer'
@@ -79,6 +81,10 @@ import { INDIRECT_MAX_LOCAL_LIGHTS } from '../indirectLighting'
 import { createIndirectLiveInput, type IndirectLiveInput } from '../indirectLiveInput'
 import { createLocalLightControl, type LocalLightControl } from '../localLightControl'
 import { getSharedSurfaceKtx2Loader as getSharedKtx2Loader } from '../materials/surfaceKtx2Loader'
+import { getCanonicalWallUvDistance, getWallGridOriginU } from '../wallEngine/wallUv'
+import { defaultFloorFinishId } from '../materials/defaultFloorFinishes'
+import { getTextureTileRepeat } from '../materials/textureTileSize'
+import { getDefaultWallGridTexture } from '../materials/defaultWallGrid'
 import { invertRoughnessTexture } from '../materials/invertRoughnessTexture'
 import { PbrEnvironmentProvider } from './PbrEnvironment'
 import { IndirectLighting } from './IndirectLighting'
@@ -92,7 +98,7 @@ import { formatIndirectLightingEngineStatus, formatIndirectLightingProgress, for
 import { formatFastGIProgress } from '../fastGIProgress'
 import { formatViewerStatus } from '../viewer/viewerStatus'
 import { DIFFUSE_PROBE_RESOLUTIONS, normalizeDiffuseProbeResolution, type DiffuseProbeResolution } from '../indirectProbeResolution'
-import { validIndirectLightingSettings, type IndirectLightingSettings, type SavedIndirectLighting } from '../indirectLightingPersistence'
+import { indirectProjectAssets, validIndirectLightingSettings, type IndirectLightingSettings, type SavedIndirectLighting } from '../indirectLightingPersistence'
 import { PbrEnvironmentContext } from '../pbrEnvironmentContext'
 import { applyWindowFrameFinish } from '../windowFrameMaterial'
 import { XRControllerModelFactory } from 'three/examples/jsm/webxr/XRControllerModelFactory.js'
@@ -1760,7 +1766,7 @@ function SunLight({
       Math.max(0.8, Math.sin(direction.elevation) * (design ? horizontalDistance : verticalDistance)),
       sceneBounds.centerZ + Math.sin(direction.azimuth) * radius,
     )
-    const appearance = design ? designKeyLight : daylightSunAppearance(direction.elevation, skyMode)
+    const appearance = design ? designSunLight : daylightSunAppearance(direction.elevation, skyMode)
     light.color.set(appearance.color)
     light.intensity = enabled ? appearance.intensity * (design ? 1 : strength) : 0
     light.userData.daylightElevation = direction.elevation
@@ -1801,7 +1807,7 @@ function SunLight({
   )
 }
 
-function ExternalWallMaterial({
+function DefaultWallMaterial({
   attach,
   openingPreview = false,
   wallShadowReceiver = false,
@@ -1829,7 +1835,7 @@ function ExternalWallMaterial({
     <meshStandardMaterial
       ref={materialRef}
       attach={attach}
-      color="#94a3b8"
+      map={getDefaultWallGridTexture()}
       roughness={0.82}
       shadowSide={shadowSide}
       side={side}
@@ -1952,21 +1958,6 @@ function getWallPointAtDistance(wall: Wall, distanceAlongWall: number) {
   }
 }
 
-function getWallNormal(wall: Wall) {
-  const dx = wall.end.x - wall.start.x
-  const dy = wall.end.y - wall.start.y
-  const wallLength = Math.hypot(dx, dy)
-
-  if (wallLength === 0) {
-    return { x: 0, y: 1 }
-  }
-
-  return {
-    x: -dy / wallLength,
-    y: dx / wallLength,
-  }
-}
-
 function getVisibleRoomSignatures(
   currentRoomSignature: string | null,
   rooms: DetectedRoom[],
@@ -2011,36 +2002,6 @@ function modelIsInVisibleRooms(
   return !room || visibleRoomSignatures.has(room.signature)
 }
 
-function wallTouchesVisibleRoom(
-  wall: Wall,
-  rooms: DetectedRoom[],
-  visibleRoomSignatures: ReadonlySet<string> | null | undefined,
-) {
-  if (!visibleRoomSignatures) {
-    return true
-  }
-
-  const midpoint = {
-    x: (wall.start.x + wall.end.x) / 2,
-    y: (wall.start.y + wall.end.y) / 2,
-  }
-  const normal = getWallNormal(wall)
-  const sampleOffset = wall.thickness / 2 + 0.08
-  const sampledRooms = [
-    getRoomContainingPoint(rooms, {
-      x: midpoint.x + normal.x * sampleOffset,
-      y: midpoint.y + normal.y * sampleOffset,
-    }),
-    getRoomContainingPoint(rooms, {
-      x: midpoint.x - normal.x * sampleOffset,
-      y: midpoint.y - normal.y * sampleOffset,
-    }),
-  ]
-
-  return sampledRooms.some(
-    (room) => !room || visibleRoomSignatures.has(room.signature),
-  )
-}
 
 function getRenderedWallLocalPoint(
   { wall, startExtension }: RenderedWall,
@@ -2248,6 +2209,7 @@ function createWallSegmentGeometry({
   centerZ,
   rotationY,
   segment,
+  assignedFinishSlots,
   verticalUvOffset,
   wallTopMaterialSlot,
   wallHeight,
@@ -2256,6 +2218,7 @@ function createWallSegmentGeometry({
   centerX: number
   centerZ: number
   rotationY: number
+  assignedFinishSlots: boolean[]
   segment: WallRenderSegment
   verticalUvOffset: number
   wallTopMaterialSlot: 0 | 1 | 2
@@ -2289,7 +2252,9 @@ function createWallSegmentGeometry({
     indices.forEach((cornerIndex) => {
       positions.push(...corners[cornerIndex])
       normals.push(...normal)
-      uvs.push(...uvCorners[cornerIndex])
+      const [u, v] = uvCorners[cornerIndex]
+      if (!assignedFinishSlots[materialSlot] && normal[1] > 0.99) uvs.push(0.5, 0.5)
+      else uvs.push(u, normal[1] === 0 && !assignedFinishSlots[materialSlot] ? v - verticalUvOffset : v)
     })
     geometry.addGroup(startVertex, 6, materialSlot)
   }
@@ -2564,6 +2529,18 @@ function WallSegmentMesh({
       sideTwoAssignment &&
       wallMaterialAssignmentsMatch(sideOneAssignment, sideTwoAssignment),
   )
+  const sideOneMaterial = sideOneAssignment
+    ? surfaceMaterialsById.get(sideOneAssignment.materialId)
+    : null
+  const sideTwoMaterial = sideTwoAssignment
+    ? surfaceMaterialsById.get(sideTwoAssignment.materialId)
+    : null
+  const leftCapMaterial = leftCapAssignment
+    ? surfaceMaterialsById.get(leftCapAssignment.materialId)
+    : null
+  const rightCapMaterial = rightCapAssignment
+    ? surfaceMaterialsById.get(rightCapAssignment.materialId)
+    : null
   const wallTopMaterialSlot = sideAssignmentsMatch ? 1 : 0
   const geometry = useMemo(
     () =>
@@ -2572,6 +2549,7 @@ function WallSegmentMesh({
         centerZ,
         rotationY,
         segment,
+        assignedFinishSlots: [false, !!sideOneMaterial, !!sideTwoMaterial, !!leftCapMaterial, !!rightCapMaterial],
         verticalUvOffset,
         wallTopMaterialSlot,
         wallHeight,
@@ -2585,6 +2563,7 @@ function WallSegmentMesh({
       verticalUvOffset,
       wallHeight,
       wallThickness,
+      sideOneMaterial, sideTwoMaterial, leftCapMaterial, rightCapMaterial,
       wallTopMaterialSlot,
     ],
   )
@@ -2649,24 +2628,8 @@ function WallSegmentMesh({
     })
   }, [floorId, onRegisterPickTarget, pickGroupTargets])
 
-  const sideOneMaterial = sideOneAssignment
-    ? surfaceMaterialsById.get(sideOneAssignment.materialId)
-    : null
-  const sideTwoMaterial = sideTwoAssignment
-    ? surfaceMaterialsById.get(sideTwoAssignment.materialId)
-    : null
-  const leftCapMaterial = leftCapAssignment
-    ? surfaceMaterialsById.get(leftCapAssignment.materialId)
-    : null
-  const rightCapMaterial = rightCapAssignment
-    ? surfaceMaterialsById.get(rightCapAssignment.materialId)
-    : null
   const renderBaseMaterial = (attach: string) =>
-    wallKind === 'external' ? (
-      <ExternalWallMaterial attach={attach} wireframe={wireframe} />
-    ) : (
-      <InternalWallMaterial attach={attach} wireframe={wireframe} />
-    )
+    <DefaultWallMaterial attach={attach} wireframe={wireframe} />
   const renderSurfaceMaterial = (
     attach: string,
     assignment: SurfaceMaterialAssignment | undefined,
@@ -2759,43 +2722,6 @@ function WallSegmentMesh({
   )
 }
 
-function InternalWallMaterial({
-  attach,
-  openingPreview = false,
-  wallShadowReceiver = false,
-  shadowSide = FrontSide,
-  side = FrontSide,
-  wireframe,
-}: {
-  attach?: string
-  openingPreview?: boolean
-  wallShadowReceiver?: boolean
-  shadowSide?: Side
-  side?: Side
-  wireframe: boolean
-}) {
-  const shader = useMemo(() => wallShadowReceiver ? withWallShadowReceiver() : {}, [wallShadowReceiver])
-  const materialRef = useRef<MeshStandardMaterial>(null)
-  const scene = useThree(state => state.scene)
-  useLayoutEffect(() => {
-    if (!materialRef.current) return
-    updateSurfaceMaterialShader(materialRef.current, shader)
-    if (openingPreview) applyWallOpeningPreviewShader(materialRef.current, scene)
-    materialRef.current.needsUpdate = true
-  }, [openingPreview, scene, shader])
-  return (
-    <meshStandardMaterial
-      ref={materialRef}
-      attach={attach}
-      color="#cbd5e1"
-      roughness={0.72}
-      shadowSide={shadowSide}
-      side={side}
-      wireframe={wireframe}
-    />
-  )
-}
-
 const DormerRoomClipContext = createContext<ReadonlyMap<string, SolidPlane[]>>(new Map())
 const DormerWallJunctionContext = createContext<ReadonlyMap<string, SolidPlane[][]>>(new Map())
 const DormerWallContactsContext = createContext<ReadonlyMap<string, DormerWallContact[]>>(new Map())
@@ -2806,6 +2732,15 @@ const StairWallCutContext = createContext<ReadonlyMap<string, StairWallCutFace[]
 const RoofGableContext = createContext<RoofGable[]>([])
 const GableClipContext = createContext(new Map<string, { gableWallIds: string[]; gableCeilingFaces: [number,number,number][][] }>())
 const BuildingRoomCutsContext = createContext<RoomRoofCut[]>([])
+
+// Store worker results with the assembly that owns them. The two visibility
+// modes can remount a floor without rebuilding its render and pick buffers.
+type CompleteWallPreparation = Awaited<ReturnType<typeof prepareWallFacesForRoofsInWorker>> & {
+  rendering: Awaited<ReturnType<typeof prepareWallRenderingInWorker>>
+}
+const fullStoreyWallCache = new WeakMap<StoreyGeometry, {
+  input: string; clip: string; finish: string; facesKey: string; result: CompleteWallPreparation
+}>()
 
 const WallEngineWallMeshes = memo(function WallEngineWallMeshes({
   authoredWalls,
@@ -2936,9 +2871,6 @@ const WallEngineWallMeshes = memo(function WallEngineWallMeshes({
       walls,
       wallFaces: stableUncutFaces,
     }), [elevation, floorId, rooms, wallClippingRoofs, walls, stableUncutFaces, roofFootprints, gableClipData, clipToInheritedRoofs, gables, stairSoffits])
-  const [{ faces, pickPayload }, setPreparedWalls] = useState(() => ({
-    faces: [] as WallEngineFace[], pickPayload: buildWallBufferGeometryPayload([], { floorId, groupBy: 'face' }),
-  }))
   const clippedInput = useRef<typeof stableRoofClipOptions | undefined>(undefined)
   const renderedSource = useRef<{ faces: WallEngineFace[]; key: string } | undefined>(undefined)
   const availableMaterialKey = JSON.stringify([...new Set(surfaceAssignments.map(a => a.materialId).filter(id => surfaceMaterialsById.has(id)))].sort()
@@ -2959,7 +2891,20 @@ const WallEngineWallMeshes = memo(function WallEngineWallMeshes({
   // should not restart a job, while a new face array must be used immediately.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const stableRoofClipOptions = useMemo(() => roofClipOptions, [roofClipKey, stableUncutFaces])
+  const entry = storeyGeometry && !onlyStoreyBoundary ? fullStoreyWallCache.get(storeyGeometry) : undefined
+  const cached = entry && entry.input === wallInputKey && entry.clip === roofClipKey &&
+    entry.finish === wallFinishKey && entry.facesKey === uncutFacesKey ? entry.result : undefined
+  const [{ faces, pickPayload }, setPreparedWalls] = useState(() => cached ?? ({
+    faces: [] as WallEngineFace[], pickPayload: buildWallBufferGeometryPayload([], { floorId, groupBy: 'face' }),
+  }))
   useLayoutEffect(() => {
+    if (cached) {
+      clippedInput.current = stableRoofClipOptions
+      renderedSource.current = { faces: cached.faces, key: wallFinishKey }
+      setPreparedWalls(cached)
+      setWallRendering({ ...cached.rendering, preparedWalls: authoredWalls })
+      return
+    }
     const controller = new AbortController()
     const startedAt = performance.now()
     emitEngineActivity({ message: 'Updating wall / roof geometry in background...', minimumVisibleMs: 700 })
@@ -2974,6 +2919,10 @@ const WallEngineWallMeshes = memo(function WallEngineWallMeshes({
         clippedInput.current = stableRoofClipOptions
         setPreparedWalls(prepared)
         if (prepared.rendering) {
+          if (storeyGeometry && !onlyStoreyBoundary) fullStoreyWallCache.set(storeyGeometry, {
+            input: wallInputKey, clip: roofClipKey, finish: wallFinishKey, facesKey: uncutFacesKey,
+            result: { ...prepared, rendering: prepared.rendering },
+          })
           renderedSource.current = { faces: prepared.faces, key: wallFinishKey }
           setWallRendering({ ...prepared.rendering, preparedWalls: authoredWalls })
         }
@@ -3047,7 +2996,9 @@ const WallEngineWallMeshes = memo(function WallEngineWallMeshes({
       rooms,
     })
   }, [faces, floorId, renderedWalls, rooms])
-  const [{renderFaces,payload,preparedWalls},setWallRendering]=useState(()=>({renderFaces:[] as WallEngineFace[],payload:buildWallBufferGeometryPayload([],{floorId}),preparedWalls:[] as Wall[]}))
+  const [{renderFaces,payload,preparedWalls},setWallRendering]=useState(()=>cached
+    ? { ...cached.rendering, preparedWalls: authoredWalls }
+    : {renderFaces:[] as WallEngineFace[],payload:buildWallBufferGeometryPayload([],{floorId}),preparedWalls:[] as Wall[]})
   useLayoutEffect(()=>{
     if (clippedInput.current !== stableRoofClipOptions ||
       (renderedSource.current?.faces === faces && renderedSource.current.key === wallFinishKey)) return
@@ -3057,6 +3008,10 @@ const WallEngineWallMeshes = memo(function WallEngineWallMeshes({
         // Preview edits against the authored inputs that produced this mesh.
         // Topology can extend/snap endpoints to close joins; those solved walls
         // differ from the project even when no edit is pending.
+        const previous = storeyGeometry && !onlyStoreyBoundary ? fullStoreyWallCache.get(storeyGeometry) : undefined
+        if (storeyGeometry && previous?.result.faces === faces) fullStoreyWallCache.set(storeyGeometry, {
+          ...previous, finish: wallFinishKey, result: { ...previous.result, rendering: result },
+        })
         renderedSource.current={faces,key:wallFinishKey};setWallRendering({...result,preparedWalls:authoredWalls})
       }),()=>controller.signal.aborted))
       .catch(error=>{if(!controller.signal.aborted)console.error('Wall finish preparation failed; retaining previous geometry.',error)})
@@ -3557,7 +3512,7 @@ function resolveWallEngineMaterial(input: Parameters<typeof resolveWallEngineFin
 function WallEngineMaterialSlot({
   attach, source, surfaceAssignments, wallsById, wireframe,
 }: Parameters<typeof resolveWallEngineMaterial>[0] & { attach: string; wireframe: boolean }) {
-  const { assignment, material, fallback } = resolveWallEngineMaterial({ source, surfaceAssignments, wallsById })
+  const { assignment, material } = resolveWallEngineMaterial({ source, surfaceAssignments, wallsById })
 
   // Block sunlight at the outside of the wall, before it reaches interior
   // trim. Back-face-only shadows leak through the filter footprint where
@@ -3582,10 +3537,8 @@ function WallEngineMaterialSlot({
     )
   }
 
-  return fallback === 'external' ? (
-    <ExternalWallMaterial attach={attach} openingPreview wallShadowReceiver shadowSide={DoubleSide} side={DoubleSide} wireframe={wireframe} />
-  ) : (
-    <InternalWallMaterial attach={attach} openingPreview wallShadowReceiver shadowSide={DoubleSide} side={DoubleSide} wireframe={wireframe} />
+  return (
+    <DefaultWallMaterial attach={attach} openingPreview wallShadowReceiver shadowSide={DoubleSide} side={DoubleSide} wireframe={wireframe} />
   )
 }
 
@@ -3652,9 +3605,36 @@ type SurfaceTextureRequest = {
   textureCacheKey: string
 }
 
-const surfaceTextureCache = new Map<string, LoadedSurfaceTextures>()
-const surfaceTexturePromiseCache = new Map<string, Promise<LoadedSurfaceTextures>>()
+// The canvas owns its decoded pixels and transforms. An export has its own
+// short-lived owner, so closing either releases its references to embedded maps.
+class SurfaceTextureCache {
+  readonly textures = new Map<string, LoadedSurfaceTextures>()
+  readonly pending = new Map<string, Promise<LoadedSurfaceTextures>>()
+  readonly sources = new Map<string, Promise<Texture | undefined>>()
+  private urlIds = new Map<string, number>()
+
+  urlId(url: string) {
+    let id = this.urlIds.get(url)
+    if (id === undefined) {
+      id = this.urlIds.size + 1
+      this.urlIds.set(url, id)
+    }
+    return id
+  }
+}
+const surfaceTextureCaches = new WeakMap<object, SurfaceTextureCache>()
+function getSurfaceTextureCache(owner: object) {
+  let cache = surfaceTextureCaches.get(owner)
+  if (!cache) {
+    cache = new SurfaceTextureCache()
+    surfaceTextureCaches.set(owner, cache)
+  }
+  return cache
+}
 const sharedSurfaceTextureLoader = new TextureLoader()
+function isKtx2Url(url: string) {
+  return !url.startsWith('data:') && url.toLowerCase().includes('.ktx2')
+}
 const emptySurfaceTextureRequest: SurfaceTextureRequest = {
   entriesToLoad: [],
   repeatX: 1,
@@ -4780,7 +4760,7 @@ function loadSurfaceTexture(
   },
 ) {
   return new Promise<Texture | undefined>((resolve) => {
-    const isKtx2 = textureUrl.toLowerCase().includes('.ktx2')
+    const isKtx2 = isKtx2Url(textureUrl)
 
     if (isKtx2 && !gl) {
       resolve(undefined)
@@ -4836,9 +4816,13 @@ function loadSurfaceTexture(
   })
 }
 
+type SurfaceMapping = Pick<SurfaceMaterialAssignment, 'textureScale' | 'textureRotation' | 'customColor'>
+const defaultSurfaceMapping: SurfaceMapping = {}
+
 function getSurfaceTextureRequest(
+  cache: SurfaceTextureCache,
   material: SurfaceMaterialProduct,
-  assignment: SurfaceMaterialAssignment,
+  assignment: SurfaceMapping,
   textureQuality: SurfaceTextureQuality,
   repeatOverride?: { repeatX: number; repeatY: number },
 ): SurfaceTextureRequest {
@@ -4847,14 +4831,13 @@ function getSurfaceTextureRequest(
     baseColorTextureUrl,
     metalnessTextureUrl,
     normalTextureUrl,
-    repeatX = 1,
-    repeatY = 1,
     roughnessTextureUrl,
   } = material.pbr
   const textureScale = assignment.textureScale ?? 1
   const rotationRadians = (((assignment.textureRotation ?? 0) + (material.pbr.rotation ?? 0)) * Math.PI) / 180
-  const effectiveRepeatX = (repeatOverride?.repeatX ?? repeatX) / textureScale
-  const effectiveRepeatY = (repeatOverride?.repeatY ?? repeatY) / textureScale
+  const { repeatX, repeatY } = repeatOverride ?? getTextureTileRepeat(material.pbr)
+  const effectiveRepeatX = repeatX / textureScale
+  const effectiveRepeatY = repeatY / textureScale
   const activeAmbientOcclusionTextureUrl =
     textureQuality === 'pbr' ? ambientOcclusionTextureUrl : undefined
   const activeMetalnessTextureUrl =
@@ -4877,11 +4860,7 @@ function getSurfaceTextureRequest(
     (entry): entry is LoadedSurfaceTextureEntry => Boolean(entry[1]),
   )
   const textureCacheKey = [
-    activeAmbientOcclusionTextureUrl ?? '',
-    baseColorTextureUrl ?? '',
-    activeMetalnessTextureUrl ?? '',
-    activeNormalTextureUrl ?? '',
-    activeRoughnessTextureUrl ?? '',
+    ...textureEntries.map(([, url]) => url ? cache.urlId(url) : 0),
     invertRoughness,
     effectiveRepeatX,
     effectiveRepeatY,
@@ -4901,16 +4880,17 @@ function getSurfaceTextureRequest(
 }
 
 function getOrLoadSurfaceTextures(
+  cache: SurfaceTextureCache,
   request: SurfaceTextureRequest,
   gl?: WebGLRenderer,
 ) {
-  const cachedTextures = surfaceTextureCache.get(request.textureCacheKey)
+  const cachedTextures = cache.textures.get(request.textureCacheKey)
 
   if (cachedTextures) {
     return Promise.resolve(cachedTextures)
   }
 
-  const cachedTexturePromise = surfaceTexturePromiseCache.get(request.textureCacheKey)
+  const cachedTexturePromise = cache.pending.get(request.textureCacheKey)
 
   if (cachedTexturePromise) {
     return cachedTexturePromise
@@ -4918,16 +4898,22 @@ function getOrLoadSurfaceTextures(
 
   const texturePromise = Promise.all(
     request.entriesToLoad.map(async ([key, textureUrl, isColorMap]) => {
-      const texture = await loadSurfaceTexture(textureUrl, {
-        gl,
-        invertRoughness: key === 'roughnessMap' && request.invertRoughness,
-        isColorMap,
-        maxSize: request.maxTextureSize,
-        repeatX: request.repeatX,
-        repeatY: request.repeatY,
-        rotationRadians: request.rotationRadians,
-      })
-
+      const invertRoughness = key === 'roughnessMap' && !!request.invertRoughness
+      const sourceKey = [cache.urlId(textureUrl), invertRoughness, isColorMap, request.maxTextureSize].join('|')
+      let loading = cache.sources.get(sourceKey)
+      if (!loading) {
+        loading = loadSurfaceTexture(textureUrl, { gl, invertRoughness, isColorMap,
+          maxSize: request.maxTextureSize, repeatX: 1, repeatY: 1, rotationRadians: 0 })
+        cache.sources.set(sourceKey, loading)
+        void loading.then(source => { if (!source) cache.sources.delete(sourceKey) })
+      }
+      // UV transforms belong to the assignment. Decoded pixels and their
+      // WebGL upload can be shared across all the rooms using those pixels.
+      const texture = (await loading)?.clone()
+      if (texture) {
+        texture.repeat.set(request.repeatX, request.repeatY)
+        texture.rotation = request.rotationRadians
+      }
       return [key, texture] as const
     }),
   ).then((loadedTextureEntries) => {
@@ -4938,27 +4924,29 @@ function getOrLoadSurfaceTextures(
         nextTextures[key] = texture
       }
     })
-    surfaceTextureCache.set(request.textureCacheKey, nextTextures)
-    surfaceTexturePromiseCache.delete(request.textureCacheKey)
+    cache.textures.set(request.textureCacheKey, nextTextures)
+    cache.pending.delete(request.textureCacheKey)
     return nextTextures
   })
 
-  surfaceTexturePromiseCache.set(request.textureCacheKey, texturePromise)
+  cache.pending.set(request.textureCacheKey, texturePromise)
   return texturePromise
 }
 
 function useSurfaceMaterialTextures(
   material: SurfaceMaterialProduct | undefined,
-  assignment: SurfaceMaterialAssignment | undefined,
+  assignment: SurfaceMapping | undefined,
   textureQuality: SurfaceTextureQuality,
   repeatOverride?: { repeatX: number; repeatY: number },
 ) {
   const { gl } = useThree()
+  const cache = getSurfaceTextureCache(gl)
   const designMaterials = useContext(DesignMaterialContext)
   const textureRequest = useMemo(
     () =>
       (!basicSceneDiagnostic || opaqueMaterialDiagnostic) && material && assignment
         ? getSurfaceTextureRequest(
+            cache,
             material,
             assignment,
             designMaterials || pbrMaterialDiagnostic ? 'pbr' : opaqueMaterialDiagnostic ? 'base-only' : textureQuality,
@@ -4967,6 +4955,7 @@ function useSurfaceMaterialTextures(
         : emptySurfaceTextureRequest,
     [
       assignment,
+      cache,
       designMaterials,
       material,
       repeatOverride,
@@ -4977,7 +4966,7 @@ function useSurfaceMaterialTextures(
     key: string
     textures: LoadedSurfaceTextures
   }>(() => {
-    const cachedTextures = surfaceTextureCache.get(textureRequest.textureCacheKey)
+    const cachedTextures = cache.textures.get(textureRequest.textureCacheKey)
 
     if (cachedTextures) {
       return {
@@ -5011,7 +5000,7 @@ function useSurfaceMaterialTextures(
       return
     }
 
-    const cachedTextures = surfaceTextureCache.get(textureRequest.textureCacheKey)
+    const cachedTextures = cache.textures.get(textureRequest.textureCacheKey)
 
     if (cachedTextures) {
       queueMicrotask(() => {
@@ -5025,10 +5014,10 @@ function useSurfaceMaterialTextures(
       return
     }
 
-    const cachedTexturePromise = surfaceTexturePromiseCache.get(
+    const cachedTexturePromise = cache.pending.get(
       textureRequest.textureCacheKey,
     )
-    const texturePromise = getOrLoadSurfaceTextures(textureRequest, gl)
+    const texturePromise = getOrLoadSurfaceTextures(cache, textureRequest, gl)
 
     if (!cachedTexturePromise) {
       surfaceTextureLoadsInFlight += textureRequest.entriesToLoad.length
@@ -5047,7 +5036,7 @@ function useSurfaceMaterialTextures(
           })
         }
       })
-      surfaceTexturePromiseCache.set(textureRequest.textureCacheKey, texturePromise)
+      cache.pending.set(textureRequest.textureCacheKey, texturePromise)
     }
 
     texturePromise.then((nextTextures) => {
@@ -5063,6 +5052,7 @@ function useSurfaceMaterialTextures(
       cancelled = true
     }
   }, [
+    cache,
     gl,
     textureRequest,
   ])
@@ -5070,7 +5060,7 @@ function useSurfaceMaterialTextures(
   // Assignment changes can reuse an already loaded texture set. Returning an
   // empty set until the effect commits briefly removes every map, inventing a
   // new untextured shader variant and delaying an otherwise cached finish.
-  return surfaceTextureCache.get(textureRequest.textureCacheKey) ??
+  return cache.textures.get(textureRequest.textureCacheKey) ??
     (textureState.key === textureRequest.textureCacheKey ? textureState.textures : {})
 }
 
@@ -5080,7 +5070,8 @@ function SurfaceMeshStandardMaterial({
   attach,
   depthWrite,
   material,
-  assignment,
+  assignment = defaultSurfaceMapping,
+  groundShader,
   normalScale,
   openingPreview = false,
   polygonOffsetFactor,
@@ -5095,7 +5086,8 @@ function SurfaceMeshStandardMaterial({
   attach?: string
   depthWrite?: boolean
   material: SurfaceMaterialProduct
-  assignment: SurfaceMaterialAssignment
+  assignment?: SurfaceMapping
+  groundShader?: ReturnType<typeof withGroundShadowContrast>
   normalScale?: Vector2
   openingPreview?: boolean
   polygonOffsetFactor?: number
@@ -5138,8 +5130,18 @@ function SurfaceMeshStandardMaterial({
     ? JSON.stringify(normalizeMaterialVariation(variationSettings))
     : ''
   const surfaceMaterialShader = useMemo(
-    () => createSurfaceFinishShader(variationKey, imageBasedLightingEnabled, wallShadowReceiver),
-    [imageBasedLightingEnabled, variationKey, wallShadowReceiver],
+    () => {
+      const finish = createSurfaceFinishShader(variationKey, imageBasedLightingEnabled, wallShadowReceiver)
+      if (!groundShader) return finish
+      return {
+        customProgramCacheKey: () => (finish.customProgramCacheKey?.() ?? '') + groundShader.customProgramCacheKey(),
+        onBeforeCompile: (shader, renderer) => {
+          finish.onBeforeCompile?.(shader, renderer)
+          groundShader.onBeforeCompile(shader, renderer)
+        },
+      } satisfies Pick<Material, 'onBeforeCompile' | 'customProgramCacheKey'>
+    },
+    [imageBasedLightingEnabled, variationKey, wallShadowReceiver, groundShader],
   )
   useLayoutEffect(() => {
     // Maps arrive asynchronously after an untextured shader may have compiled.
@@ -5207,14 +5209,11 @@ function getSurfaceRepeatForDimensions(
   const realWorldWidth = material.pbr.realWorldWidthMeters
   const realWorldHeight = material.pbr.realWorldHeightMeters
 
-  if (!realWorldWidth || !realWorldHeight) {
+  if (!realWorldWidth && !realWorldHeight) {
     return undefined
   }
 
-  return {
-    repeatX: Math.max(width / realWorldWidth, 0.001),
-    repeatY: Math.max(height / realWorldHeight, 0.001),
-  }
+  return getTextureTileRepeat(material.pbr, realWorldWidth ? width : 1, realWorldHeight ? height : 1)
 }
 
 function SceneResourcePreloader({
@@ -5231,6 +5230,7 @@ function SceneResourcePreloader({
   surfaceAssignments: SurfaceMaterialAssignment[]
 }) {
   const { gl } = useThree()
+  const cache = getSurfaceTextureCache(gl)
   const designMaterials = useContext(DesignMaterialContext)
 
   useEffect(() => {
@@ -5269,6 +5269,7 @@ function SceneResourcePreloader({
       }
 
       const request = getSurfaceTextureRequest(
+        cache,
         material,
         assignment,
         designMaterials ? 'pbr' : textureQuality,
@@ -5277,7 +5278,7 @@ function SceneResourcePreloader({
 
       if (
         request.entriesToLoad.length > 0 &&
-        !surfaceTextureCache.has(request.textureCacheKey)
+        !cache.textures.has(request.textureCacheKey)
       ) {
         textureRequests.set(request.textureCacheKey, request)
       }
@@ -5390,7 +5391,7 @@ function SceneResourcePreloader({
     })
 
     const uncachedRequests = [...textureRequests.values()].filter(
-      (request) => !surfaceTexturePromiseCache.has(request.textureCacheKey),
+      (request) => !cache.pending.has(request.textureCacheKey),
     )
     const textureCount = uncachedRequests.reduce(
       (count, request) => count + request.entriesToLoad.length,
@@ -5409,7 +5410,7 @@ function SceneResourcePreloader({
       minimumVisibleMs: 1400,
     })
     Promise.all(
-      uncachedRequests.map((request) => getOrLoadSurfaceTextures(request, gl)),
+      uncachedRequests.map((request) => getOrLoadSurfaceTextures(cache, request, gl)),
     )
       .catch((error) => {
         recordEngineLog(
@@ -5433,7 +5434,7 @@ function SceneResourcePreloader({
       cancelled = true
       onPendingChange(false)
     }
-  }, [designMaterials, floors, gl, onPendingChange, renderedFloors, surfaceAssignments])
+  }, [cache, designMaterials, floors, gl, onPendingChange, renderedFloors, surfaceAssignments])
 
   return null
 }
@@ -7338,7 +7339,7 @@ function CeilingSlab({
           receiveShadow rotation={[-Math.PI / 2, 0, 0]} renderOrder={1}
           userData={{ houseDesignerRole: 'ceiling-slab-underside' }}>
           <shapeGeometry args={[shape]} />
-          <meshStandardMaterial color="#e2e8f0" roughness={0.82} side={BackSide} wireframe={wireframe} />
+          <meshStandardMaterial color="#ffffff" roughness={0.82} side={BackSide} wireframe={wireframe} />
         </mesh>
       )) : null}
       {isSolid
@@ -8123,6 +8124,7 @@ function WallFootprintMeshes({
             wallKind !== 'external',
             exteriorWallSidesByWallId,
             wallOpeningDepthsByModelId,
+            new Set(wallFaceMaterialSlots.filter(slot => !slot.material).map(slot => slot.materialIndex)),
           )
         : null,
     [
@@ -8135,6 +8137,7 @@ function WallFootprintMeshes({
       includeVerticalFaces,
       useExplicitGeometry,
       wallFaceMaterialIndices,
+      wallFaceMaterialSlots,
       exteriorWallSidesByWallId,
       wallOpeningDepthsByModelId,
     ],
@@ -8347,39 +8350,9 @@ function WallFootprintMeshes({
               opacity={0.02}
               transparent
             />
-          ) : wallKind === 'external' ? (
-            <>
-              <ExternalWallMaterial
-                attach="material-0"
-                side={DoubleSide}
-                wireframe={false}
-              />
-              {wallFaceMaterialSlots.map((slot) =>
-                slot.assignment && slot.material ? (
-                  <SurfaceMeshStandardMaterial
-                    key={slot.key}
-                    attach={`material-${slot.materialIndex}`}
-                    assignment={slot.assignment}
-                    material={slot.material}
-                    polygonOffsetFactor={0}
-                    polygonOffsetUnits={0}
-                    side={DoubleSide}
-                    textureQuality={getWallSurfaceTextureQuality(slot.material)}
-                    wireframe={wireframe}
-                  />
-                ) : (
-                  <ExternalWallMaterial
-                    key={slot.key}
-                    attach={`material-${slot.materialIndex}`}
-                    side={DoubleSide}
-                    wireframe={false}
-                  />
-                ),
-              )}
-            </>
           ) : (
             <>
-              <InternalWallMaterial
+              <DefaultWallMaterial
                 attach="material-0"
                 side={DoubleSide}
                 wireframe={false}
@@ -8398,7 +8371,7 @@ function WallFootprintMeshes({
                     wireframe={wireframe}
                   />
                 ) : (
-                  <InternalWallMaterial
+                  <DefaultWallMaterial
                     key={slot.key}
                     attach={`material-${slot.materialIndex}`}
                     side={DoubleSide}
@@ -8471,11 +8444,7 @@ function WallFootprintMeshes({
                 transparent
               />
             ) : (
-              wallKind === 'external' ? (
-                <ExternalWallMaterial wireframe={false} />
-              ) : (
-                <InternalWallMaterial wireframe={false} />
-              )
+              <DefaultWallMaterial wireframe={false} />
             )}
           </mesh>
           {wireframe ? (
@@ -9101,6 +9070,7 @@ function createWallFootprintGeometryWithOpenings(
   includeHoleVerticalFaces = true,
   exteriorWallSidesByWallId = new Map<string, WallSide>(),
   wallOpeningDepthsByModelId = new Map<string, number>(),
+  gridSlots = new Set<number>(),
 ) {
   const geometry = new BufferGeometry()
   const positions: number[] = []
@@ -9208,11 +9178,7 @@ function createWallFootprintGeometryWithOpenings(
           [third.x, height, third.y],
         ],
         [0, 1, 0],
-        [
-          [first.x, first.y],
-          [second.x, second.y],
-          [third.x, third.y],
-        ],
+        [[.5, .5], [.5, .5], [.5, .5]],
       )
     })
 
@@ -9316,6 +9282,10 @@ function createWallFootprintGeometryWithOpenings(
                 ) => {
                   if (!wallSideContext) {
                     return fallbackUv
+                  }
+                  if (edgeSegment.match && gridSlots.has(materialIndex)) {
+                    const { wall, side } = wallSideContext
+                    return getCanonicalWallUvDistance(wall, point) - getWallGridOriginU(walls, wall, side)
                   }
 
                   const renderedWall = renderedWallsById.get(
@@ -9893,20 +9863,19 @@ function WallSurfaceBatches({ children, wireframe }: { children: ReactNode; wire
           material={first.material} wallShadowReceiver
           polygonOffsetFactor={first.polygonOffset ? 0 : undefined} polygonOffsetUnits={first.polygonOffset ? 0 : undefined}
           side={first.side} shadowSide={first.shadowSide} textureQuality={getWallSurfaceTextureQuality(first.material)} wireframe={false} />
-          : first.fallback === 'internal' ? <InternalWallMaterial wallShadowReceiver side={first.side} shadowSide={first.shadowSide} wireframe={false} />
-          : <ExternalWallMaterial wallShadowReceiver side={first.side} shadowSide={first.shadowSide} wireframe={false} />}
+          : <DefaultWallMaterial wallShadowReceiver side={first.side} shadowSide={first.shadowSide} wireframe={false} />}
       </mesh>
     })}
   </WallSurfaceBatchContext.Provider>
 }
 
 function RoofInfillMesh({
-  bottomY, buildingRoomCuts, exteriorSide, floorId, infillFaces,
+  bottomY, buildingRoomCuts, exteriorSide, floor, infillFaces,
   onRegisterPickTarget, renderedWall, roof, roofFaceSide,
   selectedSurface, shadowsEnabled, surfaceAssignments, wireframe,
 }: Parameters<typeof createRoofInfillGeometry>[0] & {
   buildingRoomCuts: RoomRoofCut[]
-  floorId: string
+  floor: FloorLevel
   onRegisterPickTarget: (target: PickTarget) => () => void
   roofFaceSide?: Side
   selectedSurface: SelectableSurface | null
@@ -9914,6 +9883,7 @@ function RoofInfillMesh({
   surfaceAssignments: SurfaceMaterialAssignment[]
   wireframe: boolean
 }) {
+  const floorId = floor.id
   const frontMeshRef = useRef<Mesh>(null!)
   const backMeshRef = useRef<Mesh>(null!)
   const registerBatch = useContext(WallSurfaceBatchContext)
@@ -9964,16 +9934,30 @@ function RoofInfillMesh({
     getRoofInfillMaterialAssignment(surfaceAssignments, wall, frontWallSide === 1 ? -1 : 1)
   const frontMaterial = frontAssignment ? surfaceMaterialsById.get(frontAssignment.materialId) : undefined
   const backMaterial = backAssignment ? surfaceMaterialsById.get(backAssignment.materialId) : undefined
+  const sideGeometries = useMemo(() => {
+    const surfaceGeometry = (side: -1 | 1, material?: SurfaceMaterialProduct) => {
+      if (!geometry || material) return geometry
+      const result = geometry.clone()
+      const uv = result.getAttribute('uv')
+      const origin = getWallGridOriginU(floor.walls, wall, side)
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) - origin, uv.getY(i) - floor.elevation)
+      return result
+    }
+    return [surfaceGeometry(frontWallSide, frontMaterial), surfaceGeometry(frontWallSide === 1 ? -1 : 1, backMaterial)]
+  }, [geometry, wall, floor.walls, floor.elevation, frontWallSide, frontMaterial, backMaterial])
+  useEffect(() => () => sideGeometries.forEach(surface => {
+    if (surface !== geometry) surface?.dispose()
+  }), [sideGeometries, geometry])
   useLayoutEffect(() => {
     if (!registerBatch || !geometry) return
     return registerBatch(([FrontSide, BackSide] as const).flatMap(side =>
       roofFaceSide !== undefined && roofFaceSide !== side ? [] : [{
-        geometry, floorId, assignment: side === FrontSide ? frontAssignment : backAssignment,
+        geometry: sideGeometries[side]!, floorId, assignment: side === FrontSide ? frontAssignment : backAssignment,
         material: side === FrontSide ? frontMaterial : backMaterial, fallback: 'external', side, shadowSide: DoubleSide,
         castShadow: shadowsEnabled && side === FrontSide, receiveShadow: shadowsEnabled, renderOrder: 2,
         roofId: roof.id, wallId: wall.id,
       }]))
-  }, [registerBatch, geometry, floorId, frontAssignment, backAssignment, frontMaterial, backMaterial, roofFaceSide, shadowsEnabled, roof.id, wall.id])
+  }, [registerBatch, geometry, sideGeometries, floorId, frontAssignment, backAssignment, frontMaterial, backMaterial, roofFaceSide, shadowsEnabled, roof.id, wall.id])
   if (!geometry) return null
   return (
     <>
@@ -9986,7 +9970,7 @@ function RoofInfillMesh({
             key={side}
             ref={side === FrontSide ? frontMeshRef : backMeshRef}
             castShadow={!registerBatch && shadowsEnabled && side === FrontSide}
-            geometry={facingWireframe ?? geometry}
+            geometry={facingWireframe ?? sideGeometries[side]!}
             userData={{ houseDesignerRole: registerBatch ? 'gable-pick' : 'roof-infill', roofId: roof.id, wallId: wall.id }}
             receiveShadow={shadowsEnabled}
             renderOrder={2}
@@ -10003,7 +9987,7 @@ function RoofInfillMesh({
                 wireframe={wireframe}
               />
             ) : (
-              <ExternalWallMaterial wallShadowReceiver shadowSide={DoubleSide} side={side} wireframe={wireframe} />
+              <DefaultWallMaterial wallShadowReceiver shadowSide={DoubleSide} side={side} wireframe={wireframe} />
             )}
           </mesh>
         )
@@ -10029,6 +10013,11 @@ function SolidGableSurface({ gable, faces, onRegisterPickTarget, selectedSurface
   useProximityViewFade({ objectRef: ref, eligible: !faces[0].interior })
   const source = faces[0]
   const surface = useMemo(() => getGableSurface(gable, source), [gable, source])
+  const gableAssignment = surfaceAssignments.findLast(item => item.target.type === 'roof' &&
+    roofSurfaceTargetsMatch(item.target, surface))
+  const assignment = gableAssignment ?? (source.wall && source.wallSide
+    ? getRoofInfillMaterialAssignment(surfaceAssignments, source.wall, source.wallSide) : undefined)
+  const material = assignment ? surfaceMaterialsById.get(assignment.materialId) : undefined
   const geometry = useMemo(() => {
     const positions: number[] = [], normals: number[] = [], uvs: number[] = []
     for (const face of faces) {
@@ -10036,7 +10025,10 @@ function SolidGableSurface({ gable, faces, onRegisterPickTarget, selectedSurface
       for (let i = 1; i + 1 < face.points.length; i++) for (const index of [0, i, i + 1]) {
         positions.push(...face.points[index])
         normals.push(...face.plane.slice(0, 3).map(value => -value / length))
-        uvs.push(...face.uvs[index])
+        const [u, v] = face.uvs[index]
+        if (!material && face.plane[1] / length < -.99) uvs.push(.5, .5)
+        else if (!material && face.gridOrigin) uvs.push(u - face.gridOrigin[0], v - face.gridOrigin[1])
+        else uvs.push(u, v)
       }
     }
     const result = new BufferGeometry()
@@ -10045,16 +10037,11 @@ function SolidGableSurface({ gable, faces, onRegisterPickTarget, selectedSurface
     result.setAttribute('uv', new Float32BufferAttribute(uvs, 2))
     result.computeBoundingSphere()
     return result
-  }, [faces])
+  }, [faces, material])
   useEffect(() => () => geometry.dispose(), [geometry])
   useEffect(() => onRegisterPickTarget({ blocksCollision: false,
     floorId: surface.spaceFloorId ?? surface.floorId, kind: 'surface', object: ref.current, surface,
   }), [onRegisterPickTarget, surface])
-  const gableAssignment = surfaceAssignments.findLast(item => item.target.type === 'roof' &&
-    roofSurfaceTargetsMatch(item.target, surface))
-  const assignment = gableAssignment ?? (source.wall && source.wallSide
-    ? getRoofInfillMaterialAssignment(surfaceAssignments, source.wall, source.wallSide) : undefined)
-  const material = assignment ? surfaceMaterialsById.get(assignment.materialId) : undefined
   useLayoutEffect(() => {
     if (!registerBatch) return
     return registerBatch([{
@@ -10072,8 +10059,7 @@ function SolidGableSurface({ gable, faces, onRegisterPickTarget, selectedSurface
     {registerBatch ? <meshBasicMaterial visible={false} side={FrontSide} /> : assignment && material ? <SurfaceMeshStandardMaterial assignment={assignment} wallShadowReceiver
       material={material} polygonOffsetFactor={0} polygonOffsetUnits={0} side={FrontSide} shadowSide={BackSide}
       textureQuality={getWallSurfaceTextureQuality(material)} wireframe={wireframe} />
-      : source.interior ? <InternalWallMaterial wallShadowReceiver shadowSide={BackSide} wireframe={wireframe} />
-      : <ExternalWallMaterial wallShadowReceiver shadowSide={BackSide} side={FrontSide} wireframe={wireframe} />}
+      : <DefaultWallMaterial wallShadowReceiver shadowSide={BackSide} side={FrontSide} wireframe={wireframe} />}
   </mesh>
     {surfacesMatch(selectedSurface, surface) ? (
       <RoofSurfaceHighlight geometry={geometry} roofId={gable.roofId} part={source.interior ? 'gable-interior' : 'gable'} />
@@ -10155,7 +10141,7 @@ function RoofInfillMeshes({
               key={`${roof.id}:${wall.id}:roof-infill`}
               bottomY={bottomY}
               buildingRoomCuts={buildingRoomCuts}
-              floorId={floor.id}
+              floor={floor}
               infillFaces={infillFaces}
               onRegisterPickTarget={onRegisterPickTarget}
               exteriorSide={exteriorSide}
@@ -10485,7 +10471,7 @@ function HipRoofMesh({
             shadowSide={BackSide} side={roofFaceSide}
             textureQuality="pbr" wireframe={wireframe} />
         ) : (
-          <meshStandardMaterial color="#4b5563" metalness={0} roughness={0.74}
+          <meshStandardMaterial color="#ffffff" metalness={0} roughness={0.74}
             shadowSide={BackSide} side={roofFaceSide} wireframe={wireframe} />
         )}
       </mesh>
@@ -10993,6 +10979,10 @@ function useHorizontalSurfaceVisibility(
   }, [camera, footprint, registry, surfaceRef, visibleFrom, y])
 }
 
+function resolveFloorFinish(elevation: number, settings: EditorSettings, assignment?: SurfaceMaterialAssignment) {
+  return surfaceMaterialsById.get(assignment?.materialId ?? defaultFloorFinishId(elevation, settings))
+}
+
 function RoomFloorSurface({
   assignment,
   elevation,
@@ -11009,7 +10999,7 @@ function RoomFloorSurface({
   wireframe: boolean
 }) {
   const meshRef = useRef<Object3D>(null!)
-  const material = assignment && surfaceMaterialsById.get(assignment.materialId)
+  const material = resolveFloorFinish(elevation, useEditorSettings(), assignment)
   const shapes = useMemo(
     () => footprints.map(createPlanShapeWithHoles),
     [footprints],
@@ -11031,7 +11021,7 @@ function RoomFloorSurface({
       userData={floorBatchData}
     >
       <shapeGeometry args={[shapes]} />
-      {assignment && material ? <SurfaceMeshStandardMaterial
+      {material ? <SurfaceMeshStandardMaterial
         assignment={assignment}
         material={material}
         side={FrontSide}
@@ -11441,13 +11431,13 @@ function getDormerFloorPatches(recesses: DormerFloorRecess[], floorId: string, r
 
 /** Use the rendered floor footprints to cut the bare slab cap. */
 function prepareFloorTopSurfaces(data: RenderedFloorData, floorOpenings: PlanCutout[], stairOpenings: PlanCutout[],
-  surfaceAssignments: SurfaceMaterialAssignment[], recesses: DormerFloorRecess[], includeUnfinished: boolean) {
+  surfaceAssignments: SurfaceMaterialAssignment[], recesses: DormerFloorRecess[], includeUnfinished: boolean, settings: EditorSettings) {
   const { floor, rooms, roomSurfacePolygonsBySignature, geometryContextWalls } = data
   const roomFloors = getRoomFloorPolygons(rooms, roomSurfacePolygonsBySignature)
   const coverage: PlanFootprint[] = []
   const roomTops = roomFloors.flatMap(room => {
     const assignment = getRoomFloorMaterialAssignment(surfaceAssignments, floor.id, room.signature, room.polygon, rooms)
-    if (!includeUnfinished && (!assignment || !surfaceMaterialsById.has(assignment.materialId))) return []
+    if (!includeUnfinished && !resolveFloorFinish(floor.elevation, settings, assignment)) return []
     const footprints = subtractPlanCutouts(room.polygon, [...floorOpenings, ...coverage])
     coverage.push(...footprints)
     return footprints.length ? [{ ...room, assignment, footprints }] : []
@@ -11587,7 +11577,7 @@ function RoomPortalFloorMesh({
         userData={{ houseDesignerRole: 'portal-floor', floorId }}
       >
         <shapeGeometry args={[shapes]} />
-        {assignment && material ? (
+        {material ? (
           <SurfaceMeshStandardMaterial
             assignment={assignment}
             material={material}
@@ -11647,6 +11637,7 @@ function FloorTopSurfaces({
   top?: ReturnType<typeof prepareFloorTopSurfaces>
   wireframe: boolean
 }) {
+  const settings = useEditorSettings()
   if (!top) return null
   const { id: floorId, elevation } = floor
   return <>
@@ -11669,9 +11660,7 @@ function FloorTopSurfaces({
         candidate.target.wallId === portal.wallId &&
         candidate.target.openingId === portal.openingId,
     )
-    const material = assignment
-      ? surfaceMaterialsById.get(assignment.materialId)
-      : undefined
+    const material = resolveFloorFinish(elevation, settings, assignment)
 
     return (
       <RoomPortalFloorMesh
@@ -11753,7 +11742,7 @@ function RoomCeilingFinishMesh({
         userData={{ houseDesignerRole: 'room-sloping-ceiling-finish' }}>
         {material && assignment ? <SurfaceMeshStandardMaterial assignment={assignment}
           material={material} side={FrontSide} wireframe={wireframe} /> :
-          <meshStandardMaterial color="#e2e8f0" roughness={0.82} side={FrontSide} wireframe={wireframe} />}
+          <meshStandardMaterial color="#ffffff" roughness={0.82} side={FrontSide} wireframe={wireframe} />}
       </mesh>
       {/* The finish is hidden from attic views, but the room's ceiling must
           still block sunlight. Keep its shadow geometry independent of the
@@ -11793,7 +11782,7 @@ function RoomCeilingFinishMesh({
           material={material}
           side={BackSide}
           wireframe={wireframe}
-        /> : <meshStandardMaterial color="#e2e8f0" roughness={0.82} side={BackSide} wireframe={wireframe} />}
+        /> : <meshStandardMaterial color="#ffffff" roughness={0.82} side={BackSide} wireframe={wireframe} />}
       </mesh>
     </group>
   )
@@ -12858,7 +12847,7 @@ function ModelMesh({
       objectBounds = translatePlanBounds(startBounds, move)
     }
 
-    if (!transformModifierRef.current.shiftKey && !isStairs && !modelDefinition.wallMount) {
+    if (transformMode === 'translate' && !transformModifierRef.current.shiftKey && !isStairs && !modelDefinition.wallMount) {
       let bestSnap: ReturnType<typeof getPlanAabbHorizontalSnapDelta> = null
       for (const target of modelBounds) {
         const snap = getPlanAabbHorizontalSnapDelta(objectBounds, target)
@@ -12893,8 +12882,6 @@ function ModelMesh({
         y: modelDefinition.isLight || isVerticallyEditableWindow || isWallMountedObject ? object.position.y - start.y : 0,
         z: object.position.z - start.z }, transformModifierRef.current)
       object.position.set(start.x + delta.x, start.y + delta.y, start.z + delta.z)
-    } else if (transformMode === 'rotate') {
-      object.rotation.y = getTransformRotation(object.rotation.y, transformModifierRef.current)
     }
 
     if (model.bayWindow) {
@@ -13125,6 +13112,16 @@ function ModelMesh({
   }
   const commitObjectTransform = () => {
     const start = transformStartRef.current, object = groupRef.current
+    if (transformMode === 'rotate') {
+      // The drag has already checked this heading for collisions. Placement snaps can change it.
+      const angle = lastValidTransformRef.current?.rotationY
+      if (start && angle !== undefined && Math.abs(Math.sin((angle - start.rotationY) / 2)) > 1e-8) {
+        const updates = { rotation: -angle }
+        if (mountedPreviewRef) mountedPreviewRef.current = { modelId: model.id, updates, committed: true }
+        onUpdateModel(model.id, updates)
+      } else if (mountedPreviewRef?.current?.modelId === model.id) mountedPreviewRef.current = null
+      return
+    }
     // Merely pressing/releasing a gizmo must not run opening snaps, normalize
     // an existing wall rotation or create an undo entry.
     if (start && object && object.position.equals(start.position) && object.scale.equals(start.scale) &&
@@ -13194,6 +13191,7 @@ function ModelMesh({
           dormerHeight={model.dormerHeight}
           windowOpenings={model.dormerWindowOpenings}
           scale={model.scale ?? 1}
+          widthScale={model.widthScale ?? 1}
           depthScale={model.depthScale ?? 1}
           roomClipPlanes={dormerRoomClipPlanes.get(model.id)}
           wallJunctionSolids={dormerWallJunctionSolids.get(model.id)}
@@ -13273,6 +13271,7 @@ function ModelMesh({
           active={isActive} wireframe={wireframe} castsShadow={castsShadow} />}
     </group>
   )
+  // TransformControls writes quaternions. Y-first Euler order preserves the full heading when reading rotation.y.
   const modelGroup = (
     <group
       name={`model-transform-${model.id}`}
@@ -13281,7 +13280,7 @@ function ModelMesh({
         exteriorSkyReceiver: ['window', 'patio-door', 'exterior-door', 'dormer-window'].includes(modelDefinition.wallMount ?? modelDefinition.objectType ?? '') }}
       ref={groupRef}
       position={[displayPosition.x, floorSnapY, displayPosition.y]}
-      rotation={[0, -displayRotation, 0]}
+      rotation={[0, -displayRotation, 0, 'YXZ']}
       scale={[
         (model.scale ?? 1) * (model.widthScale ?? 1),
         model.scale ?? 1,
@@ -13302,7 +13301,7 @@ function ModelMesh({
     </group>
   )
 
-  if (isSelected && (!model.bayWindow || (bayHeightRange && transformMode === 'translate')) && isActive && transformEnabled && (!(model.dormerAttachment || isWallMountedObject) || transformMode !== 'rotate') &&
+  if (isSelected && (!model.bayWindow || (bayHeightRange && transformMode === 'translate')) && isActive && transformEnabled && (!(model.dormerAttachment || isWallMountedObject || isEditableWallMountedOpening) || transformMode !== 'rotate') &&
     (!modelDefinition.roofMount || (modelDefinition.roofMount === 'dormer' && transformMode === 'translate'))) {
     const opening = wallMountWall?.openings?.find(item => item.id === model.id || item.id.startsWith(`${model.id}:`))
     const openingMetrics = wallMountWall ? getWallModelOpeningMetrics(model, wallMountWall) : null
@@ -13360,11 +13359,12 @@ function ModelMesh({
               const updates = applyObjectSnaps()
               if (updates && mountedPreviewRef) mountedPreviewRef.current = { modelId: model.id, bayId: model.bayWindow?.id, updates }
             } else {
-              groupRef.current.rotation.y = getTransformRotation(groupRef.current.rotation.y, transformModifierRef.current)
-              const object = groupRef.current, scale = Math.max(.02, Math.abs(object.scale.y))
-              if (mountedPreviewRef) mountedPreviewRef.current = { modelId: model.id, updates: {
-                rotation: -object.rotation.y, scale, widthScale: Math.abs(object.scale.x) / scale, depthScale: Math.abs(object.scale.z) / scale,
-              } }
+              const object = groupRef.current
+              object.rotation.y = getTransformRotation(object.rotation.y, transformModifierRef.current)
+              if (!transformModifierRef.current.ctrlKey && !modelDefinition.isLight && !isCeilingMountedObject &&
+                !resolveFloorObjectTransform(object, undefined, modelDefinition.objectType === 'stairs')) return
+              updateLastValidTransform()
+              if (mountedPreviewRef) mountedPreviewRef.current = { modelId: model.id, updates: { rotation: -object.rotation.y } }
             }
           }}
           onMouseUp={() => {
@@ -13379,67 +13379,6 @@ function ModelMesh({
   }
 
   return modelGroup
-}
-
-function WallEngineExclusionDebugRecorder({
-  externalWallUnionWallIds,
-  floorId,
-  legacyInternalWallFootprintWallIds,
-  renderedWalls,
-  surfaceAssignments,
-}: {
-  externalWallUnionWallIds: string[]
-  floorId: string
-  legacyInternalWallFootprintWallIds: string[]
-  renderedWalls: RenderedWall[]
-  surfaceAssignments: SurfaceMaterialAssignment[]
-}) {
-  useEffect(() => {
-    if (!WALL_RENDER_DEBUG_ENABLED) {
-      return
-    }
-
-    const externalWallUnionWallIdSet = new Set(externalWallUnionWallIds)
-    const legacyInternalWallFootprintWallIdSet = new Set(
-      legacyInternalWallFootprintWallIds,
-    )
-
-    renderedWalls.forEach((renderedWall) => {
-      const reasons = getBaseWallEngineExclusionReasons(
-        renderedWall.wall,
-        surfaceAssignments,
-      )
-
-      if (externalWallUnionWallIdSet.has(renderedWall.wall.id)) {
-        reasons.push('external-union-footprint')
-      }
-
-      if (legacyInternalWallFootprintWallIdSet.has(renderedWall.wall.id)) {
-        reasons.push('legacy-internal-footprint-group')
-      }
-
-      if (reasons.length === 0) {
-        return
-      }
-
-      recordWallRenderDebug(
-        'wall-renderer:engine-excluded',
-        `floor=${floorId} wall=${renderedWall.wall.id}`,
-        JSON.stringify({
-          kind: renderedWall.wall.kind,
-          reasons,
-        }),
-      )
-    })
-  }, [
-    externalWallUnionWallIds,
-    floorId,
-    legacyInternalWallFootprintWallIds,
-    renderedWalls,
-    surfaceAssignments,
-  ])
-
-  return null
 }
 
 function SolidFloorScene({
@@ -14174,13 +14113,12 @@ function applyModelSurfaceMaterial(scene: Object3D, region: ModelMaterialRegion,
 
 export async function prepareModelMaterialForExport(scene: Object3D, region: ModelMaterialRegion, product: SurfaceMaterialProduct,
   getRenderer: () => WebGLRenderer, textureScale?: number) {
-  const request = getSurfaceTextureRequest(product, {
-    id: region.id, materialId: product.id, textureScale, target: { floorId: 'export', type: 'floor' },
-  }, 'pbr')
-  const compressed = request.entriesToLoad.some(([, url]) => url.toLowerCase().includes('.ktx2'))
-  const textures = await getOrLoadSurfaceTextures(request, compressed ? getRenderer() : undefined)
+  const cache = getSurfaceTextureCache(getRenderer)
+  const request = getSurfaceTextureRequest(cache, product, { textureScale }, 'pbr')
+  const compressed = request.entriesToLoad.some(([, url]) => isKtx2Url(url))
+  const textures = await getOrLoadSurfaceTextures(cache, request, compressed ? getRenderer() : undefined)
   if (request.entriesToLoad.some(([slot]) => !textures[slot])) {
-    surfaceTextureCache.delete(request.textureCacheKey)
+    cache.textures.delete(request.textureCacheKey)
     throw new Error(`Could not load the textures for ${product.productName}.`)
   }
   applyModelSurfaceMaterial(scene, region, product, textures, null, 0, false)
@@ -15227,7 +15165,7 @@ function FixedLocalLightPool({
   localLightIds,
   shadowControl,
   maxLights,
-  maxShadowLights,
+  capacities,
   shadowsEnabled,
   visibleRenderedFloors,
 }: {
@@ -15236,7 +15174,7 @@ function FixedLocalLightPool({
   localLightIds: ReadonlySet<string>
   shadowControl: LightShadowState
   maxLights: number
-  maxShadowLights: number
+  capacities: ReturnType<typeof getLocalLightPoolCapacities>
   shadowsEnabled: boolean
   visibleRenderedFloors: RenderedFloorData[]
 }) {
@@ -15270,7 +15208,6 @@ function FixedLocalLightPool({
   // Installed lights determine capacity, including switched-off lamps. Toggling
   // power and switching the editing floor must preserve shader light counts.
   // Empty slots have zero power, but must remain in the renderer's light list.
-  const capacities = useMemo(() => getLocalLightPoolCapacities(visibleRenderedFloors, maxLights, maxShadowLights), [maxLights, maxShadowLights, visibleRenderedFloors])
   const { scene, invalidate } = useThree()
   useLayoutEffect(() => {
     scene.userData.localLightSlotsRevision = (scene.userData.localLightSlotsRevision ?? 0) + 1
@@ -15329,7 +15266,7 @@ function RoomLightMaskController({
   shadowControl,
   localLightIds,
   maxLights,
-  maxShadowLights,
+  capacities,
   visibleRenderedFloors,
   portals,
 }: {
@@ -15341,7 +15278,7 @@ function RoomLightMaskController({
   shadowControl: LightShadowState
   localLightIds: ReadonlySet<string>
   maxLights: number
-  maxShadowLights: number
+  capacities: ReturnType<typeof getLocalLightPoolCapacities>
   visibleRenderedFloors: RenderedFloorData[]
   portals: LightPortalPlane[]
 }) {
@@ -15418,7 +15355,6 @@ function RoomLightMaskController({
     const update = () => {
       const lightShadowsEnabled = shadowsEnabled && shadowControl.get()
       const floor = activeRenderedFloor?.floor
-      const capacities = getLocalLightPoolCapacities(visibleRenderedFloors, maxLights, maxShadowLights)
       if (resizeRoomLightShaderUniforms(uniforms, Math.max(capacities.point, capacities.spot))) {
         restorersRef.current.forEach((_, material) => { material.needsUpdate = true })
         requestShaderWarmup(scene)
@@ -15484,10 +15420,11 @@ function RoomLightMaskController({
     }
     update()
     return shadowControl.subscribe(update)
-  }, [activeRenderedFloor, atlasLights, floors, invalidate, scene, shadowControl, shadowsEnabled, mask, maskTexture, maxLights, maxShadowLights, slots, uniforms, visibleRenderedFloors, preparedOcclusionLights])
+  }, [activeRenderedFloor, atlasLights, floors, invalidate, scene, shadowControl, shadowsEnabled, mask, maskTexture, maxLights, capacities, slots, uniforms, visibleRenderedFloors, preparedOcclusionLights])
 
   const scanMaterials = useCallback(() => {
     let changed = false
+    const live = new Set<Material>()
     scene.traverse((object) => {
       const candidate = object as Object3D & { material?: Material | Material[] }
       const materials = Array.isArray(candidate.material)
@@ -15496,12 +15433,18 @@ function RoomLightMaskController({
           ? [candidate.material]
           : []
       materials.forEach((material) => {
+        live.add(material)
         if (restorersRef.current.has(material) ||
           !('isMeshStandardMaterial' in material) || material.isMeshStandardMaterial !== true) return
         restorersRef.current.set(material, applyRoomLightShader(material, uniforms))
         changed = true
       })
     })
+    for (const [material, restore] of restorersRef.current) {
+      if (live.has(material)) continue
+      restore()
+      restorersRef.current.delete(material)
+    }
     if (changed) { requestShaderWarmup(scene); invalidate() }
   }, [invalidate, scene, uniforms])
 
@@ -15896,7 +15839,7 @@ function ShaderWarmup({
   const environment = useContext(PbrEnvironmentContext).map
   const [lightingPrograms] = useState(() => {
     const newScope = () => ({
-      retained: { current: [] as ReturnType<typeof createShaderWarmupSnapshot>[] },
+      retained: { current: new Set<Material>() },
       completedWarmup: { current: null as { inputs: string; revision: string; resources: string; compiledRevision: string } | null },
     })
     return { design: newScope(), existing: newScope(), modelling: newScope() }
@@ -15943,16 +15886,16 @@ function ShaderWarmup({
 
   useEffect(() => () => {
     for (const { retained } of Object.values(lightingPrograms)) {
-      retained.current.forEach(snapshot => snapshot.dispose())
-      retained.current = []
+      retained.current.forEach(material => material.dispose())
+      retained.current.clear()
     }
   }, [lightingPrograms])
   useEffect(() => {
     if (lightingModel !== 'design') return
     for (const mode of ['existing', 'modelling'] as const) {
       const scope = lightingPrograms[mode]
-      scope.retained.current.forEach(snapshot => snapshot.dispose())
-      scope.retained.current = []
+      scope.retained.current.forEach(material => material.dispose())
+      scope.retained.current.clear()
       scope.completedWarmup.current = null
     }
   }, [lightingModel, lightingPrograms])
@@ -16117,9 +16060,10 @@ function ShaderWarmup({
         // which uses different shader defines from direct canvas rendering.
         const target = offscreen ? new WebGLRenderTarget(1, 1) : null
         let ready = false
+        const submittedMaterials = new Set<Material>()
         try {
           ready = programsCovered || await compileShaderWarmup(gl, snapshot.root, camera, scene, { cancelled: () => cancelled,
-            preparedRevision: previousWarmup?.compiledRevision,
+            preparedRevision: previousWarmup?.compiledRevision, submittedMaterials,
             onProgress: (completed, total) => activity('Compiling scene shaders...', completed, total),
             compile: batch => {
               const previousTarget = gl.getRenderTarget(), previousFace = gl.getActiveCubeFace(), previousMip = gl.getActiveMipmapLevel()
@@ -16149,10 +16093,9 @@ function ShaderWarmup({
         if (!cancelled && ready && preparedRevision !== undefined) {
           const merge = (a: string | undefined, b: string) => JSON.stringify([...new Set<string>([...JSON.parse(a ?? '[]'), ...JSON.parse(b)])].sort())
           const compiledRevision = merge(previousWarmup?.compiledRevision, preparedRevision)
-          if (!previousWarmup) { retained.current.forEach(previous => previous.dispose()); retained.current = [] }
-          // Keep earlier programs alive: the delta snapshot owns only new
-          // variants, including their fade and shadow prototypes.
-          retained.current.push(snapshot)
+          if (!previousWarmup) { retained.current.forEach(material => material.dispose()); retained.current.clear() }
+          for (const material of snapshot.takeCompiledMaterials(submittedMaterials)) retained.current.add(material)
+          snapshot.dispose()
           snapshot = null
           completedWarmup.current = { inputs: warmupInputs, revision: merge(previousWarmup?.revision, sceneRevision), resources: resourceRevision, compiledRevision }
           recordEngineLog('shader-warmup-complete')
@@ -18389,7 +18332,7 @@ function downloadColorPickBuffer({
         context.putImageData(imageData, 0, 0)
 
         const dataUrl = canvas.toDataURL('image/png')
-        const filename = `house-designer-pick-buffer-${Date.now()}.png`
+        const filename = `habreno-pick-buffer-${Date.now()}.png`
 
         window.houseDesignerLastPickPng = dataUrl
         onImage?.({ dataUrl, filename })
@@ -18833,6 +18776,7 @@ function DormerWindowContent({
   stoneLedge,
   windowOpenings,
   scale = 1,
+  widthScale = 1,
   depthScale = 1,
   wallBaseY,
   roomClipPlanes,
@@ -18863,6 +18807,7 @@ function DormerWindowContent({
   stoneLedge?: StoneLedge
   windowOpenings?: Wall['openings']
   scale?: number
+  widthScale?: number
   depthScale?: number
   roomClipPlanes?: SolidPlane[]
   wallJunctionSolids?: SolidPlane[][]
@@ -18929,8 +18874,11 @@ function DormerWindowContent({
   const fasciaColor = previewState ? previewColor : roof?.soffitColor ?? '#ffffff'
   const opacity = previewState ? 0.52 : isActive ? 1 : 0.24
   const transparent = Boolean(previewState) || !isActive
-  const dormerRoofGeometries = useMemo(() => createDormerGeometries(assembly, depthScale, roomClipPlanes, wallJunctionSolids),
-    [assembly, depthScale, roomClipPlanes, wallJunctionSolids])
+  const dormerRoofGeometries = useMemo(() => {
+    const gridScale = [scale * widthScale, scale, scale * depthScale] as const
+    return createDormerGeometries(assembly, depthScale, roomClipPlanes, wallJunctionSolids,
+      [exteriorMaterial ? undefined : gridScale, interiorWallMaterial ? undefined : gridScale])
+  }, [assembly, depthScale, roomClipPlanes, wallJunctionSolids, scale, widthScale, exteriorMaterial, interiorWallMaterial])
   useEffect(() => () => {
     Object.values(dormerRoofGeometries).forEach(geometry => geometry.dispose())
   }, [dormerRoofGeometries])
@@ -19050,14 +18998,14 @@ function DormerWindowContent({
             <SurfaceMeshStandardMaterial attach="material-0" assignment={exteriorAssignment}
               material={exteriorMaterial} side={DoubleSide}
               shadowSide={DoubleSide} textureQuality="pbr" wireframe={wireframe} />
-          ) : <ExternalWallMaterial attach="material-0" side={DoubleSide}
+          ) : <DefaultWallMaterial attach="material-0" side={DoubleSide}
             shadowSide={DoubleSide} wireframe={wireframe} />}
           {interiorWallAssignment && interiorWallMaterial ? (
             <SurfaceMeshStandardMaterial attach="material-1" assignment={interiorWallAssignment}
               material={interiorWallMaterial}
               side={DoubleSide} shadowSide={DoubleSide}
               textureQuality={getWallSurfaceTextureQuality(interiorWallMaterial)} wireframe={wireframe} />
-          ) : <meshStandardMaterial attach="material-1" color="#cbd5e1" roughness={0.72}
+          ) : <DefaultWallMaterial attach="material-1"
             side={DoubleSide} shadowSide={DoubleSide} wireframe={wireframe} />}
         </mesh>
       )}
@@ -19124,7 +19072,7 @@ function DormerWindowContent({
               <SurfaceMeshStandardMaterial assignment={ceilingAssignment} material={ceilingMaterial}
                 side={DoubleSide} shadowSide={BackSide}
                 textureQuality="pbr" wireframe={wireframe} />
-            ) : <meshStandardMaterial color="#4b5563" roughness={0.74}
+            ) : <meshStandardMaterial color="#ffffff" roughness={0.74}
               side={DoubleSide} wireframe={wireframe} />}
           </mesh>}
       </group>
@@ -19675,6 +19623,7 @@ function useBackgroundPreparationStatus(subscribe: (listener: () => void) => () 
 export function ThreeDView(props: ThreeDViewProps) {
   const [preparationHost, setPreparationHost] = useState<HTMLDivElement | null>(null)
   const [presentedProject, setPresentedProject] = useState<number | null>(null)
+  const beginProjectPreparation = useCallback(() => setPresentedProject(null), [])
   const projectRevision = props.lightingResetRevision ?? 0
   const projectPreparing = !props.readOnly && !basicSceneDiagnostic && presentedProject !== projectRevision
   const finishProjectPreparation = useCallback((revision: number) => {
@@ -19719,7 +19668,8 @@ export function ThreeDView(props: ThreeDViewProps) {
     // eslint-disable-next-line react-hooks/refs -- Compares input identities only; never reads a ref's current value.
     isSelectionOnlyPublication(paintedInputs, inputs) ? inputs : paintedInputs
   return <>
-    <DeferredThreeDScene key={projectRevision} {...sceneInputs} onPreparationHostChange={setPreparationHost} onProjectSceneReady={finishProjectPreparation} />
+    <DeferredThreeDScene key={projectRevision} {...sceneInputs} onPreparationHostChange={setPreparationHost}
+      onProjectScenePreparing={beginProjectPreparation} onProjectSceneReady={finishProjectPreparation} />
     {preparationHost && projectPreparing ? createPortal(
       <div className="viewport-preparing-overlay" role="status" aria-live="polite" aria-busy="true" data-project-revision={projectRevision}>
         <div className="viewport-preparing-panel">Preparing 3D scene...</div>
@@ -19747,6 +19697,7 @@ function DeferredCanvasContents({ children }: { children: ReactNode }) {
 
 function ThreeDScene({
   onPreparationHostChange,
+  onProjectScenePreparing,
   onProjectSceneReady,
   lightingUpdateMode = 'automatic',
   liveGeometryFloors,
@@ -19805,11 +19756,17 @@ function ThreeDScene({
   showAllFloors,
   showImages = false,
   surfaceAssignments,
-}: ThreeDViewProps & { liveGeometryFloors: { current: FloorLevel[] }; liveLightingInput: IndirectLiveInput; isWallGeometryPending: boolean; isRoofGeometryPending: boolean; isCooperativePreparationPending: boolean; onPreparationHostChange: (host: HTMLDivElement | null) => void; onProjectSceneReady: (revision: number) => void }) {
+}: ThreeDViewProps & { liveGeometryFloors: { current: FloorLevel[] }; liveLightingInput: IndirectLiveInput; isWallGeometryPending: boolean; isRoofGeometryPending: boolean; isCooperativePreparationPending: boolean; onPreparationHostChange: (host: HTMLDivElement | null) => void; onProjectScenePreparing: () => void; onProjectSceneReady: (revision: number) => void }) {
+  const settings = useEditorSettings()
+  const [preparingAllFloors, setPreparingAllFloors] = useState(!readOnly && !basicSceneDiagnostic && !showAllFloors && sourceFloors.length > 1)
   const finishProjectPresentation = useCallback(() => {
+    if (preparingAllFloors) {
+      setPreparingAllFloors(false)
+      return
+    }
     traceEditorPreparation('interactive-3d', lightingResetRevision)
     onProjectSceneReady(lightingResetRevision)
-  }, [onProjectSceneReady, lightingResetRevision])
+  }, [onProjectSceneReady, lightingResetRevision, preparingAllFloors])
   const viewportScene = useRef<Scene | null>(null)
   const houseLabCamera = useRef<import('three').Camera | null>(null)
   const [bakeRevision, setBakeRevision] = useState(0)
@@ -19855,6 +19812,10 @@ function ThreeDScene({
     const model = normalizeViewportLightingModel(value)
     const scene = viewportScene.current
     if (scene && model !== lightingModel) {
+      if (model !== 'design' && !showAllFloors && sourceFloors.length > 1) {
+        onProjectScenePreparing()
+        setPreparingAllFloors(true)
+      }
       publishViewportLightingMode(scene, model)
       requestShaderWarmup(scene)
     }
@@ -19984,7 +19945,7 @@ function ThreeDScene({
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [isTransformingModel, setIsTransformingModel] = useState(false)
   const [isXrPresenting, setIsXrPresenting] = useState(false)
-  const showAllFloorsInScene = showAllFloors || isXrPresenting
+  const showAllFloorsInScene = showAllFloors || isXrPresenting || preparingAllFloors
   const engineStatusRef = useRef<HTMLDivElement>(null)
   const viewerStatusRef = useRef<HTMLDivElement>(null)
   const engineStatusTimerRef = useRef<number | null>(null)
@@ -20095,7 +20056,8 @@ function ThreeDScene({
   const [sceneShadowControl] = useState(() => createLightShadowControl(lightingView==='custom'?localRenderOptions.shadows:true))
   const [groundShadowRetention] = useState(() => ({ value: .55 }))
   const [exteriorAmbientTint] = useState(() => ({ value: new Vector3(1, 1, 1) }))
-  const groundDisplayTint = !readOnly && !basicSceneDiagnostic ? '#c2c8c4' : undefined
+  const outdoorGroundMaterial = surfaceMaterialsById.get(settings.groundMaterialId)
+  const groundDisplayTint = !outdoorGroundMaterial && !readOnly && !basicSceneDiagnostic ? '#c2c8c4' : undefined
   const groundShadowShader = useMemo(() => withGroundShadowContrast(groundShadowRetention, exteriorAmbientTint, groundDisplayTint),
     [groundShadowRetention, exteriorAmbientTint, groundDisplayTint])
   useLayoutEffect(() => { groundShadowRetention.value = renderOptions.skyMode === 'overcast' ? .96 : .55 }, [groundShadowRetention, renderOptions.skyMode])
@@ -20293,12 +20255,13 @@ function ThreeDScene({
   // A disabled lamp remains at its authored position with zero power.
   const indirectLocalLights = useMemo(() => !designMode && renderOptions.lights ? floors.flatMap(floor => getFloorLocalLightSlots(floor, true)) : [],
     [designMode, floors, renderOptions.lights])
-  const lightingKeyInput = useMemo(() => designMode ? undefined : ({ kind: 'lighting-keys' as const,
-    project: { floors: sourceFloors.map(floor => ({ ...floor, groundImage: undefined })), sunPosition: lightDirection, surfaceAssignments },
-    models: new Map(modelsById), materials: new Map(surfaceMaterialsById),
-    // Registries are mutable; the asset revision invalidates their snapshots.
-    assetRevision: modelAssetVersion,
-  }), [designMode, sourceFloors, lightDirection, surfaceAssignments, modelAssetVersion])
+  const lightingKeyInput = useMemo(() => {
+    if (designMode) return undefined
+    const project = { floors: sourceFloors.map(floor => ({ ...floor, groundImage: undefined })), sunPosition: lightDirection, surfaceAssignments }
+    // Resolve the used assets and their saved texture hashes before postMessage
+    // can clone the entire personal library into the lighting worker.
+    return { kind: 'lighting-keys' as const, project, assets: indirectProjectAssets(project, modelsById, surfaceMaterialsById) }
+  }, [designMode, sourceFloors, lightDirection, surfaceAssignments, modelAssetVersion])
   const countLightingKey = useCallback(() => {
     if (viewportScene.current) recordViewportLightingWork(viewportScene.current, 'cacheKeyRequests')
   }, [])
@@ -20357,18 +20320,16 @@ function ThreeDScene({
     exteriorSides: getExteriorWallSidesByWallId(data.geometryContextWalls, data.rooms),
     openingDepths: getWallOpeningDepthsByModelId(data.geometryContextWalls),
   })), [preparedFloors])
-  // Selecting another storey cannot change the geometry of an all-floor tour.
-  const belowAssemblyFloorId = showAllFloorsInScene ? undefined : floorBelowActive?.id
   const storeyRequest = useMemo(() => ({
     kind: 'storeys' as const, floors: storeyInputs,
     assemblyFloorIds: renderOptions.floorSlabs
-      ? showAllFloorsInScene ? preparedFloors.map(data => data.floor.id) : belowAssemblyFloorId ? [belowAssemblyFloorId] : []
+      ? preparedFloors.map(data => data.floor.id)
       : [],
     roofContacts: wallClippingRoofs.flatMap(candidate => candidate.roof.clipsGeometry === false ? [] :
       candidate.abuttingWalls.map(({wall}) => ({ floorId: candidate.floorId, wallId: wall.id,
         faces: getRoofRenderableOuterFaces(candidate.resolved) }))),
     wallBodyPerimeters: WALL_BODY_PERIMETER_MESH_ENABLED, roomSurfaces: ROOM_SURFACE_WALL_RENDERER_ENABLED,
-  }), [storeyInputs, preparedFloors, renderOptions.floorSlabs, showAllFloorsInScene, belowAssemblyFloorId, wallClippingRoofs])
+  }), [storeyInputs, preparedFloors, renderOptions.floorSlabs, wallClippingRoofs])
   const preparedStoreys = useBuildingStoreys(storeyRequest)
   const storeyGeometry = preparedStoreys.value
   const stairWallCuts = useMemo(() => {
@@ -20532,6 +20493,8 @@ function ThreeDScene({
   const activeLocalLightLimit = isXrPresenting
     ? Math.min(localLightLimit, XR_MAX_REALTIME_LOCAL_LIGHTS)
     : designMode ? 0 : cameraLightBudgetEnabled ? localLightLimit : INDIRECT_MAX_LOCAL_LIGHTS
+  const capacities = useMemo(() => getLocalLightPoolCapacities(renderedFloors, activeLocalLightLimit, 0),
+    [renderedFloors, activeLocalLightLimit])
   const shaderWarmupKey = useMemo(
     () =>
       JSON.stringify({
@@ -20540,16 +20503,14 @@ function ThreeDScene({
         // programs just because the next building has another storey.
         shadows: renderOptions.shadows && !isXrPresenting,
         skybox: !designMode && renderOptions.skybox,
-        lights: designMode ? null : getLocalLightPoolCapacities(visibleRenderedFloors, activeLocalLightLimit, 0),
+        lights: designMode ? null : capacities,
       }),
     [
       isXrPresenting,
       designMode,
-      activeLocalLightLimit,
-      localShadowLightLimit,
+      capacities,
       renderOptions.shadows,
       renderOptions.skybox,
-      visibleRenderedFloors,
     ],
   )
   const lightIndicator = useMemo(() => {
@@ -20662,11 +20623,11 @@ function ThreeDScene({
       if (!showAllFloorsInScene && floorId !== activeFloorId) continue
       const input = floorSurfaceInputs.get(floorId)!
       tops.set(floorId, prepareFloorTopSurfaces(data, input.floorOpenings, input.floorStairOpenings,
-        surfaceAssignments, dormerInteriors.floorRecesses, !showAllFloorsInScene))
+        surfaceAssignments, dormerInteriors.floorRecesses, !showAllFloorsInScene, settings))
     }
     return tops
   }, [renderOptions.roofsOnly, visibleRenderedFloors, showAllFloorsInScene, activeFloorId, floorSurfaceInputs,
-    surfaceAssignments, dormerInteriors.floorRecesses])
+    surfaceAssignments, dormerInteriors.floorRecesses, modelAssetVersion, settings])
   const scenePreparationPending =
     preparedBuildingRooms.pending || preparedGables.pending || preparedStoreys.pending ||
     isRoofGeometryPending || isCooperativePreparationPending ||
@@ -20805,7 +20766,7 @@ function ThreeDScene({
         })
         const indirect = scene.userData.getIndirectUniforms?.()
         if (indirect) { indirect.hdGIDisplayStrength.value = 0; indirect.hdGIIndoorFill.value = renderOptions.nightAmbientTerm }
-        if (scene.background instanceof Color) scene.background.set('#020617')
+        if (scene.background instanceof Color) scene.background.set(settings.backgroundColor ?? '#020617')
       }
     }
     const activityMessage = (() => {
@@ -21210,95 +21171,11 @@ function ThreeDScene({
         />
       </group>
     )) : visibleRenderedFloors.map((renderedFloor) => {
-      const {
-        externalWallFootprintGroups,
-        externalWallUnionFootprints,
-        externalWallUnionWallIds,
-        floor,
-        geometryContextWalls,
-        internalWallFootprintGroups,
-        renderedWalls,
-        roomSurfacePolygonsBySignature,
-        rooms,
-        wallBodyOccluders,
-      } = renderedFloor
+      const { externalWallFootprintGroups, externalWallUnionWallIds, floor, geometryContextWalls,
+        internalWallFootprintGroups, renderedWalls, roomSurfacePolygonsBySignature, rooms, wallBodyOccluders } = renderedFloor
       const isActive = floor.id === activeFloorId
-      const usesExternalWallUnion =
-        !WALL_BODY_PERIMETER_MESH_ENABLED &&
-        isActive &&
-        externalWallUnionFootprints.length > 0
-      const externalWallUnionWallIdSet = new Set(
-        externalWallUnionWallIds,
-      )
-      const wallsByIdForFloor = new Map(
-        geometryContextWalls.map((wall) => [wall.id, wall]),
-      )
-      const activeVisibleRoomSignatures: ReadonlySet<string> | null = null
-      const externalUnionFilteredRenderedWallsForFloor = usesExternalWallUnion
-        ? renderedWalls.filter(
-            (renderedWall) =>
-              !externalWallUnionWallIdSet.has(renderedWall.wall.id) &&
-              wallTouchesVisibleRoom(
-                renderedWall.wall,
-                rooms,
-                activeVisibleRoomSignatures,
-              ),
-          )
-        : renderedWalls.filter(
-            (renderedWall) =>
-              wallTouchesVisibleRoom(
-                renderedWall.wall,
-                rooms,
-                activeVisibleRoomSignatures,
-              ),
-          )
-      const wallEngineCandidateRenderedWalls =
-        getWallEngineCandidateRenderedWalls(
-          externalUnionFilteredRenderedWallsForFloor,
-          surfaceAssignments,
-        )
-      const wallEngineCandidateWallIds = new Set(
-        wallEngineCandidateRenderedWalls.map(
-          (renderedWall) => renderedWall.wall.id,
-        ),
-      )
-      const wallEngineHandledInternalFootprintWallIds =
-        getWallIdsForEngineHandledInternalFootprintGroups(
-          internalWallFootprintGroups,
-          wallEngineCandidateWallIds,
-        )
-      const legacyInternalWallFootprintWallIdSet =
-        getWallIdsForLegacyInternalFootprintGroups(
-          internalWallFootprintGroups,
-          wallEngineCandidateWallIds,
-        )
-      const visibleRenderedWallsForFloor =
-        externalUnionFilteredRenderedWallsForFloor.filter(
-          (renderedWall) =>
-            !legacyInternalWallFootprintWallIdSet.has(
-              renderedWall.wall.id,
-            ),
-        )
-      const wallEngineRenderedWalls = wallEngineCandidateRenderedWalls.filter(
-        (renderedWall) =>
-          !legacyInternalWallFootprintWallIdSet.has(renderedWall.wall.id),
-      )
-      const wallEngineRenderedWallIds = new Set(
-        wallEngineRenderedWalls.map((renderedWall) => renderedWall.wall.id),
-      )
-      const legacyVisibleRenderedWallsForFloor =
-        wallEngineRenderedWalls.length > 0
-          ? visibleRenderedWallsForFloor.filter(
-              (renderedWall) =>
-                !wallEngineRenderedWallIds.has(renderedWall.wall.id),
-            )
-          : visibleRenderedWallsForFloor
-      const slabIsSolid = floor.id === floorBelowActive?.id
       const { upperFloor, ceilingRoomSignatures, hasHorizontalCeiling, floorStairOpenings, floorOpenings, ceilingOpenings, ceilingRoofCutouts, slabRoofCutouts } = floorSurfaceInputs.get(floor.id)!
       const topCoverage = upperFloor ? floorTops.get(upperFloor.id)?.coverage : undefined
-      const hasShadowSurface = renderOptions.shadows && isActive
-      const visibleRoomsForFloor = rooms
-      const visibleModelsForFloor = floor.models ?? []
       const floorHasRoofs = (floor.roofs ?? []).length > 0
       const shouldRenderSlab =
         !showAllFloorsInScene &&
@@ -21306,7 +21183,7 @@ function ThreeDScene({
           floor.id === floorBelowActive?.id) ||
           (renderOptions.shadows && isActive && !floorHasRoofs && hasHorizontalCeiling))
 
-      if (showAllFloorsInScene) {
+      if (showAllFloorsInScene || isActive) {
         return (
           <group key={`${sceneRevision}:${floor.id}`}>
               <FloorRenderBoundary
@@ -21316,11 +21193,12 @@ function ThreeDScene({
                   surfaceAssignments,
                 )}
               >
-              {renderOptions.floorSlabs && upperFloor ? (
+              {(showAllFloorsInScene ? renderOptions.floorSlabs && upperFloor : shouldRenderSlab) ? (
                 <CeilingSlab stairFloors={floors}
                   castsShadow={renderOptions.shadows}
                   floor={floor}
-                  isSolid
+                  isSolid={showAllFloorsInScene}
+                  sunShadowBlocker={!showAllFloorsInScene && !floorHasRoofs}
                   onRegisterPickTarget={registerPickTarget}
                   openings={ceilingOpenings}
                   roofCutouts={slabRoofCutouts}
@@ -21365,7 +21243,7 @@ function ThreeDScene({
                 showCeiling={hasHorizontalCeiling}
                 ceilingOpenings={ceilingOpenings}
                 elevation={floor.elevation}
-                floorPlane={getFloorPlaneBounds(floor)}
+                floorPlane={showAllFloorsInScene ? getFloorPlaneBounds(floor) : null}
                 floorId={floor.id}
                 floorOpenings={floorOpenings}
                 onRegisterPickTarget={registerPickTarget}
@@ -21422,6 +21300,7 @@ function ThreeDScene({
                 onRegisterPickTarget={registerPickTarget}
                 renderedWalls={renderedWalls}
                 rooms={rooms}
+                roofFaceSide={showAllFloorsInScene ? undefined : roofFaceSide}
                 selectedRoofId={selectedRoofId}
                 selectedSurface={selectedSurface}
                 shadowsEnabled={renderOptions.shadows}
@@ -21433,7 +21312,7 @@ function ThreeDScene({
         )
       }
 
-      if (!isActive) return shouldRenderSlab ? (
+      return shouldRenderSlab ? (
         <group key={`${sceneRevision}:${floor.id}`}>
         <CeilingSlab stairFloors={floors}
           castsShadow={renderOptions.shadows} floor={floor} isSolid
@@ -21456,305 +21335,6 @@ function ThreeDScene({
           wallClippingRoofs={wallClippingRoofs} wireframe={renderOptions.wireframe} />
         </group>
       ) : null
-
-      return (
-        <group key={`${sceneRevision}:${floor.id}`}>
-          <FloorRenderBoundary
-            floorId={floor.id}
-            resetKey={getFloorRenderResetKey(
-              floor,
-              surfaceAssignments,
-            )}
-          >
-            {shouldRenderSlab ? (
-              <CeilingSlab stairFloors={floors}
-                castsShadow={renderOptions.shadows}
-                floor={floor}
-                isSolid={slabIsSolid}
-                onRegisterPickTarget={registerPickTarget}
-                openings={ceilingOpenings}
-                roofCutouts={slabRoofCutouts}
-                undersideRoofCutouts={ceilingRoofCutouts}
-                selectedSurface={selectedSurface}
-                sunShadowBlocker={isActive && !slabIsSolid && !floorHasRoofs}
-                surfaceAssignments={surfaceAssignments}
-                topCoverage={topCoverage}
-                upperFloor={upperFloor}
-                wireframe={renderOptions.wireframe}
-              />
-            ) : null}
-            {isActive ? (
-              <>
-                <FloorTopSurfaces floor={floor} top={floorTops.get(floor.id)} rooms={rooms}
-                  surfaceAssignments={surfaceAssignments} selectedSurface={selectedSurface} shadowsEnabled={renderOptions.shadows}
-                  wireframe={renderOptions.wireframe} onRegisterPickTarget={registerPickTarget} />
-                <BakedFloorLightmap
-                  daylightEnabled={renderOptions.daylight}
-                  enabled={renderOptions.bakedLightmaps}
-                  floor={floor}
-                  lightDirection={lightDirection}
-                  roomSurfacePolygonsBySignature={roomSurfacePolygonsBySignature}
-                  rooms={visibleRoomsForFloor}
-                  walls={geometryContextWalls}
-                  wireframe={renderOptions.wireframe}
-                />
-                <RoomCeilingFinishes
-                ceilingRoomSignatures={ceilingRoomSignatures}
-                enabled={hasHorizontalCeiling}
-                  elevation={floor.elevation}
-                  floorId={floor.id}
-                  openings={ceilingOpenings}
-                  roomSurfacePolygonsBySignature={roomSurfacePolygonsBySignature}
-                  roomHeight={floor.roomHeight}
-                  rooms={rooms}
-                  roofCutouts={ceilingRoofCutouts}
-                  shadowsEnabled={renderOptions.shadows}
-                  surfaceAssignments={surfaceAssignments}
-                  visibleRoomSignatures={activeVisibleRoomSignatures}
-                  wireframe={renderOptions.wireframe}
-                />
-                <SelectableRoomSurfaces
-                ceilingRoomSignatures={ceilingRoomSignatures}
-                showCeiling={hasHorizontalCeiling}
-                  ceilingOpenings={ceilingOpenings}
-                  elevation={floor.elevation}
-                  floorPlane={null}
-                  floorId={floor.id}
-                  floorOpenings={floorOpenings}
-                  onRegisterPickTarget={registerPickTarget}
-                  roomHeight={floor.roomHeight}
-                  roomSurfacePolygonsBySignature={roomSurfacePolygonsBySignature}
-                  rooms={rooms}
-                  roofCutouts={ceilingRoofCutouts}
-                  selectedSurface={selectedSurface}
-                  visibleRoomSignatures={activeVisibleRoomSignatures}
-                />
-              </>
-            ) : null}
-            <WallEngineExclusionDebugRecorder
-              externalWallUnionWallIds={
-                usesExternalWallUnion ? externalWallUnionWallIds : []
-              }
-              floorId={floor.id}
-              legacyInternalWallFootprintWallIds={Array.from(
-                legacyInternalWallFootprintWallIdSet,
-              )}
-              renderedWalls={renderedWalls}
-              surfaceAssignments={surfaceAssignments}
-            />
-            {usesExternalWallUnion
-              ? externalWallFootprintGroups.map((group) => {
-                  const sourceWalls = (group.wallIds ?? [group.wallId])
-                    .map((wallId) => wallsByIdForFloor.get(wallId))
-                    .filter((wall): wall is Wall => Boolean(wall))
-
-                  if (
-                    !sourceWalls.some((wall) =>
-                      wallTouchesVisibleRoom(
-                        wall,
-                        rooms,
-                        activeVisibleRoomSignatures,
-                      ),
-                    )
-                  ) {
-                    return null
-                  }
-
-                  return (
-                <WallFootprintMeshes
-                  key={group.wallId}
-                  castsShadow={hasShadowSurface}
-                  elevation={floor.elevation}
-                  floorId={floor.id}
-                  footprints={group.footprints}
-                  geometryContextRenderedWalls={renderedWalls}
-                  geometryContextWalls={geometryContextWalls}
-                  height={floor.roomHeight}
-                  onRegisterPickTarget={registerPickTarget}
-                  rooms={visibleRoomsForFloor}
-                  selectedWallId={selectedWallId}
-                  selectedSurface={selectedSurface}
-                  sourceWalls={sourceWalls}
-                  surfaceAssignments={surfaceAssignments}
-                  wallKind="external"
-                  wireframe={renderOptions.wireframe}
-                />
-                  )
-                })
-              : null}
-            {isActive
-              ? internalWallFootprintGroups
-                  .filter((group) => group.wallIds && group.wallIds.length > 1)
-                  .filter(
-                    (group) =>
-                      !internalFootprintGroupUsesWallEngine(
-                        group,
-                        wallEngineHandledInternalFootprintWallIds,
-                      ),
-                  )
-                  .map((group) => ({
-                    group,
-                    sourceWalls: (group.wallIds ?? [group.wallId])
-                      .map((wallId) => wallsByIdForFloor.get(wallId))
-                      .filter((wall): wall is Wall => Boolean(wall)),
-                  }))
-                  .filter(({ sourceWalls }) =>
-                    sourceWalls.some((wall) =>
-                      wallTouchesVisibleRoom(
-                        wall,
-                        rooms,
-                        activeVisibleRoomSignatures,
-                      ),
-                    ),
-                  )
-                  .map(({ group, sourceWalls }) => (
-                    <WallFootprintMeshes
-                      key={group.wallId}
-                      castsShadow={hasShadowSurface}
-                      elevation={floor.elevation}
-                      floorId={floor.id}
-                      footprints={group.footprints}
-                      geometryContextRenderedWalls={renderedWalls}
-                      geometryContextWalls={geometryContextWalls}
-                      height={floor.roomHeight}
-                      includeVerticalFaces={Boolean(
-                        group.wallIds && group.wallIds.length > 1,
-                      )}
-                      onRegisterPickTarget={registerPickTarget}
-                      rooms={visibleRoomsForFloor}
-                      selectedWallId={selectedWallId}
-                      selectedSurface={selectedSurface}
-                      sourceWalls={sourceWalls}
-                      surfaceAssignments={surfaceAssignments}
-                      wallKind="internal"
-                      wireframe={renderOptions.wireframe}
-                    />
-                  ))
-              : null}
-            {wallEngineRenderedWalls.length > 0 || visibleRoomsForFloor.length > 0 ? (
-              <WallEngineWallMeshes
-                authoredWalls={floor.walls}
-                castsShadow={hasShadowSurface}
-                clipToInheritedRoofs={Boolean(floor.floorFootprints?.length)}
-                elevation={floor.elevation}
-                externalFootprintWallIds={externalWallUnionWallIdSet}
-                floorId={floor.id}
-                onRegisterPickTarget={registerPickTarget}
-                renderedWalls={wallEngineRenderedWalls}
-                roomSurfaceDebugRenderedWalls={renderedWalls}
-                rooms={visibleRoomsForFloor}
-                selectedSurface={selectedSurface}
-                selectedWallId={selectedWallId}
-                showWallPerimeter={renderOptions.wallPerimeter}
-                surfaceAssignments={surfaceAssignments}
-                wallClippingRoofs={wallClippingRoofs}
-                wireframe={renderOptions.wireframe}
-              />
-            ) : null}
-            {legacyVisibleRenderedWallsForFloor.map((renderedWall) => (
-              <WallMesh
-                key={renderedWall.wall.id}
-                castsShadow={hasShadowSurface}
-                elevation={floor.elevation}
-                floorId={floor.id}
-                isActive={isActive}
-                onRegisterPickTarget={registerPickTarget}
-                renderedWall={renderedWall}
-                selectedWallId={selectedWallId}
-                selectedSurface={selectedSurface}
-                surfaceAssignments={surfaceAssignments}
-                wallBodyOccluders={wallBodyOccluders}
-                wireframe={renderOptions.wireframe}
-              />
-            ))}
-            {isActive ? (
-              <SkirtingBoards
-                stairOpenings={floorStairOpenings}
-                elevation={floor.elevation}
-                floorId={floor.id}
-                geometryContextWalls={geometryContextWalls}
-                models={visibleModelsForFloor}
-                renderedWalls={renderedWalls}
-                roomSurfacePolygonsBySignature={roomSurfacePolygonsBySignature}
-                rooms={visibleRoomsForFloor}
-                wallClippingRoofs={wallClippingRoofs}
-                wireframe={renderOptions.wireframe}
-              />
-            ) : null}
-            {isActive ? (
-              <FakeAmbientOcclusion
-                elevation={floor.elevation}
-                geometryContextWalls={geometryContextWalls}
-                intensity={fakeAmbientOcclusionIntensity}
-                roomSurfacePolygonsBySignature={
-                  roomSurfacePolygonsBySignature
-                }
-                rooms={visibleRoomsForFloor}
-                visible={
-                  fakeAmbientOcclusionEnabled && !renderOptions.wireframe
-                }
-              />
-            ) : null}
-            {isActive ? (
-              <Suspense fallback={null}>
-                {visibleModelsForFloor.map((model) => (
-                  <ModelLoadBoundary
-                    key={`${model.id}:${modelAssetVersion}`}
-                    modelId={model.id}
-                  >
-                    <ModelMesh
-                      daylightEnabled={renderOptions.daylight}
-                      elevation={floor.elevation}
-                      floorId={floor.id}
-                      frustumCullingEnabled={objectFrustumCullingEnabled}
-                      isActive={isActive}
-                      isSelected={isModelSelected(model.id)}
-                      lightMarkersVisible={renderOptions.lightMarkers}
-                      model={model}
-                      models={visibleModelsForFloor}
-                      modelAssetVersion={modelAssetVersion}
-                      pickTargetsRef={pickTargetsRef}
-                      onRegisterPickTarget={registerPickTarget}
-                      onTransformActiveChange={setTransformingModel}
-                      onUpdateModel={onUpdateModel}
-                      roomHeight={floor.roomHeight}
-                      rooms={visibleRoomsForFloor}
-                      roofs={floor.roofs ?? []}
-                      shadowsEnabled={renderOptions.shadows}
-                      surfaceAssignments={surfaceAssignments}
-                      stairSnapWalls={
-                        upperFloor
-                          ? [...floor.walls, ...upperFloor.walls]
-                          : floor.walls
-                      }
-                      stairUpperFloorElevation={upperFloor?.elevation}
-                      transformEnabled={selectedModelId === model.id}
-                      transformMode={transformMode}
-                      walls={floor.walls}
-                      wireframe={renderOptions.wireframe}
-                    />
-                  </ModelLoadBoundary>
-                ))}
-              </Suspense>
-            ) : null}
-            <RoofMeshes
-              buildingRoomVolumes={buildingRoomVolumes}
-              wallClippingRoofs={wallClippingRoofs}
-              floor={floor}
-              isActive={isActive}
-              onRegisterPickTarget={registerPickTarget}
-              renderedWalls={renderedWalls}
-              rooms={rooms}
-              roofFaceSide={roofFaceSide}
-              selectedRoofId={selectedRoofId}
-              selectedSurface={selectedSurface}
-              shadowsEnabled={renderOptions.shadows}
-              surfaceAssignments={surfaceAssignments}
-              wireframe={renderOptions.wireframe}
-            />
-          </FloorRenderBoundary>
-        </group>
-      )
     })
   ), [
     activeFloorId, buildingRoomVolumes, dormerInteriors, fakeAmbientOcclusionEnabled,
@@ -21904,7 +21484,7 @@ function ThreeDScene({
                     health:scene?.userData.getRendererHealth?.(),warmup:scene?.userData.shaderWarmupProfile,
                     refinement:scene?.userData.localSunPreview,events:engineLogEntries.slice(-160)}
                   const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}))
-                  const anchor=document.createElement('a');anchor.href=url;anchor.download='house-designer-performance.json';anchor.click()
+                  const anchor=document.createElement('a');anchor.href=url;anchor.download='habreno-performance.json';anchor.click()
                   window.setTimeout(()=>URL.revokeObjectURL(url),1000)
                 }}>Save performance report</button>
                 <fieldset className="viewport-custom-settings" disabled={lightingView!=='custom'}>
@@ -22401,7 +21981,7 @@ function ThreeDScene({
             <PbrEnvironmentProvider
               disabled={!effectsStarted}
               studio={designMode}
-              daylightSky={designMode ? undefined : {enabled:renderOptions.daylight,mode:renderOptions.skyMode,strength:renderOptions.skyStrength,background:!renderOptions.skybox}}
+              daylightSky={designMode ? undefined : {enabled:renderOptions.daylight,mode:renderOptions.skyMode,strength:renderOptions.skyStrength,background:!settings.backgroundColor && !settings.skyboxId && !renderOptions.skybox}}
               onReady={finishEnvironmentPreparation}
               intensity={designMode || renderOptions.daylight ? 0.55 : renderOptions.lights ? 0.16 : 0}
             >
@@ -22517,7 +22097,7 @@ function ThreeDScene({
               warmupKey={`${shaderWarmupKey}:${activeLocalLightLimit}:${designSunShadows}`}
             />}
             {basicSceneDiagnostic ? <BasicSceneRenderer pending={scenePreparationPendingReasons} /> : <SceneRenderer key={`display-${rendererContextGeneration}`} contentRevision={`${floorGeometryStatusKey}:${roofGeometryKey}:${sceneRevision}`} opaquePending={shaderWarmupBlocked} onOpaqueReady={startLightingPreparation} lightingStarted={lightingStarted} onLightingReady={startEffectsPreparation} blocked={!effectsStarted || !environmentReady || initialScenePreparationPending || isShaderWarmupPending || isAssetLoadPending || isTexturePreloadPending} offscreen={postprocessingEnabled}
-              onSceneReady={finishProjectPresentation}
+              onSceneReady={finishProjectPresentation} requirePreparedFrame={preparingAllFloors}
               designMode={designMode}
               modellingDisplay={modellingLighting}
               limitIdleDraws={!viewLighting.adapt}
@@ -22548,17 +22128,18 @@ function ThreeDScene({
               visibleRenderedFloors={visibleRenderedFloors}
             />
             </>}
-            {!designMode && !renderOptions.daylight&&<color
+            {!settings.skyboxId && !designMode && (settings.backgroundColor || !renderOptions.daylight) && <color
               attach="background"
-              args={[renderOptions.daylight ? '#eef2f7' : '#020617']}
+              args={[settings.backgroundColor ?? '#020617']}
             />}
-            {!designMode && !renderOptions.roofsOnly && renderOptions.daylight && renderOptions.skybox ? (
+            {!settings.skyboxId && !settings.backgroundColor && !designMode && !renderOptions.roofsOnly && renderOptions.daylight && renderOptions.skybox ? (
               <CountrysideSkybox />
             ) : null}
-            {designMode && <DesignLighting sun={designSunShadows ? <SunLight
+            {designMode && <DesignLighting background={settings.backgroundColor} showBackground={!settings.skyboxId} sun={designSunShadows ? <SunLight
               design enabled shadows skyMode="clear" lightDirection={lightDirection}
               previewDirectionRef={sunPreviewDirectionRef} sceneBounds={sceneBounds} shadowMapSize={rendererShadowSize}
             /> : undefined} />}
+            {settings.skyboxId && <SkyboxBackground key={settings.skyboxId} id={settings.skyboxId} onError={showEngineStatus} />}
             {!designMode && lightingStarted && <>
             <AmbientFillLight
               exteriorTint={exteriorAmbientTint}
@@ -22585,7 +22166,7 @@ function ThreeDScene({
               localLightIds={localLightIds}
               shadowControl={effectiveLightShadowControl}
               maxLights={activeLocalLightLimit}
-              maxShadowLights={0}
+              capacities={capacities}
               shadowsEnabled={renderOptions.shadows && !isXrPresenting}
               visibleRenderedFloors={visibleRenderedFloors}
             />
@@ -22605,7 +22186,7 @@ function ThreeDScene({
               shadowControl={effectiveLightShadowControl}
               localLightIds={localLightIds}
               maxLights={activeLocalLightLimit}
-              maxShadowLights={0}
+              capacities={capacities}
               visibleRenderedFloors={visibleRenderedFloors}
             />
             {developerLighting && furnitureLightingEnabled && furnitureLightingId && <FurnitureLightingExperiment
@@ -22684,14 +22265,20 @@ function ThreeDScene({
                   renderOrder={0}
                   userData={{ houseDesignerRole: 'ground-plane' }}
                 >
-                  <planeGeometry args={[groundPlaneBounds.size, groundPlaneBounds.size]} />
-                  <meshStandardMaterial
+                  <planeGeometry args={[groundPlaneBounds.size, groundPlaneBounds.size]} onUpdate={geometry => {
+                    const positions = geometry.attributes.position, uv = geometry.attributes.uv
+                    for (let i = 0; i < uv.count; i++) uv.setXY(i,
+                      positions.getX(i) + groundPlaneBounds.centerX, positions.getY(i) - groundPlaneBounds.centerZ)
+                    uv.needsUpdate = true
+                  }} />
+                  {outdoorGroundMaterial ? <SurfaceMeshStandardMaterial material={outdoorGroundMaterial}
+                    groundShader={groundShadowShader} wireframe={renderOptions.wireframe} /> : <meshStandardMaterial
                     {...groundShadowShader}
                     color="#f8fafc"
                     userData={{ groundDisplayTint }}
                     depthWrite
                     wireframe={renderOptions.wireframe}
-                  />
+                  />}
                 </mesh>
               </>
             ) : null}

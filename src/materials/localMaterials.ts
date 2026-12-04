@@ -102,7 +102,7 @@ export function chooseMaterialSaveFile(productName: string) {
     suggestedName: string; types: { description: string; accept: Record<string, string[]> }[]
   }) => Promise<ProjectFileHandle> }
   return pickerWindow.showSaveFilePicker?.({ suggestedName: materialFileName(productName),
-    types: [{ description: 'House Designer material', accept: { 'application/json': ['.json'] } }] })
+    types: [{ description: 'Habreno material', accept: { 'application/json': ['.json'] } }] })
 }
 
 export async function saveMaterialToDevice(material: SurfaceMaterialProduct, handle: ProjectFileHandle | undefined): Promise<'saved' | 'downloaded'> {
@@ -150,8 +150,9 @@ function openLibrary(): Promise<IDBDatabase> {
   })
 }
 
-let loadingMaterials: Promise<SurfaceMaterialProduct[]> | undefined
-export function loadLocalMaterials() {
+type PersonalLibrary = { materials: SurfaceMaterialProduct[]; removedIds: Set<string> }
+let loadingMaterials: Promise<PersonalLibrary> | undefined
+export function loadPersonalMaterialLibrary() {
   if (!loadingMaterials) {
     const read = readLocalMaterials().finally(() => {
       if (loadingMaterials === read) loadingMaterials = undefined
@@ -159,6 +160,10 @@ export function loadLocalMaterials() {
     loadingMaterials = read
   }
   return loadingMaterials
+}
+
+export async function loadLocalMaterials() {
+  return (await loadPersonalMaterialLibrary()).materials
 }
 
 const libraryListeners = new Set<() => void>()
@@ -189,7 +194,7 @@ function notifyMaterialWrite() {
 
 // Materials in a house are snapshots. A newer library finish (or its folder)
 // can have changed since the house was saved.
-function equalMaterialData(a: unknown, b: unknown): boolean {
+export function equalMaterialData(a: unknown, b: unknown): boolean {
   if (a === b) return true
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false
   const left = Object.entries(a).filter(([, value]) => value !== undefined)
@@ -204,30 +209,36 @@ function sameLibraryFinish(a: SurfaceMaterialProduct, b: SurfaceMaterialProduct)
 }
 
 /** Checking and adding in one transaction protects a library shared by multiple open tabs. */
-async function readOrAddMaterial(db: IDBDatabase, material: SurfaceMaterialProduct, onAdded: () => void) {
+async function readOrAddMaterial(db: IDBDatabase, material: SurfaceMaterialProduct, onAdded: () => void,
+  importRemoved: boolean, knownConflict: boolean) {
   const result = await new Promise<unknown>((resolve, reject) => {
     const tx = db.transaction('materials', 'readwrite')
     const store = tx.objectStore('materials')
     const get = store.get(material.id)
     get.onsuccess = () => {
-      if (get.result === undefined) store.add(material)
+      if (!knownConflict && (get.result === undefined || (importRemoved && get.result.removed === true))) store.put(material)
     }
     tx.oncomplete = () => {
-      if (get.result === undefined) onAdded()
-      resolve(get.result ?? material)
+      const removed = get.result?.removed === true
+      if (!knownConflict && (get.result === undefined || (importRemoved && removed))) onAdded()
+      // A house still renders its embedded finish after removal from My materials.
+      if (removed && !importRemoved) resolve(material)
+      else if (knownConflict) resolve(undefined)
+      else resolve(removed ? material : get.result ?? material)
     }
     tx.onabort = () => reject(tx.error ?? new Error('Could not restore the house materials to the library.'))
   })
-  return readLocalMaterial(result)
+  return result === undefined ? undefined : readLocalMaterial(result)
 }
 
-async function restoreMaterialRevision(material: SurfaceMaterialProduct, known: Map<string, SurfaceMaterialProduct>, db?: IDBDatabase, onAdded = () => {}) {
+async function restoreMaterialRevision(material: SurfaceMaterialProduct, known: Map<string, SurfaceMaterialProduct>, db?: IDBDatabase, onAdded = () => {}, importRemoved = false) {
   for (let revision = 1; ; revision++) {
     const id = revision === 1 ? material.id : `${material.id}-house-${revision}`
     const current = known.get(id)
-    if (current && !sameLibraryFinish(current, material)) continue
-    const candidate = current ?? (id === material.id ? material : { ...material, id })
-    const saved = db ? await readOrAddMaterial(db, candidate, onAdded) : candidate
+    const conflict = !!current && !sameLibraryFinish(current, material)
+    const candidate = current && !conflict ? current : id === material.id ? material : { ...material, id }
+    const saved = db ? await readOrAddMaterial(db, candidate, onAdded, importRemoved, conflict) : conflict ? undefined : candidate
+    if (!saved) continue
     if (sameLibraryFinish(saved, material)) return saved
     // The disk record may have been saved by another tab.
     if (!current) known.set(id, saved)
@@ -274,24 +285,28 @@ export function remapHouseMaterialReferences(value: unknown, replacements: Reado
   }
 }
 
-async function readLocalMaterials(): Promise<SurfaceMaterialProduct[]> {
+async function readLocalMaterials(): Promise<PersonalLibrary> {
   const db = await openLibrary()
   try {
     // Each record can carry several full-resolution maps. Read one record at
     // a time so the browser never has to deliver the entire library in one result.
-    return await new Promise<SurfaceMaterialProduct[]>((resolve, reject) => {
+    return await new Promise<PersonalLibrary>((resolve, reject) => {
       const records: SurfaceMaterialProduct[] = []
+      const removedIds = new Set<string>()
       const tx = db.transaction('materials')
       const request = tx.objectStore('materials').openCursor()
       request.onsuccess = () => {
         const cursor = request.result
         if (!cursor) return
         const record: unknown = cursor.value
-        try { records.push(readLocalMaterial(record)) }
+        try {
+          if (cursor.value?.removed === true) removedIds.add(String(cursor.key))
+          else records.push(readLocalMaterial(record))
+        }
         catch (error) { console.warn('Could not read local material', cursor.key, error) }
         cursor.continue()
       }
-      tx.oncomplete = () => resolve(records)
+      tx.oncomplete = () => resolve({ materials: records, removedIds })
       tx.onabort = () => reject(tx.error ?? new Error('Could not read the material library.'))
     })
   } finally { db.close() }
@@ -318,7 +333,7 @@ export async function importLocalMaterialFolder(files: File[], library: SurfaceM
         skippedFiles.push(file.webkitRelativePath || file.name)
         continue
       }
-      const saved = await restoreMaterialRevision(material, known, db, () => { added = true }).catch(error => {
+      const saved = await restoreMaterialRevision(material, known, db, () => { added = true }, true).catch(error => {
         storageError = error instanceof Error ? error.message : 'Browser storage is unavailable.'
         return undefined
       })
@@ -334,8 +349,16 @@ export async function importLocalMaterialFolder(files: File[], library: SurfaceM
   return { imported, existing, skippedFiles, storageError }
 }
 
-export async function saveLocalMaterial(material: SurfaceMaterialProduct) {
-  const record = readLocalMaterial(material)
+export function saveLocalMaterial(material: SurfaceMaterialProduct) {
+  return writeLibraryRecord(readLocalMaterial(material))
+}
+
+export function removeLocalMaterial(id: string) {
+  if (!id.startsWith(localMaterialPrefix)) throw new Error('Choose a material from My materials.')
+  return writeLibraryRecord({ id, removed: true })
+}
+
+async function writeLibraryRecord(record: SurfaceMaterialProduct | { id: string; removed: true }) {
   const db = await openLibrary()
   try {
     await new Promise<void>((resolve, reject) => {

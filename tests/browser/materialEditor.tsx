@@ -2,7 +2,7 @@ import { useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { _roots } from '@react-three/fiber'
 import { MaterialEditor } from '../../src/components/MaterialEditor'
-import { collectLocalMaterialDefinitions, loadLocalMaterials, saveLocalMaterial } from '../../src/materials/localMaterials'
+import { collectLocalMaterialDefinitions, loadLocalMaterials, removeLocalMaterial, saveLocalMaterial } from '../../src/materials/localMaterials'
 import { MaterialCatalogueContext } from '../../src/materials/materialCatalogueContext'
 import { readPortalToken, setPortalToken, subscribePortalToken } from '../../src/assetPortalClient'
 import type { SurfaceMaterialProduct } from '../../src/types'
@@ -21,7 +21,10 @@ window.materialPreviewState = () => [..._roots.values()][0]?.store.getState()
 function Harness() {
   const [materials, setMaterials] = useState(initial)
   const token = useSyncExternalStore(subscribePortalToken, readPortalToken)
-  return <MaterialEditor materials={materials} onClose={() => {}} catalogue={isCatalogue ? {
+  return <MaterialEditor materials={materials} onClose={() => {}} onRemove={async id => {
+    await removeLocalMaterial(id)
+    setMaterials(current => current.filter(material => material.id !== id))
+  }} catalogue={isCatalogue ? {
     token, onPublished: async () => { window.materialCatalogueRefreshed = true }, onSaved: () => {}, onUpdate: async () => {},
   } : undefined} onImported={added => setMaterials(current => [...current, ...added])} onSave={async material => {
     await saveLocalMaterial(material)

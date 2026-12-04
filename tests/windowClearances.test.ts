@@ -48,6 +48,9 @@ test('touching boundaries show zero, with no negative or invalid rulers', () => 
 test('manual distances accept metres, centimetres and millimetres, rejecting invalid input', () => {
   for (const text of ['.45', '0.45 m', '45cm', '450 mm']) close(parseClearanceDistance(text), .45)
   assert.equal(parseClearanceDistance('0'), 0)
+  close(parseClearanceDistance('2', 'ft'), .6096)
+  close(parseClearanceDistance('24 in'), .6096)
+  close(parseClearanceDistance('20 cm', 'ft'), .2)
   for (const text of ['', '-1', 'Infinity', '1foo', '1.2.3']) assert.throws(() => parseClearanceDistance(text))
 })
 
