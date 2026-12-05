@@ -2,6 +2,7 @@ import type { FloorLevel, Point } from './types.ts'
 import { getStairLayout } from './stairDesign.ts'
 import { getStairGuardrailOpening } from './stairGuardrails.ts'
 import { fitStairOpeningFootprints } from './stairOpeningFit.ts'
+import { coverStairOpening, type StairCoverProfile } from './stairFloorCoverage.ts'
 import type {
   ModelDefinition,
   ModelHorizontalBounds,
@@ -72,10 +73,28 @@ export function getStairSlabOpenings(
   floors: FloorLevel[],
   modelDefinitions: ReadonlyMap<string, ModelDefinition>,
 ) {
+  return getStairSlabProfile(lowerFloor, upperFloor, floors, modelDefinitions).openings
+}
+
+export const CEILING_VERTICAL_OVERLAP_METERS = 0.02
+
+export function getStairCeilingProfile(lower: FloorLevel, upper: FloorLevel | null, floors: FloorLevel[],
+  definitions: ReadonlyMap<string, ModelDefinition>) {
+  const bottom = lower.elevation + lower.roomHeight - CEILING_VERTICAL_OVERLAP_METERS
+  const { openings, bevels } = getStairSlabProfile(lower, upper, floors, definitions, upper ? upper.elevation - bottom : 0)
+  const ceilingOpenings = bevels.length ? [...openings, ...bevels.map(bevel => bevel.outline)] : openings
+  return { slabOpenings: openings, bevels, ceilingOpenings }
+}
+
+export function getStairSlabProfile(
+  lowerFloor: FloorLevel, upperFloor: FloorLevel | null, floors: FloorLevel[],
+  modelDefinitions: ReadonlyMap<string, ModelDefinition>, bevelDepth = 0, measure = false,
+): StairCoverProfile {
   const slabBottom = lowerFloor.elevation + lowerFloor.roomHeight
   const borderingWalls = [...lowerFloor.walls, ...(upperFloor?.walls ?? [])]
 
-  return floors.flatMap((modelFloor) => {
+  const result: StairCoverProfile = { openings: [], bevels: [], length: 0 }
+  result.openings = floors.flatMap((modelFloor) => {
     if (modelFloor.elevation > lowerFloor.elevation + 0.0001) {
       return []
     }
@@ -83,7 +102,7 @@ export function getStairSlabOpenings(
     return modelFloor.models.flatMap((model) => {
       const definition = modelDefinitions.get(model.modelId)
 
-      if (definition?.objectType !== 'stairs') {
+      if (definition?.objectType !== 'stairs' || (!measure && (model.stairFloorCoverage ?? 0) >= 100)) {
         return []
       }
 
@@ -101,29 +120,23 @@ export function getStairSlabOpenings(
       }
 
       const design = definition.stairDesign
-      const rotation = model.rotation + (isOnLowerFloor && design && model.flipped ? Math.PI : 0)
+      // Preserve legacy full apertures. An adjusted cut follows the placed
+      // stair's ascent even for flipped catalogue stairs and higher slabs.
+      const useFlip = measure || (isOnLowerFloor && design) || (model.stairFloorCoverage ?? 0) > 0
+      const rotation = model.rotation + (useFlip && model.flipped ? Math.PI : 0)
       const opening = isOnLowerFloor && upperFloor && design?.upperGuardrail
         ? getStairGuardrailOpening(design, getStairLayout(design))
         : null
-      if (opening) {
+      const outlines = opening ? [opening.polygon.map(p => ({ x: p.x, y: p.z }))] : definition.stairFootprint
+      let fitted: Point[][]
+      if (outlines?.length) {
         const cosine = Math.cos(rotation), sine = Math.sin(rotation)
-        const polygon = opening.polygon.map(point => {
-          const x = point.x * scale * widthScale * (model.mirrored ? -1 : 1)
-          const z = point.z * scale * depthScale
-          return { x: model.position.x + x * cosine - z * sine, y: model.position.y + x * sine + z * cosine }
-        })
-        return fitStairOpeningFootprints(polygon, borderingWalls, opening.fixedEdges)
-      }
-
-      if (definition.stairFootprint?.length) {
-        const cosine = Math.cos(rotation), sine = Math.sin(rotation)
-        return definition.stairFootprint.flatMap(polygon => fitStairOpeningFootprints(polygon.map(point => {
+        fitted = outlines.flatMap(polygon => fitStairOpeningFootprints(polygon.map(point => {
           const x = point.x * scale * widthScale * (model.mirrored ? -1 : 1), z = point.y * scale * depthScale
           return { x: model.position.x + x * cosine - z * sine, y: model.position.y + x * sine + z * cosine }
-        }), borderingWalls))
-      }
-
-      return fitStairOpeningFootprints(getStairOpeningPolygon(
+        }), borderingWalls, opening?.fixedEdges))
+      } else {
+        fitted = fitStairOpeningFootprints(getStairOpeningPolygon(
           model.position,
           rotation,
           definition.width,
@@ -134,6 +147,12 @@ export function getStairSlabOpenings(
           depthScale,
           model.mirrored === true,
         ), borderingWalls)
+      }
+      const profile = coverStairOpening(fitted, model, definition, rotation, bevelDepth, measure)
+      result.bevels.push(...profile.bevels)
+      result.length += profile.length
+      return profile.openings
     })
   })
+  return result
 }

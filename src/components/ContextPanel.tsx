@@ -25,6 +25,7 @@ import { StoneLedgeFields } from './StoneLedgeFields'
 import { getModelMaterialTextureTransform } from '../modelMaterialOverrides'
 import { canMountObjectOnWall, fitWallMountedObject, getWallMountedObjectPlacement, isWallMountedDecoration, resolveWallCabinetPlacement } from '../modelPlacement'
 import { getStairFinish, stairParts } from '../stairDesign'
+import { getStairSlabProfile } from '../stairSlabOpenings'
 import { getKitchenHandleFinish, kitchenHandleFinishes } from '../kitchenUnitDesign'
 import { doorControls, DOOR_MAX_ANGLE, normalizeDoorAngles } from '../doorDesign'
 
@@ -193,6 +194,28 @@ function LightEnabledInput({ model, control, onUpdate }: {
     onChange={event => onUpdate(model.id, { lightEnabled: event.currentTarget.checked })} />
 }
 
+function StairCoverDistance({ length, coverage, onChange }: {
+  length: number; coverage: number; onChange: (coverage: number) => void
+}) {
+  const units = useMeasurementUnits()
+  const [draft, setDraft] = useState<{ text: string; coverage: number } | null>(null)
+  const formatted = units.inputValue(length * coverage / 100)
+  return <input id="stair-cover-distance" type="number" min={0} step={0.001}
+    max={units.length(length)} disabled={!length}
+    value={draft?.coverage === coverage ? draft.text : formatted}
+    title="Distance from the foot of the opening to the top edge of the cover"
+    onChange={event => {
+      const input = event.currentTarget
+      const distance = units.metres(input.valueAsNumber)
+      const next = Number.isFinite(distance) && length > 0
+        ? Math.max(0, Math.min(1, distance / length)) * 100 : coverage
+      setDraft({ text: input.value, coverage: next })
+      if (next !== coverage) onChange(next)
+    }}
+    onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }}
+    onBlur={() => setDraft(null)} />
+}
+
 export function ContextPanel({
   lightControl,
   transformControls,
@@ -236,6 +259,13 @@ export function ContextPanel({
   )
   const selectedModelIsStairs =
     selectedModel?.definition.objectType === 'stairs'
+  const stairCoverLength = useMemo(() => {
+    if (!selectedModel || !selectedModelIsStairs) return 0
+    const floor = floors.find(level => level.models.some(model => model.id === selectedModel.model.id)) ?? activeFloor
+    const upper = floors.filter(level => level.elevation > floor.elevation).sort((a, b) => a.elevation - b.elevation)[0]
+    return getStairSlabProfile(floor, upper ?? null, [{ ...floor, models: [selectedModel.model] }], modelsById, 0, true).length
+  }, [floors, activeFloor, selectedModel, selectedModelIsStairs])
+  const stairCoverage = selectedModel?.model.stairFloorCoverage ?? 0
   const selectedModelIsDormer = selectedModel?.definition.roofMount === 'dormer'
   const selectedModelIsDormerWindow = Boolean(selectedModel?.model.dormerAttachment)
   const selectedModelIsWindow = selectedModel?.definition.wallMount === 'window' && !selectedModel.model.bayWindow
@@ -523,6 +553,21 @@ export function ContextPanel({
             </dd>
           </div>
         ) : null}
+        {selectedModel?.definition.objectType === 'stairs' &&
+          <><div className="context-field">
+            <dt><label htmlFor="stair-floor-coverage">Floor cover above stairs</label></dt>
+            <dd>
+              <input id="stair-floor-coverage" type="range" min={0} max={100} step={1}
+                value={selectedModel.model.stairFloorCoverage ?? 0}
+                onChange={event => onUpdateModel(selectedModel.model.id, { stairFloorCoverage: event.currentTarget.valueAsNumber })} />
+              <output htmlFor="stair-floor-coverage">{Number(stairCoverage.toFixed(2))}%</output>
+            </dd>
+          </div>
+          <div className="context-field">
+            <dt><label htmlFor="stair-cover-distance">Cover distance ({units.symbol})</label></dt>
+            <dd><StairCoverDistance key={`${selectedModel.model.id}:${units.symbol}`} length={stairCoverLength} coverage={stairCoverage}
+              onChange={value => onUpdateModel(selectedModel.model.id, { stairFloorCoverage: value })} /></dd>
+          </div></>}
         {selectedModel && ((selectedModelIsWindow && !selectedModel.definition.windowDesign) ||
           (selectedModelIsDormer && selectedModel.model.dormerWindowOpenings === undefined && !attachedDormerWindow)) &&
           <div className="context-field context-model-material"><dt>Stone ledge</dt><dd className="context-stone-ledge">

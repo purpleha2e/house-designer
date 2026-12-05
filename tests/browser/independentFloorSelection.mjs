@@ -117,10 +117,18 @@ try {
   if (!springfield) {
     await browser.evaluate(`document.querySelector('[aria-label="Floor tools"]').click()`)
     await browser.evaluate(`[...document.querySelectorAll('button')].find(b=>b.title==='Delete the current floor').click()`)
+    await browser.wait(`document.querySelector('.editor-dialog h2')?.textContent==='Delete Loft?' && document.activeElement.textContent==='Cancel'`)
+    await browser.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+    await browser.call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+    await browser.wait(`!document.querySelector('.editor-dialog[open]')`)
+    assert.equal((await selectors()).edit, ids[2])
+    await browser.evaluate(`document.querySelector('button[title="Delete the current floor"]').click()`)
+    await browser.evaluate(`document.querySelector('.editor-dialog button[type=submit]').click()`)
     await browser.wait(`document.querySelector('[aria-label="2D editing floor"]').options.length===2`)
     assert.equal((await selectors()).view, ids[0], 'Deleting another floor retains the 3D filter')
     await choose('2D editing floor', ids[0])
     await browser.evaluate(`[...document.querySelectorAll('button')].find(b=>b.title==='Delete the current floor').click()`)
+    await browser.evaluate(`document.querySelector('.editor-dialog button[type=submit]').click()`)
     await browser.wait(`document.querySelector('[aria-label="3D visible floors"]').value==='all'`)
     assert.equal(await browser.evaluate(`document.querySelector('[aria-label="3D visible floors"]').options.length`), 2)
   }

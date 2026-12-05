@@ -293,6 +293,19 @@ export function getDoorOpeningSize(design: DoorDesign) {
     height: design.height + design.jambWidth + .012 }
 }
 
+export function isPatioDoorDesign(design: DoorDesign) {
+  return design.type === 'patio' || design.type === 'french' ||
+    design.type === 'bifold' || design.type === 'sliding'
+}
+
+function getDoorFrameDepth(design: DoorDesign) {
+  return .1 + design.frameProjection * 2
+}
+
+export function getFittedPatioDoorFrameDepth(design: DoorDesign, wallThickness: number, depthScale: number) {
+  return Math.min(getDoorFrameDepth(design) * depthScale, Math.max(.001, wallThickness - .002))
+}
+
 export function getDoorHandleHeight(design: DoorDesign) {
   return design.handleHeight ?? (DOOR_LEAF_FLOOR_GAP + Math.min(1, design.height * .53))
 }
@@ -424,8 +437,8 @@ export function doorDefinition(id: string, name: string, design: DoorDesign,
       localBounds: { minX: -opening.width / 2, maxX: opening.width / 2, minZ: -depth / 2, maxZ: depth / 2 },
       tags: ['garage', 'sectional', design.garage.style], materialRegions: garageDoorMaterialRegions }
   }
-  const width = opening.width + DOOR_CASING_WIDTH * 2
-  const depth = .1 + design.frameProjection * 2
+  const width = opening.width + (mount === 'patio-door' ? 0 : DOOR_CASING_WIDTH * 2)
+  const depth = getDoorFrameDepth(design)
   return { id, name: name.trim() || 'Oak door', category: 'My doors', objectType: mount,
     wallMount: mount, shape: 'box', color: '#c99e68', width, depth, height: opening.height,
     openingWidth: opening.width, doorLeafCount: design.leafCount, doorDesign: structuredClone(design),

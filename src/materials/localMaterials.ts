@@ -205,44 +205,79 @@ export function equalMaterialData(a: unknown, b: unknown): boolean {
 function sameLibraryFinish(a: SurfaceMaterialProduct, b: SurfaceMaterialProduct) {
   // Hashes can be missing in old files. The maps themselves are compared.
   return a === b || equalMaterialData({ ...a, id: b.id, folder: b.folder,
-    pbr: { ...a.pbr, textureSourceHashes: b.pbr.textureSourceHashes } }, b)
+    pbr: { ...a.pbr, textureSourceHashes: b.pbr.textureSourceHashes, imageBasedLighting: a.pbr.imageBasedLighting ?? false } },
+    { ...b, pbr: { ...b.pbr, imageBasedLighting: b.pbr.imageBasedLighting ?? false } })
 }
 
-/** Checking and adding in one transaction protects a library shared by multiple open tabs. */
-async function readOrAddMaterial(db: IDBDatabase, material: SurfaceMaterialProduct, onAdded: () => void,
-  importRemoved: boolean, knownConflict: boolean) {
-  const result = await new Promise<unknown>((resolve, reject) => {
-    const tx = db.transaction('materials', 'readwrite')
-    const store = tx.objectStore('materials')
-    const get = store.get(material.id)
-    get.onsuccess = () => {
-      if (!knownConflict && (get.result === undefined || (importRemoved && get.result.removed === true))) store.put(material)
-    }
-    tx.oncomplete = () => {
-      const removed = get.result?.removed === true
-      if (!knownConflict && (get.result === undefined || (importRemoved && removed))) onAdded()
-      // A house still renders its embedded finish after removal from My materials.
-      if (removed && !importRemoved) resolve(material)
-      else if (knownConflict) resolve(undefined)
-      else resolve(removed ? material : get.result ?? material)
-    }
-    tx.onabort = () => reject(tx.error ?? new Error('Could not restore the house materials to the library.'))
-  })
-  return result === undefined ? undefined : readLocalMaterial(result)
+// Older houses may reference a revision of a revision, for example oak-house-2-house-2.
+function originalMaterialId(id: string) {
+  return id.replace(/(?:-house-\d+)+$/, '')
 }
 
 async function restoreMaterialRevision(material: SurfaceMaterialProduct, known: Map<string, SurfaceMaterialProduct>, db?: IDBDatabase, onAdded = () => {}, importRemoved = false) {
-  for (let revision = 1; ; revision++) {
-    const id = revision === 1 ? material.id : `${material.id}-house-${revision}`
+  const root = originalMaterialId(material.id)
+  // null denotes a deliberate removal from My materials.
+  const stored = new Map<string, SurfaceMaterialProduct | null>()
+  const matching = (id: string) => {
     const current = known.get(id)
-    const conflict = !!current && !sameLibraryFinish(current, material)
-    const candidate = current && !conflict ? current : id === material.id ? material : { ...material, id }
-    const saved = db ? await readOrAddMaterial(db, candidate, onAdded, importRemoved, conflict) : conflict ? undefined : candidate
-    if (!saved) continue
-    if (sameLibraryFinish(saved, material)) return saved
-    // The disk record may have been saved by another tab.
-    if (!current) known.set(id, saved)
+    const record = stored.get(id)
+    if ((current && !sameLibraryFinish(current, material)) || (record && !sameLibraryFinish(record, material))) return
+    return record ?? current
   }
+  const choose = () => {
+    const exact = matching(material.id)
+    if (exact) return exact
+    const family = new Set([...stored.keys(), ...known.keys()].filter(id => originalMaterialId(id) === root))
+    for (const id of family) {
+      if (stored.get(id) === null) continue
+      const sibling = matching(id)
+      if (sibling) return sibling
+    }
+    if (!known.has(material.id) && !stored.get(material.id)) return material
+    let revision = 2
+    while (family.has(`${root}-house-${revision}`)) revision++
+    return { ...material, id: `${root}-house-${revision}` }
+  }
+  if (!db) return choose()
+  // Check all versions and reserve a free ID in the same transaction, including
+  // legacy versions present on disk before this tab's library has finished loading.
+  return new Promise<SurfaceMaterialProduct>((resolve, reject) => {
+    const tx = db.transaction('materials', 'readwrite')
+    const store = tx.objectStore('materials')
+    let saved: SurfaceMaterialProduct, added = false
+    const finish = (result: SurfaceMaterialProduct) => {
+      saved = result
+      if (!stored.has(saved.id) || (importRemoved && stored.get(saved.id) === null)) {
+        store.put(saved)
+        added = true
+      }
+    }
+    const remember = (id: string, value: unknown) => {
+      try {
+        stored.set(id, (value as { removed?: boolean }).removed ? null : readLocalMaterial(value))
+        return true
+      } catch (error) { tx.abort(); reject(error); return false }
+    }
+    const get = store.get(material.id)
+    get.onsuccess = () => {
+      if (get.result !== undefined) {
+        if (!remember(material.id, get.result)) return
+        const exact = matching(material.id)
+        if (exact) { finish(exact); return }
+        if (stored.get(material.id) === null && (!importRemoved || !known.has(material.id))) { finish(material); return }
+      }
+      const cursor = store.openCursor(IDBKeyRange.bound(root, root + '\uffff'))
+      cursor.onsuccess = () => {
+        const row = cursor.result
+        if (!row) { finish(choose()); return }
+        const id = String(row.key)
+        if (id !== material.id && originalMaterialId(id) === root && !remember(id, row.value)) return
+        row.continue()
+      }
+    }
+    tx.oncomplete = () => { if (added) onAdded(); resolve(saved) }
+    tx.onabort = () => reject(tx.error ?? new Error('Could not restore the house materials to the library.'))
+  })
 }
 
 export async function restoreHouseMaterials(materials: SurfaceMaterialProduct[], library: ReadonlyMap<string, SurfaceMaterialProduct>) {

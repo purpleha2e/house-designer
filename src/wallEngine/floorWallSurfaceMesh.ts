@@ -1,4 +1,5 @@
 import type { Wall } from '../types.ts'
+import { pointIsInsideRoomPolygon } from '../roomLightMask.ts'
 import type { RenderedWall } from '../wallGeometry.ts'
 import type { DetectedRoom } from '../wallTopology.ts'
 import {
@@ -622,7 +623,31 @@ export function buildFloorWallSurfaceFaces({
       })
   ).filter((face) => renderedWallIdSet.has(face.wallId))
 
+  for (const face of structuralFaces) {
+    const side = exteriorWallSidesByWallId?.get(face.wallId)
+    const wall = wallsById.get(face.wallId)
+    if (!side || wall?.kind !== 'external' || face.kind !== 'side' || face.lightingReceiverPlane) continue
+    const outward = getWallNormal(wall)
+    if (side * (outward.x * face.normal[0] + outward.y * face.normal[2]) > .99) face.exteriorFacade = true
+  }
+
   if (useWallBodyPerimeterMesh) {
+    const smallestRoomsFirst = [...rooms].sort((a, b) => a.area - b.area)
+    for (const face of structuralFaces) {
+      if (face.kind !== 'side' || face.lightingReceiverPlane || face.materialSource.role === 'cap' ||
+          typeof face.pickSource.side !== 'number') continue
+      const wall = wallsById.get(face.wallId)
+      if (!wall) continue
+      const normal = getWallNormal(wall)
+      const [nx, , nz] = face.normal
+      if (Math.abs(normal.x * nx + normal.y * nz) < .99) continue
+      const sample = { x: nx * .01, y: nz * .01 }
+      for (const { position } of face.vertices) {
+        sample.x += position[0] / face.vertices.length
+        sample.y += position[2] / face.vertices.length
+      }
+      face.maskRoomSignature = smallestRoomsFirst.find(room => pointIsInsideRoomPolygon(sample, room.polygon))?.signature
+    }
     return structuralFaces
   }
 

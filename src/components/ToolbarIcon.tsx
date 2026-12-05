@@ -1,7 +1,8 @@
-export type ToolbarIconName = 'menu' | 'move' | 'rotate' | 'scale' | 'ruler' | 'minus' | 'plus' | 'normal' | 'wide' | 'super-wide' | 'pen' | 'trash' | 'sun'
+export type ToolbarIconName = 'menu' | 'move' | 'rotate' | 'scale' | 'ruler' | 'minus' | 'plus' | 'normal' | 'wide' | 'super-wide' | 'pen' | 'trash' | 'sun' | 'frame'
 
 export function ToolbarIcon({ name }: { name: ToolbarIconName }) {
   const paths: Partial<Record<ToolbarIconName, string>> = {
+    frame: 'M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M9 12h6m-3-3v6',
     menu: 'M4 6h16M4 12h16M4 18h16',
     move: 'M12 3v18M3 12h18m-12-6 3-3 3 3m-6 12 3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3',
     rotate: 'M4 10a8 8 0 1 1 1 7M4 4v6h6',

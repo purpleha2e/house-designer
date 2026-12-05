@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { collectLocalMaterialDefinitions, materialMapSlots, readLocalMaterial, remapHouseMaterialReferences, validateLocalMaterial } from '../src/materials/localMaterials.ts'
+import { collectLocalMaterialDefinitions, materialMapSlots, readLocalMaterial, remapHouseMaterialReferences, restoreHouseMaterials, validateLocalMaterial } from '../src/materials/localMaterials.ts'
 import type { SurfaceMaterialProduct } from '../src/types.ts'
 
 const material = (id: string): SurfaceMaterialProduct => ({
@@ -37,6 +37,23 @@ test('local material files reject session URLs and external resources that canno
     assert.throws(() => validateLocalMaterial({ ...material('test'), pbr: { normalTextureUrl: url } }), /image data/)
   }
   assert.throws(() => validateLocalMaterial({ ...material('test'), pbr: { normalStrength: NaN } }), /setting/)
+})
+
+test('house revisions reuse matching oak finishes and allocate new versions from the original ID', async () => {
+  const oak = material('oak')
+  const legacy = { ...oak, id: oak.id + '-house-2-house-2', pbr: { ...oak.pbr, imageBasedLighting: true } }
+  const unrelated = { ...oak, id: 'local-material-another-oak' }
+  const library = new Map([unrelated, oak, legacy].map(m => [m.id, m]))
+  const revised = { ...legacy, pbr: { ...legacy.pbr, imageBasedLighting: false } }
+  const reused = await restoreHouseMaterials([revised], library)
+  assert.deepEqual(reused.definitions, [oak])
+  assert.equal(reused.replacements.get(legacy.id), oak.id)
+  const changed = { ...legacy, pbr: { ...legacy.pbr, roughness: .1 } }
+  const { definitions: [fresh] } = await restoreHouseMaterials([changed], library)
+  assert.equal(fresh.id, oak.id + '-house-2')
+  assert.deepEqual(fresh.pbr, changed.pbr)
+  library.set(fresh.id, fresh)
+  assert.deepEqual((await restoreHouseMaterials([changed], library)).definitions, [fresh])
 })
 
 test('older finishes shed displacement on load and save while preserving their other texture data', () => {

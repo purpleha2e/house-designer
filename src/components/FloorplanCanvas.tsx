@@ -69,6 +69,7 @@ import type {
   WallKind,
 } from '../types'
 import { DEFAULT_FLOORPLAN_VIEWPORT } from '../projectViewState'
+import { framePlan, limitPlanViewport, modelCameraBounds } from '../editorCameraBounds'
 import {
   getClosestExternalWallPoint as findRoofPlacementWallAnchor,
   alignRoofPlacementPoint,
@@ -99,13 +100,14 @@ import { findDormerPlacement } from '../dormerPlacement'
 import { snapStairApertureToWalls } from '../stairPlacement'
 import { getStairLayout } from '../stairDesign'
 import { getStairGuardrailPaths } from '../stairGuardrails'
+import { getStairSlabOpenings } from '../stairSlabOpenings'
 import {
   endpointSnapRespectsMinimumJoinAngle,
   wallRespectsMinimumJoinAngles,
 } from '../wallJoinConstraints'
 import { getRenderedWalls, getWallPolygon } from '../wallGeometry'
 import { buildWallBodyPerimeters, type WallBodyPerimeter } from '../wallEngine/wallBodyPerimeter'
-import { exteriorQuarterPoints, mountPartition, partitionMounts } from '../partitionMount.ts'
+import { closestPartitionMount, mountPartition, partitionMounts, type PartitionMount } from '../partitionMount.ts'
 import { buildWallGraph } from '../wallEngine/wallGraph.ts'
 import { matchRoomBoundaryPolygons } from '../wallEngine/roomSurfaceMesh'
 import { subtractPlanCutouts } from '../planarCutouts'
@@ -390,8 +392,7 @@ type SnapTarget = {
   point: Point
   kind: 'endpoint' | 'junction'
   label?: string
-  snapPointRole?: 'external-end-quarter' | 'external-side-quarter' | 'wall-endpoint'
-  snapSide?: -1 | 1
+  snapPointRole?: 'wall-endpoint'
   snapWall?: Wall
 }
 
@@ -401,10 +402,11 @@ type SnapSegment = {
   endpointsOnly?: boolean
   includeEndpoints?: boolean
   label?: string
-  snapPointRole?: 'external-end-quarter' | 'external-side-quarter' | 'wall-endpoint'
-  snapSide?: -1 | 1
+  snapPointRole?: 'wall-endpoint'
   snapWall?: Wall
 }
+
+type WallSnapChoice = PartitionMount & { blocked?: boolean }
 
 type EndpointGuide = {
   endpoint: Point
@@ -2935,21 +2937,9 @@ function getOffsetSegment(
   }
 }
 
-function getInternalToExternalSnapPoints(
-  wall: Wall,
-  startExtension: number,
-  endExtension: number,
-  movingWallThickness: number,
-): SnapSegment[] {
-  return exteriorQuarterPoints(wall, startExtension, endExtension, movingWallThickness).map(({ point, role, side }) => ({
-    start: point, end: point, endpointsOnly: true, label: '1/4', snapPointRole: role, snapSide: side, snapWall: wall,
-  }))
-}
-
 function getSnapSegments(
   walls: Wall[],
   wallKind: WallKind,
-  movingWallThickness?: number,
 ): SnapSegment[] {
   return getRenderedWalls(walls).flatMap(({ wall, startExtension, endExtension }) => {
     const centerSegment = {
@@ -2977,15 +2967,7 @@ function getSnapSegments(
       ]
     }
 
-    return [
-      { ...centerSegment, includeEndpoints: false, label: '1/2' },
-      ...getInternalToExternalSnapPoints(
-        wall,
-        startExtension,
-        endExtension,
-        movingWallThickness ?? wall.thickness,
-      ),
-    ]
+    return [{ ...centerSegment, includeEndpoints: false }]
   })
 }
 
@@ -3008,7 +2990,6 @@ function getSnapTarget(point: Point, segments: SnapSegment[]): SnapTarget | null
           kind: 'endpoint',
           label: segment.label,
           snapPointRole: segment.snapPointRole,
-          snapSide: segment.snapSide,
           snapWall: segment.snapWall,
         },
         {
@@ -3016,7 +2997,6 @@ function getSnapTarget(point: Point, segments: SnapSegment[]): SnapTarget | null
           kind: 'endpoint',
           label: segment.label,
           snapPointRole: segment.snapPointRole,
-          snapSide: segment.snapSide,
           snapWall: segment.snapWall,
         },
       ]
@@ -3047,7 +3027,6 @@ function getSnapTarget(point: Point, segments: SnapSegment[]): SnapTarget | null
       kind: 'junction',
       label: segment.label,
       snapPointRole: segment.snapPointRole,
-      snapSide: segment.snapSide,
       snapWall: segment.snapWall,
     }
     const junctionDistance = distance(point, junctionCandidate.point)
@@ -3059,61 +3038,6 @@ function getSnapTarget(point: Point, segments: SnapSegment[]): SnapTarget | null
   }
 
   return closestEndpointTarget ?? closestJunctionTarget
-}
-
-function externalSideSnapMatchesMovingWallSide({
-  oppositeEndpoint,
-  snapTarget,
-}: {
-  oppositeEndpoint: Point
-  snapTarget: SnapTarget
-}) {
-  if (
-    snapTarget.kind !== 'endpoint' ||
-    snapTarget.label !== '1/4' ||
-    snapTarget.snapSide === undefined ||
-    snapTarget.snapWall?.kind !== 'external'
-  ) {
-    return true
-  }
-
-  const wallDx = snapTarget.snapWall.end.x - snapTarget.snapWall.start.x
-  const wallDy = snapTarget.snapWall.end.y - snapTarget.snapWall.start.y
-  const wallLength = Math.hypot(wallDx, wallDy)
-
-  if (wallLength <= 0.000001) {
-    return true
-  }
-
-  const movingDirection = {
-    x: oppositeEndpoint.x - snapTarget.point.x,
-    y: oppositeEndpoint.y - snapTarget.point.y,
-  }
-  const movingLength = Math.hypot(movingDirection.x, movingDirection.y)
-
-  if (movingLength <= 0.000001) {
-    return true
-  }
-
-  if (snapTarget.snapPointRole === 'external-end-quarter') {
-    const unitWall = {
-      x: wallDx / wallLength,
-      y: wallDy / wallLength,
-    }
-    const unitMoving = {
-      x: movingDirection.x / movingLength,
-      y: movingDirection.y / movingLength,
-    }
-
-    return Math.abs(dot(unitMoving, unitWall)) >= Math.cos(Math.PI / 12)
-  }
-
-  const normal = {
-    x: -wallDy / wallLength * snapTarget.snapSide,
-    y: wallDx / wallLength * snapTarget.snapSide,
-  }
-
-  return dot(movingDirection, normal) > 0
 }
 
 function getDirectionalSnapTarget({
@@ -3149,7 +3073,6 @@ function getDirectionalSnapTarget({
           kind: 'endpoint',
           label: segment.label,
           snapPointRole: segment.snapPointRole,
-          snapSide: segment.snapSide,
           snapWall: segment.snapWall,
         },
         {
@@ -3157,7 +3080,6 @@ function getDirectionalSnapTarget({
           kind: 'endpoint',
           label: segment.label,
           snapPointRole: segment.snapPointRole,
-          snapSide: segment.snapSide,
           snapWall: segment.snapWall,
         },
       ]
@@ -3219,7 +3141,6 @@ function getDirectionalSnapTarget({
         kind: 'junction',
         label: segment.label,
         snapPointRole: segment.snapPointRole,
-        snapSide: segment.snapSide,
         snapWall: segment.snapWall,
       }
     }
@@ -3593,8 +3514,8 @@ export function FloorplanCanvas({
     [activeFloor.floorFootprints],
   )
   const activeSnapSegments = useMemo(
-    () => [...getSnapSegments(walls, wallKind, draftWallThickness), ...floorBoundarySnapSegments],
-    [draftWallThickness, walls, wallKind, floorBoundarySnapSegments],
+    () => [...getSnapSegments(walls, wallKind), ...floorBoundarySnapSegments],
+    [walls, wallKind, floorBoundarySnapSegments],
   )
   const roofPlacementSnapPoints = useMemo(() => {
     // Distant wall projections remain available through hover snapping, but
@@ -3604,9 +3525,18 @@ export function FloorplanCanvas({
   const containerRef = useRef<HTMLDivElement>(null)
   const floorplanMenuRef = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState<CanvasSize>({ width: 600, height: 600 })
-  const [viewport, setViewport] = useState<FloorplanViewportState>(() => ({
+  const navigationBounds = useMemo(() => modelCameraBounds(
+    planPreview ? [...floors, planPreview.floor] : floors, modelsById, showImages,
+  ), [floors, planPreview, modelAssetVersion, showImages])
+  const constrainPlan = useCallback((view: FloorplanViewportState) =>
+    limitPlanViewport(view, size, METERS_TO_PIXELS, navigationBounds), [size, navigationBounds])
+  const [savedViewport, setViewport] = useState<FloorplanViewportState>(() => ({
     ...(initialViewport ?? DEFAULT_FLOORPLAN_VIEWPORT),
   }))
+  const viewport = useMemo(() => constrainPlan(savedViewport), [constrainPlan, savedViewport])
+  useLayoutEffect(() => {
+    if (viewport !== savedViewport) setViewport(viewport)
+  }, [savedViewport, viewport])
   const skipNextViewportReportRef = useRef(true)
   const fittedDraftFloor = useRef<string | null>(null)
   const fitDraft = useCallback(() => {
@@ -3628,6 +3558,8 @@ export function FloorplanCanvas({
 
   useEffect(() => {
     skipNextViewportReportRef.current = true
+    if (wheelZoomRef.current) window.clearTimeout(wheelZoomRef.current.commitTimer)
+    wheelZoomRef.current = null
     setViewport({ ...(initialViewport ?? DEFAULT_FLOORPLAN_VIEWPORT) })
     // The revision and floor id deliberately control restoration. The viewport
     // prop also changes when this component reports ordinary pan/zoom updates.
@@ -3682,10 +3614,9 @@ export function FloorplanCanvas({
   const referenceSnapSegments = useMemo(
     () =>
       renderOptions.snapToReferenceFloors
-        ? getSnapSegments(referenceWalls, wallKind, draftWallThickness)
+        ? getSnapSegments(referenceWalls, wallKind)
         : [],
     [
-      draftWallThickness,
       referenceWalls,
       renderOptions.snapToReferenceFloors,
       wallKind,
@@ -3722,7 +3653,8 @@ export function FloorplanCanvas({
   } | null>(null)
   const [isDraggingRoof, setIsDraggingRoof] = useState(false)
   const [isDraggingWall, setIsDraggingWall] = useState(false)
-  const [mountPick, setMountPick] = useState<{ wallId: string; endpoint: 'start' | 'end'; pointer?: Point; host?: { id: string; point: Point }; error?: string } | null>(null)
+  const [wallSnapChoices, setWallSnapChoices] = useState<WallSnapChoice[]>([])
+  const [mountPick, setMountPick] = useState<{ wallId: string; endpoint: 'start' | 'end'; point?: Point; error?: string } | null>(null)
   const mountWall = !planPreview && !groundImageEditing && !placementModel && !isAddingWall && !isSplittingWall && !isMeasuring && !isRoofMode && selectedWallIds.length <= 1
     ? walls.find(w => w.id === selectedWallId && w.kind === 'internal') : undefined
   const pickingMount = mountPick && mountWall?.id === mountPick.wallId ? mountPick : null
@@ -4397,6 +4329,7 @@ export function FloorplanCanvas({
 
   function resetDraftWall() {
     setDraftWall(null)
+    setWallSnapChoices([])
     setHoverSnapTarget(null)
     setHoverAlignmentGuide(null)
     setHoverWallStartGuide(null)
@@ -4409,6 +4342,7 @@ export function FloorplanCanvas({
 
   function beginDraftWall(start: Point, guide: WallStartGuide | null) {
     setDraftWall({ start, end: start })
+    setWallSnapChoices([])
     setDraftWallStartGuide(guide)
     setHoverAlignmentGuide(null)
     setHoverSnapTarget(null)
@@ -4445,6 +4379,7 @@ export function FloorplanCanvas({
     start: Point,
     point: Point,
     event: PointerEvent,
+    mount?: PartitionMount,
   ) => {
     const basePoint = event.ctrlKey && !event.shiftKey ? point : snapToWallDirection(start, point)
 
@@ -4452,31 +4387,17 @@ export function FloorplanCanvas({
       return basePoint
     }
 
-    const alignmentGuide = event.ctrlKey
-      ? null
-      : getClosestDirectionalAlignmentGuide({
-          directionEnd: basePoint,
-          directionStart: start,
-          point: basePoint,
-          walls: snapWalls,
-        })
+    if (mount) return mount.point
+
+    const alignmentGuide = getClosestDirectionalAlignmentGuide({
+      directionEnd: basePoint,
+      directionStart: start,
+      point: basePoint,
+      walls: snapWalls,
+    })
     const alignedPoint = applyAlignmentGuide(basePoint, alignmentGuide)
-    const preferredSnapTarget = event.ctrlKey
-      ? getPreferredSnapTarget(alignedPoint)
-      : getPreferredDirectionalSnapTarget({
-          point: alignedPoint,
-          rayEnd: basePoint,
-          rayStart: start,
-        })
-    const validSnapTarget =
-      preferredSnapTarget &&
-      externalSideSnapMatchesMovingWallSide({
-        oppositeEndpoint: start,
-        snapTarget: preferredSnapTarget,
-      })
-        ? preferredSnapTarget
-        : null
-    return validSnapTarget ? snapToWallDirection(start, validSnapTarget.point) : alignedPoint
+    const snap = getPreferredDirectionalSnapTarget({ point: alignedPoint, rayEnd: basePoint, rayStart: start })
+    return snap ? snapToWallDirection(start, snap.point) : alignedPoint
   }
 
   const getPreferredSnapTarget = (point: Point) =>
@@ -4540,24 +4461,17 @@ export function FloorplanCanvas({
     snapTarget: SnapTarget | null
     wall: Wall
   }) =>
-    !(
-      snapTarget?.kind === 'endpoint' &&
-      (!externalSideSnapMatchesMovingWallSide({
-        oppositeEndpoint,
-        snapTarget,
-      }) ||
-        !endpointSnapRespectsMinimumJoinAngle({
-          endpoint,
-          movingWall: {
-            id: wall.id,
-            start: endpoint === 'start' ? snapTarget.point : oppositeEndpoint,
-            end: endpoint === 'end' ? snapTarget.point : oppositeEndpoint,
-          },
-          snapPoint: snapTarget.point,
-          tolerance: CONNECTION_SNAP_METERS,
-          walls: activeWalls,
-        }))
-    )
+    snapTarget?.kind !== 'endpoint' || endpointSnapRespectsMinimumJoinAngle({
+      endpoint,
+      movingWall: {
+        id: wall.id,
+        start: endpoint === 'start' ? snapTarget.point : oppositeEndpoint,
+        end: endpoint === 'end' ? snapTarget.point : oppositeEndpoint,
+      },
+      snapPoint: snapTarget.point,
+      tolerance: CONNECTION_SNAP_METERS,
+      walls: activeWalls,
+    })
 
   const getWallEndpointDirectionalSnapTarget = (
     point: Point,
@@ -4573,12 +4487,12 @@ export function FloorplanCanvas({
       point,
       rayEnd,
       rayStart: oppositeEndpoint,
-      segments: [...getSnapSegments(activeWalls, wall.kind, wall.thickness), ...floorBoundarySnapSegments],
+      segments: [...getSnapSegments(activeWalls, wall.kind), ...floorBoundarySnapSegments],
     }) ?? (renderOptions.snapToReferenceFloors ? getDirectionalSnapTarget({
       point,
       rayEnd,
       rayStart: oppositeEndpoint,
-      segments: getSnapSegments(referenceWalls, wall.kind, wall.thickness),
+      segments: getSnapSegments(referenceWalls, wall.kind),
     }) : null)
 
     return wallEndpointSnapIsValid({
@@ -4884,6 +4798,13 @@ export function FloorplanCanvas({
     })
   }
 
+  const previewPan = (pan: StagePanState, x: number, y: number) => {
+    const limited = constrainPlan({ x, y, scale: viewport.scale })
+    pan.offsetX = limited.x - pan.stageX
+    pan.offsetY = limited.y - pan.stageY
+    setCompositorPanOffset(pan.offsetX, pan.offsetY)
+  }
+
   const commitCompositorPan = (pan: StagePanState) => {
     const stage = stageRef.current
     if (!stage) return
@@ -4997,7 +4918,8 @@ export function FloorplanCanvas({
       const point = getPointerPoint(event)
       const wallToAdd = point
         ? (() => {
-            const pointerEnd = getDraftEndPoint(draftWall.start, point, event.evt)
+            const mount = event.evt.ctrlKey || event.evt.shiftKey ? undefined : getDraftMount(point, draftWall.start)
+            const pointerEnd = getDraftEndPoint(draftWall.start, point, event.evt, mount)
 
             return {
               ...draftWall,
@@ -5044,14 +4966,8 @@ export function FloorplanCanvas({
     if (middlePanRef.current) {
       event.evt.preventDefault()
 
-      middlePanRef.current.offsetX =
-        event.evt.clientX - middlePanRef.current.startClientX
-      middlePanRef.current.offsetY =
-        event.evt.clientY - middlePanRef.current.startClientY
-      setCompositorPanOffset(
-        middlePanRef.current.offsetX,
-        middlePanRef.current.offsetY,
-      )
+      const pan = middlePanRef.current
+      previewPan(pan, pan.stageX + event.evt.clientX - pan.startClientX, pan.stageY + event.evt.clientY - pan.startClientY)
       return
     }
 
@@ -5106,6 +5022,10 @@ export function FloorplanCanvas({
 
     if (wallStartOffsetEdit) return
 
+    const choices = event.evt.ctrlKey || event.evt.shiftKey ? [] : getDraftMountChoices(point, draftWall?.start)
+    const mount = closestPartitionMount(choices, point)
+    const mountTarget: SnapTarget | null = mount ? { point: mount.point, kind: 'endpoint', label: mount.label } : null
+    setWallSnapChoices(choices)
     if (!draftWall) {
       const alignment = event.evt.ctrlKey ? null : getClosestAlignmentGuide(point, snapWalls)
       const target = event.evt.ctrlKey ? null : getWallStartTarget(point, alignment)
@@ -5115,7 +5035,7 @@ export function FloorplanCanvas({
       return
     }
 
-    const pointerEnd = getDraftEndPoint(draftWall.start, point, event.evt)
+    const pointerEnd = getDraftEndPoint(draftWall.start, point, event.evt, mount)
     const basePoint = event.evt.ctrlKey && !event.evt.shiftKey
       ? point
       : snapToWallDirection(draftWall.start, point)
@@ -5136,18 +5056,9 @@ export function FloorplanCanvas({
           rayEnd: basePoint,
           rayStart: draftWall.start,
         })
-    const validSnapPreviewTarget =
-      snapPreviewTarget &&
-      externalSideSnapMatchesMovingWallSide({
-        oppositeEndpoint: draftWall.start,
-        snapTarget: snapPreviewTarget,
-      })
-        ? snapPreviewTarget
-        : null
-
     setIsAxisLocked(!event.evt.ctrlKey || event.evt.shiftKey)
-    setHoverSnapTarget(validSnapPreviewTarget)
-    setHoverAlignmentGuide(alignmentGuide)
+    setHoverSnapTarget(mountTarget ?? snapPreviewTarget)
+    setHoverAlignmentGuide(mount ? null : alignmentGuide)
     setDraftWall({
       ...draftWall,
       end: (() => {
@@ -5197,7 +5108,8 @@ export function FloorplanCanvas({
 
   const zoomAroundPoint = (point: Point, nextScale: number) => {
     commitWheelZoom()
-    setViewport((currentViewport) => {
+    setViewport((previous) => {
+      const currentViewport = constrainPlan(previous)
       const minimum = planPreview ? 0.1 : Math.min(MIN_ZOOM, currentViewport.scale)
       const scale = Math.min(MAX_ZOOM, Math.max(minimum, nextScale))
       const logicalPoint = {
@@ -5205,11 +5117,11 @@ export function FloorplanCanvas({
         y: (point.y - currentViewport.y) / currentViewport.scale,
       }
 
-      return {
+      return constrainPlan({
         scale,
         x: point.x - logicalPoint.x * scale,
         y: point.y - logicalPoint.y * scale,
-      }
+      })
     })
   }
 
@@ -5246,11 +5158,11 @@ export function FloorplanCanvas({
       x: (point.x - currentViewport.x) / currentViewport.scale,
       y: (point.y - currentViewport.y) / currentViewport.scale,
     }
-    const nextViewport = {
+    const nextViewport = constrainPlan({
       scale,
       x: point.x - logicalPoint.x * scale,
       y: point.y - logicalPoint.y * scale,
-    }
+    })
     if (
       nextViewport.scale === currentViewport.scale &&
       nextViewport.x === currentViewport.x &&
@@ -5348,25 +5260,27 @@ export function FloorplanCanvas({
   const wallPlan = useMemo(() => previewWallTopology === wallTopology
     ? committedWallPlan : buildPlanWallBodies(previewWallTopology), [committedWallPlan, previewWallTopology, wallTopology])
   const wallPlanPerimeters = wallPlan.perimeters
-  const nearbyMounts = useCallback((wall: Wall, endpoint: 'start' | 'end', point: Point, hostId?: string) =>
-    walls.flatMap(host => {
-      if (host.kind !== 'external' || (hostId && host.id !== hostId)) return []
-      const rendered = wallTopology.renderedWallsById.get(host.id)
-      return partitionMounts(wall, endpoint, host, point, rendered?.startExtension, rendered?.endExtension)
-    }), [walls, wallTopology])
+  const exteriorEnds = useMemo(() => [...wallTopology.renderedWallsById.values()]
+    .filter(({ wall }) => wall.kind === 'external'), [wallTopology])
+  const mountReach = clamp(12 / (METERS_TO_PIXELS * viewport.scale), 0.06, 0.2)
+  const getDraftMountChoices = (point: Point, start?: Point) => start && wallKind === 'internal'
+    ? partitionMounts(start, internalWallThickness, exteriorEnds, point, mountReach) : []
+  const getDraftMount = (point: Point, start: Point) => closestPartitionMount(getDraftMountChoices(point, start), point)
   const mounts = useMemo(() => {
     if (!pickingMount || !mountWall) return []
-    const { host, endpoint, pointer } = pickingMount
-    return nearbyMounts(mountWall, endpoint, host?.point ?? pointer ?? mountWall[endpoint], host?.id)
-  }, [mountWall, pickingMount, nearbyMounts])
+    const { point, endpoint } = pickingMount
+    const fixedEnd = endpoint === 'start' ? mountWall.end : mountWall.start
+    return partitionMounts(fixedEnd, mountWall.thickness, exteriorEnds, point ?? mountWall[endpoint], mountReach)
+  }, [mountWall, pickingMount, exteriorEnds, mountReach])
+  const snapMarkerScale = mounts.length || wallSnapChoices.length ? viewport.scale : 1
   const pickMountHost = (event: KonvaEventObject<Event>, wall: Wall) => {
     if (!pickingMount || wall.kind !== 'external') return false
     const point = getPointerPoint(event)
-    if (point) setMountPick({ ...pickingMount, host: { id: wall.id, point }, error: undefined })
+    if (point) setMountPick({ ...pickingMount, point, error: undefined })
     event.cancelBubble = true
     return true
   }
-  const attachAtMount = (mount: ReturnType<typeof partitionMounts>[number]) => {
+  const attachAtMount = (mount: PartitionMount) => {
     if (!pickingMount || !mountWall) return
     setHoverSnapTarget(null)
     const updates = mountPartition(mountWall, pickingMount.endpoint, mount, walls)
@@ -5670,6 +5584,9 @@ export function FloorplanCanvas({
   const stairsFromBelow = !showingRoofs && floorBelow?.models.map(model => {
     const definition = modelsById.get(model.modelId)
     if (definition?.objectType !== 'stairs') return null
+    const clipped = (model.stairFloorCoverage ?? 0) > 0
+      ? getStairSlabOpenings(floorBelow, activeFloor, [{ ...floorBelow, models: [model] }], modelsById) : null
+    if (clipped?.length === 0) return null
     const design = definition.stairDesign
     const bounds = getModelTransformBounds(definition, modelBoundsById[definition.id], false)
     const outlines = definition.stairFootprint?.length ? definition.stairFootprint : [[
@@ -5677,7 +5594,15 @@ export function FloorplanCanvas({
       { x: bounds.maxX, y: bounds.maxZ }, { x: bounds.minX, y: bounds.maxZ },
     ]]
     const scale = model.scale * METERS_TO_PIXELS
-    return <Group key={model.id} name="stairs-from-below" {...toCanvasPoint(model.position)}
+    return <Group key={model.id} listening={false} clipFunc={clipped ? ctx => {
+      ctx.beginPath()
+      for (const ring of clipped) {
+        const [start, ...rest] = ring.map(toCanvasPoint)
+        ctx.moveTo(start.x, start.y)
+        for (const p of rest) ctx.lineTo(p.x, p.y)
+        ctx.closePath()
+      }
+    } : undefined}><Group name="stairs-from-below" {...toCanvasPoint(model.position)}
       rotation={model.rotation * 180 / Math.PI} opacity={0.75} listening={false}>
       <Group rotation={model.flipped ? 180 : 0} scaleX={model.mirrored ? -1 : 1}>
         <Group scaleX={scale * (model.widthScale ?? 1)} scaleY={scale * (model.depthScale ?? 1)}>
@@ -5686,7 +5611,7 @@ export function FloorplanCanvas({
               stroke="#475569" strokeWidth={1.5} dash={[5, 4]} strokeScaleEnabled={false} />)}
         </Group>
       </Group>
-    </Group>
+    </Group></Group>
   })
   const stairwellGuardrails = floorBelow?.models.map(model => {
     const design = modelsById.get(model.modelId)?.stairDesign
@@ -7250,7 +7175,7 @@ export function FloorplanCanvas({
         </div>
         <div className="viewport-toolbar-main">
           {onSelectFloor && <label className="viewport-floor-selector">
-            <span>2D floor</span>
+            <span>Floor</span>
             <PlanFloorSelect floors={floors} floorId={editingFloor.id} roofView={isRoofView} onChange={onSelectFloor} />
           </label>}
           {isRoofView && !isRoofMode && roofs.length > 1 && <label className="viewport-floor-selector">
@@ -7281,15 +7206,24 @@ export function FloorplanCanvas({
             <button type="button" className="viewport-icon-button" aria-label="Zoom out" title="Zoom out"
               onClick={() => zoomAtCenter(1 / ZOOM_STEP)}><ToolbarIcon name="minus" /></button>
             <button type="button" className="zoom-value" aria-label="Reset zoom" title="Reset zoom to 100%"
-              onClick={() => setViewport({ x: 0, y: 0, scale: 1 })}>{Math.round(viewport.scale * 100)}%</button>
+              onClick={() => zoomAroundPoint({ x: size.width / 2, y: size.height / 2 }, 1)}>{Math.round(viewport.scale * 100)}%</button>
             <button type="button" className="viewport-icon-button" aria-label="Zoom in" title="Zoom in"
               onClick={() => zoomAtCenter(ZOOM_STEP)}><ToolbarIcon name="plus" /></button>
           </div>
+          <button type="button" className="viewport-icon-button" aria-label="Reset 2D camera" title="Reset 2D camera"
+            onClick={() => {
+              commitWheelZoom()
+              if (planPreview?.floor.walls.length) { fitDraft(); return }
+              const next = framePlan(modelCameraBounds([activeFloor], modelsById, showImages, navigationBounds), size, METERS_TO_PIXELS)
+              stageRef.current?.position(next)
+              stageRef.current?.scale({ x: next.scale, y: next.scale })
+              setViewport(next)
+            }}><ToolbarIcon name="frame" /></button>
           {editControls}
         </div>
       </div>
       {mountWall && !isDraggingWall && !placementModel && !groundImageEditing && !planPreview && <div className="floorplan-tool-hint floorplan-wall-hint">
-        <span role="status">{pickingMount ? pickingMount.error ?? 'Choose a green mount point, or click an exterior wall to show its mounts.' : 'Drag the white endpoint to a green mount, or click it to choose one.'}</span>
+        <span role="status">{pickingMount ? pickingMount.error ?? 'Choose a green snap point, or click an exterior wall to show its points.' : 'Drag the white endpoint towards a wall, or click it to show snap points.'}</span>
         {pickingMount && <button type="button" onClick={() => setMountPick(null)}>Cancel</button>}
       </div>}
       {isAddingWall && <div className="floorplan-tool-hint floorplan-wall-hint">
@@ -7356,11 +7290,9 @@ export function FloorplanCanvas({
           scaleY={viewport.scale}
           dragBoundFunc={(position) => {
             const pan = stagePanRef.current
-            if (!pan) return position
+            if (!pan) return constrainPlan({ ...position, scale: viewport.scale })
 
-            pan.offsetX = position.x - pan.stageX
-            pan.offsetY = position.y - pan.stageY
-            setCompositorPanOffset(pan.offsetX, pan.offsetY)
+            previewPan(pan, position.x, position.y)
             // Keep Konva's logical stage fixed during the gesture. Moving the
             // already painted canvases avoids redrawing the full plan and hit
             // buffers for every pointer sample.
@@ -7414,6 +7346,7 @@ export function FloorplanCanvas({
             }
 
             setHoverAlignmentGuide(null)
+            setWallSnapChoices([])
             setHoverRoofPlacementPoint(null)
             setModelPlacementPreview(null)
             setHoverWallSplit(null)
@@ -7721,6 +7654,7 @@ export function FloorplanCanvas({
                     onDragStart={(event) => {
                       event.cancelBubble = true
                       setMountPick(null)
+                      setWallSnapChoices([])
                       setHoverSnapTarget(null)
                       setHoverAlignmentGuide(null)
                       const pointerPoint = getPointerPoint(event)
@@ -7773,27 +7707,33 @@ export function FloorplanCanvas({
                           ? dragState.startWall.end
                           : dragState.startWall.start
                       const pointer = getPointerPoint(event) ?? rawPoint
-                      const snappingMounts = mountWall?.id === dragState.wallId && !event.evt.ctrlKey && !event.evt.shiftKey
-                      setMountPick(snappingMounts ? { wallId: dragState.wallId, endpoint, pointer } : null)
-                      if (snappingMounts) {
-                        const radius = Math.min(0.06, 8 / (METERS_TO_PIXELS * viewport.scale))
-                        const targets = nearbyMounts(mountWall, endpoint, pointer)
-                          .filter(m => m.label === '1/4' || m.label === 'Flush')
-                          .sort((a, b) => distance(a.point, pointer) - distance(b.point, pointer))
-                        const target = targets[0]
-                        if (target && distance(target.point, pointer) <= radius) {
+                      if (mountWall?.id === dragState.wallId && !event.evt.ctrlKey && !event.evt.shiftKey) {
+                        const choices = partitionMounts(oppositeEndpoint, mountWall.thickness, exteriorEnds, pointer, mountReach).map(target => {
                           const changes = mountPartition(mountWall, endpoint, target, walls)
                           const nextWalls = Object.fromEntries(changes.map(change => [change.wallId, change.updates]))
-                          if (wallUpdatesRespectMinimumJoinAngles(nextWalls)) {
-                            dragState.mountUpdates = changes
-                            dragState.pendingWall = nextWalls[mountWall.id]
-                            setHoverSnapTarget({ point: target.point, kind: 'endpoint', label: target.label })
+                          return { target: { ...target, blocked: !wallUpdatesRespectMinimumJoinAngles(nextWalls) }, changes, nextWalls }
+                        })
+                        const targets = choices.map(choice => choice.target)
+                        setWallSnapChoices(targets)
+                        const hit = closestPartitionMount(targets, pointer)
+                        const choice = choices.find(candidate => candidate.target === hit)
+                        if (choice) {
+                          if (choice.target.blocked) {
+                            setHoverSnapTarget(null)
                             setHoverAlignmentGuide(null)
-                            event.target.position(toCanvasPoint(target.point))
-                            scheduleWallDragPreview({ walls: nextWalls })
+                            event.target.position(point)
                             return
                           }
+                          dragState.mountUpdates = choice.changes
+                          dragState.pendingWall = choice.nextWalls[mountWall.id]
+                          setHoverSnapTarget({ point: choice.target.point, kind: 'endpoint', label: choice.target.label })
+                          setHoverAlignmentGuide(null)
+                          event.target.position(toCanvasPoint(choice.target.point))
+                          scheduleWallDragPreview({ walls: choice.nextWalls })
+                          return
                         }
+                      } else {
+                        setWallSnapChoices([])
                       }
                       const lockedPoint = event.evt.ctrlKey && !event.evt.shiftKey
                         ? rawPoint
@@ -7863,6 +7803,7 @@ export function FloorplanCanvas({
                       const dragState = wallDragRef.current
 
                       setMountPick(null)
+                      setWallSnapChoices([])
                       if (dragState?.type === 'endpoint' && dragState.mountUpdates) {
                         onUpdateWalls(dragState.mountUpdates, { separateHistory: true })
                       } else if (dragState?.type === 'endpoint' && dragState.pendingWall) {
@@ -7889,13 +7830,23 @@ export function FloorplanCanvas({
 
             {modelFootprints}
             {stairwellGuardrails}
-            {mounts.map((mount,i) => <Circle key={i} name="partition-mount" listening={!isDraggingWall} x={mount.point.x * METERS_TO_PIXELS} y={mount.point.y * METERS_TO_PIXELS}
-              radius={clamp(.032 * METERS_TO_PIXELS * viewport.scale, 2.5, 5) / viewport.scale} fill={mount.label === 'Centre' ? '#064e3b' : '#16a34a'}
-              stroke="white" strokeWidth={1} strokeScaleEnabled={false}
-              onMouseEnter={() => setHoverSnapTarget({ point: mount.point, kind: 'endpoint', label: mount.label })}
-              onMouseLeave={() => setHoverSnapTarget(null)}
-              onClick={event => { event.cancelBubble = true; if (event.evt.button === 0) attachAtMount(mount) }}
-              onTap={event => { event.cancelBubble = true; attachAtMount(mount) }} />)}
+            {(pickingMount ? mounts : wallSnapChoices).map((mount: WallSnapChoice, index) => {
+              const { x, y } = toCanvasPoint(mount.point)
+              const isActive = hoverSnapTarget?.label === mount.label && pointsMatch(hoverSnapTarget.point, mount.point)
+              const isCentre = mount.label === 'Centre'
+              return <Group key={index} x={x} y={y} listening={!!pickingMount} opacity={mount.blocked ? 0.35 : 1}>
+                <Circle name={pickingMount ? 'partition-mount' : 'wall-snap-choice'} radius={(isActive ? 4 : 3) / viewport.scale}
+                  fill={isCentre ? '#064e3b' : '#16a34a'} stroke="white" strokeWidth={1} strokeScaleEnabled={false}
+                  onMouseEnter={() => setHoverSnapTarget({ point: mount.point, kind: 'endpoint', label: mount.label })}
+                  onMouseLeave={() => setHoverSnapTarget(null)}
+                  onClick={event => { event.cancelBubble = true; if (event.evt.button === 0) attachAtMount(mount) }}
+                  onTap={event => { event.cancelBubble = true; attachAtMount(mount) }} />
+                {!isActive && <Text name="wall-snap-choice-label" text={mount.label} listening={false}
+                  x={(isCentre ? -36 : 6) / viewport.scale} width={44 / viewport.scale}
+                  y={(isCentre || index % 2 ? -13 : 4) / viewport.scale}
+                  fontSize={10 / viewport.scale} fontStyle="bold" fill="#15803d" />}
+              </Group>
+            })}
 
             {placementModel && modelPlacementPreview ? (() => {
               const attachment = modelPlacementPreview.wallAttachment
@@ -8101,10 +8052,10 @@ export function FloorplanCanvas({
                     <Line
                       key={`${xDirection}-${yDirection}`}
                       points={[
-                        snapPoint.x + xDirection * SNAP_MARKER_INNER_RADIUS,
-                        snapPoint.y + yDirection * SNAP_MARKER_INNER_RADIUS,
-                        snapPoint.x + xDirection * SNAP_MARKER_OUTER_RADIUS,
-                        snapPoint.y + yDirection * SNAP_MARKER_OUTER_RADIUS,
+                        snapPoint.x + xDirection * SNAP_MARKER_INNER_RADIUS / snapMarkerScale,
+                        snapPoint.y + yDirection * SNAP_MARKER_INNER_RADIUS / snapMarkerScale,
+                        snapPoint.x + xDirection * SNAP_MARKER_OUTER_RADIUS / snapMarkerScale,
+                        snapPoint.y + yDirection * SNAP_MARKER_OUTER_RADIUS / snapMarkerScale,
                       ]}
                       stroke={markerColor}
                       strokeWidth={2} strokeScaleEnabled={false}
@@ -8115,13 +8066,14 @@ export function FloorplanCanvas({
                 })}
                 {hoverSnapTarget.label ? (
                   <Text
-                    x={toCanvasPoint(hoverSnapTarget.point).x - 13}
-                    y={toCanvasPoint(hoverSnapTarget.point).y - 23}
-                    width={26}
+                    name="active-wall-snap-label"
+                    x={toCanvasPoint(hoverSnapTarget.point).x - 24 / snapMarkerScale}
+                    y={toCanvasPoint(hoverSnapTarget.point).y - 23 / snapMarkerScale}
+                    width={48 / snapMarkerScale}
                     align="center"
                     text={hoverSnapTarget.label}
                     fill="#15803d"
-                    fontSize={8}
+                    fontSize={10 / snapMarkerScale}
                     fontStyle="bold"
                     listening={false}
                   />

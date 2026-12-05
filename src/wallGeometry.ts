@@ -12,6 +12,14 @@ export type RenderedWall = {
 
 export type WallPolygon = [Point, Point, Point, Point]
 
+export function wallEndpointMergeTolerance(first: Wall, second: Wall, tolerance: number) {
+  if (first.kind === second.kind) return tolerance
+  // Keep a mixed-width face alignment distinct from the centred join, even
+  // when the two wall widths differ by less than the usual merge tolerance.
+  const flushOffset = Math.abs(first.thickness - second.thickness) / 2
+  return flushOffset > 0.000001 ? Math.min(tolerance, flushOffset / 2) : tolerance
+}
+
 function distance(start: Point, end: Point) {
   return Math.hypot(end.x - start.x, end.y - start.y)
 }

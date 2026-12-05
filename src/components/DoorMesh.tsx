@@ -14,10 +14,10 @@ function requestPoseDraw(scene: Scene, invalidate: () => void) {
   invalidate()
 }
 
-export function DoorMesh({ design, wallThickness, depthScale, angles, ...props }: ParametricObjectMeshProps & {
-  design: DoorDesign; wallThickness: number; depthScale?: number; angles?: DoorAngles
+export function DoorMesh({ design, wallThickness, depthScale, fitted, angles, ...props }: ParametricObjectMeshProps & {
+  design: DoorDesign; wallThickness: number; depthScale?: number; fitted?: boolean; angles?: DoorAngles
 }) {
-  const group = useMemo(() => createDoorGeometry(design, wallThickness, depthScale), [design, wallThickness, depthScale])
+  const group = useMemo(() => createDoorGeometry(design, wallThickness, depthScale, fitted), [design, wallThickness, depthScale, fitted])
   const { invalidate, scene } = useThree()
   const { map, intensity } = useContext(PbrEnvironmentContext)
   const hardware = useMemo(() => {

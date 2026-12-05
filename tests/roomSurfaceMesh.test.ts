@@ -3,6 +3,9 @@ import test from 'node:test'
 import type { Wall } from '../src/types.ts'
 import { getRenderedWalls } from '../src/wallGeometry.ts'
 import { buildWallTopology, type DetectedRoom } from '../src/wallTopology.ts'
+import { buildFloorWallSurfaceFaces } from '../src/wallEngine/floorWallSurfaceMesh.ts'
+import { roomWallMaskFrames } from '../src/wallEngine/roomWallMask.ts'
+import { wallLightingCornerPlanes } from '../src/wallEngine/wallLightingCorners.ts'
 import {
   buildRoomWallSurfaceRenderPlans,
   buildRoomWallSurfacePlans,
@@ -34,6 +37,55 @@ function room(overrides: Partial<DetectedRoom>): DetectedRoom {
     ...overrides,
   }
 }
+
+test('the room gradient spans a rotated wall and its door opening, only on the interior surface', () => {
+  const angle = Math.PI / 5
+  const rotate = (x: number, y: number) => ({
+    x: x * Math.cos(angle) - y * Math.sin(angle),
+    y: x * Math.sin(angle) + y * Math.cos(angle),
+  })
+  const walls = [
+    wall({ id: 'left', kind: 'external', start: rotate(0, 0), end: rotate(3, 0),
+      openings: [{ bottom: 0, center: 1.5, height: 2, id: 'opening', modelId: 'door', width: .9 }] }),
+    wall({ id: 'right', start: rotate(3, 0), end: rotate(5, 0) }),
+  ]
+  const faces = buildFloorWallSurfaceFaces({
+    renderedWalls: getRenderedWalls(walls), useWallBodyPerimeterMesh: true,
+    exteriorWallSidesByWallId: new Map([['left', -1]]),
+    rooms: [room({ polygon: [rotate(0, .1), rotate(5, .1), rotate(5, 3), rotate(0, 3)] })],
+  })
+  const frames = roomWallMaskFrames(faces, wallLightingCornerPlanes(faces))
+  assert.ok(frames.size >= 4)
+  assert.equal(new Set(frames.values()).size, 1)
+  const frame = [...frames.values()][0]
+  assert.ok(Math.abs(frame.maxU - frame.minU - 5) < .001)
+  for (const face of faces) {
+    const facesRoom = face.kind === 'side' && !face.lightingReceiverPlane &&
+      face.normal[0] * -Math.sin(angle) + face.normal[2] * Math.cos(angle) > .999
+    assert.equal(frames.has(face), facesRoom, face.faceId)
+    const exterior = face.wallId === 'left' && face.kind === 'side' && !face.lightingReceiverPlane &&
+      face.normal[0] * Math.sin(angle) - face.normal[2] * Math.cos(angle) > .999
+    assert.equal(!!face.exteriorFacade, exterior, face.faceId)
+  }
+})
+
+test('a projecting wall corner has no horizontal gradient on either side and both recessed ends retain it', () => {
+  const polygon = [[0, 0], [4, 0], [4, 2], [6, 2], [6, 5], [0, 5]].map(([x, y]) => ({ x, y }))
+  const walls = polygon.map((start, i) => wall({ id: String(i), start, end: polygon[(i + 1) % polygon.length] }))
+  const faces = buildFloorWallSurfaceFaces({ renderedWalls: getRenderedWalls(walls),
+    rooms: [room({ polygon })], useWallBodyPerimeterMesh: true })
+  const frames = roomWallMaskFrames(faces, wallLightingCornerPlanes(faces))
+  for (const id of ['1', '2']) {
+    const face = faces.find(f => f.wallId === id && frames.has(f))
+    assert.ok(face)
+    const frame = frames.get(face)!
+    const cornerU = 3.9 * frame.tx + 2.1 * frame.tz
+    const projectingAtMin = Math.abs(cornerU - frame.minU) < .001
+    assert.ok(projectingAtMin || Math.abs(cornerU - frame.maxU) < .001)
+    assert.equal(projectingAtMin ? frame.minShade : frame.maxShade, 0)
+    assert.equal(projectingAtMin ? frame.maxShade : frame.minShade, 1)
+  }
+})
 
 test('room surface mesh builder emits wall side faces from room boundary edges', () => {
   const renderedWalls = getRenderedWalls([

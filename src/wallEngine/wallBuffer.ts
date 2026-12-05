@@ -2,6 +2,7 @@ import type { SelectableSurface } from '../types.ts'
 import type { WallMeshFace, WallMeshSource, WallMeshVertex } from './wallMesh.ts'
 import { wallLightingCornerPlanes } from './wallLightingCorners.ts'
 import { conformWallRenderEdges } from './wallRenderEdges.ts'
+import { roomWallMaskFrames, type RoomWallMaskFrame } from './roomWallMask.ts'
 
 export type WallBufferGroup = {
   count: number
@@ -29,6 +30,8 @@ export type WallBufferGeometryPayload = {
   normals: WallAttributeData
   pickTargets: Map<number, SelectableSurface>
   lightingReceiverOffsets: WallAttributeData
+  /** XY maps the interior gradient. Z identifies an exterior facade. */
+  roomMaskUv?: WallAttributeData
   lightingCornerPlanes: [WallAttributeData, WallAttributeData]
   positions: WallAttributeData
   uvs: WallAttributeData
@@ -46,6 +49,7 @@ export function transferWallBufferPayload(payload: WallBufferGeometryPayload) {
   const packed: WallBufferGeometryPayload = { ...payload,
     positions: pack(payload.positions), normals: pack(payload.normals), uvs: pack(payload.uvs),
     lightingReceiverOffsets: pack(payload.lightingReceiverOffsets),
+    ...(payload.roomMaskUv && { roomMaskUv: pack(payload.roomMaskUv) }),
     lightingCornerPlanes: [pack(payload.lightingCornerPlanes[0]), pack(payload.lightingCornerPlanes[1])],
   }
   return { payload: packed, buffers }
@@ -150,6 +154,8 @@ function pushFaceBuffers({
   positions,
   uvs,
   conformed,
+  roomMaskUv,
+  maskFrame,
 }: {
   face: WallMeshFace
   lightingReceiverOffsets: number[]
@@ -159,6 +165,8 @@ function pushFaceBuffers({
   positions: number[]
   uvs: number[]
   conformed?: WallMeshVertex[]
+  roomMaskUv?: number[]
+  maskFrame?: RoomWallMaskFrame
 }) {
   const start = positions.length / 3
   const triangleIndices = triangleWindingMatchesFaceNormal(face)
@@ -179,6 +187,16 @@ function pushFaceBuffers({
     })
   }
   vertices.forEach((vertex) => {
+    if (roomMaskUv) {
+      if (maskFrame) {
+        const [x, y, z] = vertex.position
+        const u = x * maskFrame.tx + z * maskFrame.tz
+        const along = (u - maskFrame.minU) / Math.max(.001, maskFrame.maxU - maskFrame.minU)
+        roomMaskUv.push(along * maskFrame.maxShade - (1 - along) * maskFrame.minShade,
+          2 * (y - maskFrame.bottom) / Math.max(.001, maskFrame.top - maskFrame.bottom) - 1)
+      } else roomMaskUv.push(0, 0)
+      roomMaskUv.push(face.exteriorFacade ? 1 : 0)
+    }
     const plane = face.lightingReceiverPlane
     const distance = plane ? plane[2] - plane[0] * vertex.position[0] - plane[1] * vertex.position[2] : 0
     lightingReceiverOffsets.push(plane ? plane[0] * distance : 0, 0, plane ? plane[1] * distance : 0)
@@ -212,6 +230,8 @@ export function buildWallBufferGeometryPayload(
   const batchIndices = new Map<string, number>()
   const indicesBySource = new Map<string, number>()
   const batching = groupBy === 'material' && materialBatchKey
+  const maskFrames = batching ? roomWallMaskFrames(faces, corners) : undefined
+  const roomMaskUv = batching ? [] as number[] : undefined
   const materialIndexForFace = (face: WallMeshFace) => {
     if (batching) {
       const key = batching(face.materialSource)
@@ -247,6 +267,7 @@ export function buildWallBufferGeometryPayload(
         positions,
         uvs,
         conformed: conformed.get(face),
+        roomMaskUv, maskFrame: maskFrames?.get(face),
       })
       const pickTarget = pickTargetFromFace(face, floorId, groupBy)
       const previousGroup = groups[groups.length - 1]
@@ -273,6 +294,7 @@ export function buildWallBufferGeometryPayload(
 
   return {
     groups,
+    roomMaskUv,
     lightingReceiverOffsets,
     lightingCornerPlanes,
     materialSlots,

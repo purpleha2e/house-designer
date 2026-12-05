@@ -48,6 +48,7 @@ try {
         if (!hit) throw Error('Missing roof slope')
         surfaces.push(hit.point.toArray())
       }
+      if (${design}) surfaces.push([8.45, 4.56, 1.73])
     }
     return surfaces.map(point => {
       const v = camera.position.clone().set(...point).project(camera)
@@ -57,7 +58,7 @@ try {
   const { data } = await browser.call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: 1080, height: 900, scale: 1 } })
   const output = process.argv.find(arg => arg.startsWith('--png='))?.slice(6)
   if (output) writeFileSync(output, Buffer.from(data, 'base64'))
-  const [lit, shade, roofLit, roofShade] = await browser.evaluate(`(async () => {
+  const [lit, shade, roofLit, roofShade, eaveShade] = await browser.evaluate(`(async () => {
     const img = new Image()
     img.src = 'data:image/png;base64,${data}'
     await img.decode()
@@ -73,9 +74,10 @@ try {
       return Math.round(sum / 25)
     })
   })()`)
-  console.log({ lit, shade, roofLit, roofShade, samples })
+  console.log({ lit, shade, roofLit, roofShade, eaveShade, samples })
   assert.ok(lit >= 180 && lit - shade >= 35, 'Adjacent white façades should have distinct values in oblique clear sunlight')
   if (house) assert.ok(roofLit - roofShade >= 15, 'The two roof slopes should show the direction of the sun')
+  if (house && design) assert.ok(Math.abs(eaveShade - shade) <= 6, 'Cast eave shadow and the shaded wall receive similar skylight')
   assert.deepEqual(browser.errors, [])
 } finally {
   browser.close()

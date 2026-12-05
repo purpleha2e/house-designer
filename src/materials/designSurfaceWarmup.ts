@@ -3,12 +3,15 @@ import type { SurfaceMaterialProduct } from '../types'
 import { applyWallOpeningPreviewShader } from '../wallOpeningPreview'
 import { isMaterialVariationActive, normalizeMaterialVariation } from './proceduralVariation'
 import { createSurfaceFinishShader, updateSurfaceMaterialShader } from './surfaceMaterialShader'
+import { withRoomWallShading } from './roomWallShading'
+import { withCeilingShading } from './ceilingShading'
 
 /** Compile the distinct opaque surface finish programs already offered
  * by the library, using tiny map placeholders and the actual studio environment. */
 export function createDesignSurfaceWarmup(scene: Scene, products: Iterable<SurfaceMaterialProduct>, environment: Texture | null) {
   const root = new Group()
   const geometry = new PlaneGeometry()
+  geometry.setAttribute('hdRoomMaskUv', geometry.getAttribute('position'))
   const outlineGeometry = new EdgesGeometry(geometry)
   const sample = new DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1)
   const albedo = sample.clone()
@@ -36,14 +39,20 @@ export function createDesignSurfaceWarmup(scene: Scene, products: Iterable<Surfa
     for (const [role, side] of [
       ['room-floor-finish', FrontSide],
       ['room-ceiling-finish', BackSide],
+      ['room-sloping-ceiling-finish', FrontSide],
       ['wall-engine-render', DoubleSide],
       ['roof-infill', FrontSide],
       ['roof-infill', BackSide],
     ] as const) {
       const wall = role === 'wall-engine-render'
+      const ceiling = role === 'room-ceiling-finish' || role === 'room-sloping-ceiling-finish'
       const material = new MeshStandardMaterial({ ...maps, side,
+        lightMap: ceiling ? sample : null, lightMapIntensity: 0,
         envMap: reflectEnvironment ? environment : null })
-      updateSurfaceMaterialShader(material, createSurfaceFinishShader(variationKey, reflectEnvironment, wall || role === 'roof-infill'))
+      const finish = createSurfaceFinishShader(variationKey, reflectEnvironment, wall || role === 'roof-infill')
+      const shaded = ceiling ? withCeilingShading(finish, { value: 0 })
+        : wall || role === 'roof-infill' ? withRoomWallShading(finish, { value: 0 }) : finish
+      updateSurfaceMaterialShader(material, shaded)
       if (wall) applyWallOpeningPreviewShader(material, scene)
       const mesh = new Mesh(geometry, material)
       mesh.userData.houseDesignerRole = role

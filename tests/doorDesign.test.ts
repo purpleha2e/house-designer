@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Box3, Mesh, Raycaster, Vector3, type MeshPhysicalMaterial, type MeshStandardMaterial } from 'three'
 import { createDoorDesign, createGarageDoorDesign, DEFAULT_DOOR_GROOVE_COLOR, DOOR_CASING_WIDTH, doorDefinition, doorFrameProfiles, doorPresetPanels, doorStyles, getDoorMaterialIds,
-  getDoorOpeningSize, getDoorPanelTextureValue, normalizeDoorAngles, spaceDoorPanels, validateDoorDesign, type DoorDesign,
+  getDoorOpeningSize, getDoorPanelTextureValue, getFittedPatioDoorFrameDepth, normalizeDoorAngles, spaceDoorPanels, validateDoorDesign, type DoorDesign,
   doorTypePreset, doorControls, doorHandleStyles, exteriorDoorPanels, exteriorPanelLayouts, type DoorHandleStyle, type DoorFrameProfile } from '../src/doorDesign.ts'
 import { createDoorGeometry, setDoorLeafAngles } from '../src/doorGeometry.ts'
 import { doorPlacementFits, normalizeFloor } from '../src/modelPlacement.ts'
@@ -22,6 +22,7 @@ test('saved door presets rebuild their library type and full wall opening', () =
     assert.equal(restored.wallMount, mount)
     assert.equal(restored.objectType, mount)
     near(restored.openingWidth!, leaves * design.width + (leaves - 1) * .004 + 2 * design.jambWidth + .006)
+    near(restored.width, restored.openingWidth! + (mount === 'patio-door' ? 0 : 2 * DOOR_CASING_WIDTH))
   }
   for (const layout of Object.keys(exteriorPanelLayouts) as (keyof typeof exteriorPanelLayouts)[]) {
     assert.equal(validateDoorDesign({ ...doorTypePreset('front'), panels: exteriorDoorPanels(layout) }), null)
@@ -223,6 +224,36 @@ test('door casing relief follows the jambs and head and leaves a stop just behin
     assert.equal(new Set(relief[0]).size, 4)
     assert.ok(new Set(relief[1]).size > 4)
     assert.notDeepEqual(relief[2], relief[1])
+  }
+})
+
+test('patio frames fit inside the wall opening at different wall thicknesses and depth scales', () => {
+  for (const type of ['patio', 'french', 'bifold', 'sliding'] as const) {
+    for (const frameProfile of Object.keys(doorFrameProfiles) as DoorFrameProfile[]) {
+      const design = { ...doorTypePreset(type), frameProfile }
+      const opening = getDoorOpeningSize(design)
+      for (const [wallThickness, scale] of [[.085, 1.3], [.3, .75]]) {
+        const door = createDoorGeometry(design, wallThickness, scale)
+        door.scale.z = scale
+        door.updateMatrixWorld(true)
+        const frame = door.getObjectByName('door-frame')!
+        const bounds = new Box3().setFromObject(frame)
+        const depth = getFittedPatioDoorFrameDepth(design, wallThickness, scale)
+        near(bounds.min.z, -depth / 2)
+        near(bounds.max.z, depth / 2)
+        near(bounds.max.x, opening.width / 2 + .001)
+        near(bounds.min.x, -bounds.max.x)
+        near(bounds.max.y, opening.height + .001)
+        near(bounds.min.y, 0)
+        const threshold = new Raycaster(new Vector3(0, design.height / 2, 0), new Vector3(0,-1,0))
+          .intersectObject(frame)[0]
+        if (type === 'patio' || type === 'french') {
+          assert.ok(threshold && threshold.point.y > 0 && threshold.point.y < door.getObjectByName('door-leaf-0')!.position.y)
+        } else {
+          assert.equal(threshold, undefined)
+        }
+      }
+    }
   }
 })
 

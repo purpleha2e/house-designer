@@ -3,7 +3,9 @@ import test from 'node:test'
 import type { FloorLevel, PlacedModel, Wall } from '../src/types.ts'
 import type { ModelDefinition } from '../src/models/modelLibrary.ts'
 import { createStairDesign, getStairLayout, type StairDesign } from '../src/stairDesign.ts'
+import { pointIsInsideRoomPolygon } from '../src/roomLightMask.ts'
 import {
+  getStairCeilingProfile,
   getStairOpeningPolygon,
   getStairSlabOpenings,
 } from '../src/stairSlabOpenings.ts'
@@ -32,6 +34,72 @@ const stairDefinition: ModelDefinition = {
   shape: 'box',
   width: 0.9,
 }
+
+test('floor coverage starts at the foot of the transformed flight and keeps its exit fixed', () => {
+  const ground = floor('lower', 0), upper = floor('upper', 2.7)
+  const design = { ...createStairDesign(), layout: 'straight' as const }
+  const definition = { ...stairDefinition, stairDesign: design, localBounds: getStairLayout(design).bounds }
+  const model: PlacedModel = { id: 'flight', modelId: 'stairs', position: { x: 10, y: 8 }, rotation: Math.PI/2,
+    flipped: true, mirrored: true, scale: 2, depthScale: .75 }
+  ground.models = [model]
+  const cut = () => getStairSlabOpenings(ground, upper, [ground, upper], new Map([['stairs', definition]]))
+  const original = cut()
+  model.stairFloorCoverage = 0
+  assert.deepEqual(cut(), original)
+  const xs = original.flat().map(p => p.x), foot = Math.min(...xs), exit = Math.max(...xs)
+  model.stairFloorCoverage = 25
+  const trimmed = cut().flat().map(p => p.x)
+  assert.ok(Math.abs(Math.min(...trimmed) - (foot + (exit-foot)/4)) < 1e-6)
+  assert.ok(Math.abs(Math.max(...trimmed) - exit) < 1e-6)
+  model.stairFloorCoverage = 100
+  assert.deepEqual(cut(), [])
+})
+
+test('the chamfer begins with the first millimetre and follows the scaled stair pitch up to the top edge', () => {
+  const lower = floor('ground', 0), upper = floor('upper', 2.7)
+  const design = createStairDesign()
+  const definition = { ...stairDefinition, stairDesign: design, localBounds: getStairLayout(design).bounds }
+  const definitions = new Map([['stairs', definition]])
+  const stair: PlacedModel = { id: 'stair', modelId: 'stairs', position: { x: 2, y: 3 },
+    rotation: Math.PI / 2, scale: 1.1, depthScale: .8, flipped: true }
+  lower.models = [stair]
+  const profile = () => getStairCeilingProfile(lower, upper, [lower, upper], definitions)
+  const original = profile()
+  assert.deepEqual(original.bevels, [])
+  const x = original.slabOpenings.flat().map(point => point.x)
+  const foot = Math.min(...x), length = Math.max(...x) - foot
+  const pitch = design.totalRise / (design.riserCount * design.going * stair.depthScale!)
+  for (const distance of [.001, .905, length - .001]) {
+    stair.stairFloorCoverage = distance / length * 100
+    const [band] = profile().bevels
+    assert.ok(Math.abs(band.pitch - pitch) < 1e-8)
+    assert.ok(Math.abs(band.ascent.x - 1) < 1e-8)
+    const edge = foot + distance
+    const extent = band.outline.map(point => point.x)
+    assert.ok(Math.abs(Math.max(...extent) - edge) < 1e-6)
+    assert.ok(Math.abs(Math.min(...extent) - Math.max(foot, edge - .32 / pitch)) < 1e-6)
+  }
+  stair.stairFloorCoverage = 100
+  assert.deepEqual(profile(), { slabOpenings: [], ceilingOpenings: [], bevels: [] })
+})
+
+test('turning stairs cover the lower flight before the upper landing', () => {
+  for (const shape of ['l','u'] as const) for (const turn of ['left','right'] as const) {
+    const design = { ...createStairDesign(), layout: shape, turn }
+    const layout = getStairLayout(design)
+    const definition = { ...stairDefinition, stairDesign: design, localBounds: layout.bounds,
+      stairFootprint: layout.footprints.map(ring => ring.map(p => ({ x: p.x, y: p.z }))) }
+    const lower = floor('ground',0), upper = floor('upper',2.7)
+    lower.models = [{ id:'s',modelId:'stairs',position:{x:0,y:0},scale:1,rotation:0,stairFloorCoverage:65 }]
+    const cuts = getStairSlabOpenings(lower,upper,[lower,upper],new Map([['stairs',definition]]))
+    const visible = (surface: typeof layout.surfaces[number]) => {
+      const p = surface.polygon.reduce((sum,p) => ({x:sum.x+p.x/surface.polygon.length,y:sum.y+p.z/surface.polygon.length}),{x:0,y:0})
+      return cuts.some(ring => pointIsInsideRoomPolygon(p,ring))
+    }
+    assert.equal(visible(layout.surfaces[0]),false)
+    assert.equal(visible(layout.surfaces.at(-1)!),true)
+  }
+})
 
 test('the guardrail widens only the stairwell slab and follows rotation, mirroring and scaling', () => {
   const ground = floor('ground', 0), upper = floor('upper', 2.7), loft = floor('loft', 5.4)

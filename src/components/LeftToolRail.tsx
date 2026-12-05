@@ -141,12 +141,12 @@ function IconSvg({
 function WallIcon() {
   return (
     <IconSvg>
-      <path d="M4 18V7h16v11" />
-      <path d="M4 10h16" />
-      <path d="M4 14h16" />
-      <path d="M8 7v3" />
-      <path d="M13 10v4" />
-      <path d="M18 14v4" />
+      <g fill="currentColor" stroke="none">
+        <path d="M2 2.5h4.25v4H2z M7.25 2.5h9.5v4h-9.5z M17.75 2.5H22v4h-4.25z" />
+        <path d="M2 7.5h9.5v4H2z M12.5 7.5H22v4h-9.5z" />
+        <path d="M2 12.5h4.25v4H2z M7.25 12.5h9.5v4h-9.5z M17.75 12.5H22v4h-4.25z" />
+        <path d="M2 17.5h9.5v4H2z M12.5 17.5H22v4h-9.5z" />
+      </g>
     </IconSvg>
   )
 }
@@ -154,11 +154,19 @@ function WallIcon() {
 function FloorIcon() {
   return (
     <IconSvg>
-      <path d="M4 17h16" />
-      <path d="M7 13h10" />
-      <path d="M10 9h4" />
-      <path d="M5 17 10 9" />
-      <path d="m19 17-5-8" />
+      <g transform="translate(2 2) scale(.5)" fill="currentColor" stroke="none">
+        <path d="M0 0h4L0 4z M0 5.5 5.5 0h1L10.5 4 0 14.5z
+                 M8.5 0h10l4.5 4.5-5 5z M20.5 0h8l-4 4z
+                 M19 10.5 29.5 0h2L36 4.5 24 16.5z M33.5 0H40v6.5z" />
+        <path d="m6.5 10 5-5 17 17-5 5z M31.5 10l5-5 3.5 3.5v10z
+                 m-7 7 6-6 5 5-6 6z M0 16.5l5.5-5.5 5 5-7 7L0 19.5z
+                 M0 21.5l2.5 2.5L0 26.5z" />
+        <path d="m24.5 28 12-12 3.5 3.5v3l-10.5 10.5z
+                 M0 28.5l11.5-11.5 5 5-13 13L0 31.5z
+                 m11.5 0 6-6 11 11-6 6z M0 33.5 2.5 36 0 38.5z
+                 M0 40l10.5-10.5 5 5L10 40z M12 40l4.5-4.5L21 40z
+                 M24 40l11-11 5 5-6 6z M36 28l4-4v8z M36 40l4-4v4z" />
+      </g>
     </IconSvg>
   )
 }
@@ -647,7 +655,7 @@ export function LeftToolRail({
                   </select>
                 </label>
               ) : null}
-              <button type="button" onClick={onAddFloor}>
+              <button type="button" disabled={!activeFloor?.walls.length} onClick={onAddFloor}>
                 Add floor from external walls
               </button>
               <button type="button" onClick={onAddCeilingLoftFloor}

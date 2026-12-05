@@ -9,6 +9,7 @@ const production=process.argv.includes('--production')
 const internal=process.argv.includes('--internal')
 const duringPreparation=process.argv.includes('--during-preparation')
 const materialName=process.argv.find(a=>a.startsWith('--material='))?.slice('--material='.length)
+const holdNormal=process.argv.includes('--hold-normal')
 const projectPath=process.argv.find(a=>a.startsWith('--project='))?.slice('--project='.length)
 const savedProject=projectPath?JSON.parse(readFileSync(projectPath,'utf8')):undefined
 if(savedProject) {
@@ -75,17 +76,32 @@ try {
  await b.call('Profiler.enable');await b.call('Profiler.start')
  for(const [index,id] of selections.entries()) {
   assert.ok(id,'requested catalog material exists')
+  if(holdNormal)await b.evaluate(`(()=>{
+    const normal=new URL(materialCatalog.surfaceMaterialsById.get('${id}').pbr.normalTextureUrl,location.href).href
+    const fetchOriginal=window.fetch.bind(window)
+    window.fetch=async(input,init)=>{
+      if((input instanceof Request?input.url:new URL(input,location.href).href)===normal){
+        await new Promise(resolve=>{window.releaseDetail=resolve})
+      }
+      return fetchOriginal(input,init)
+    }
+  })()`)
   // Distinct near-white tints distinguish this edit from a retained frame of
   // another textured product (both catalog base colours are plain white).
   const tint=roof?`#ffff${(254-index).toString(16)}`:undefined
   await b.evaluate(`window.applyAt=performance.now();window.materialDisplayWatch={id:'${id}',color:${tint?JSON.stringify(tint.slice(1)):`materialCatalog.surfaceMaterialsById.get('${id}').pbr.baseColor.slice(1)`},textured:!!materialCatalog.surfaceMaterialsById.get('${id}').pbr.normalTextureUrl,at:applyAt};materialProps(p=>p?.onApplyMaterial).onApplyMaterial({materialId:'${id}',customColor:${JSON.stringify(tint)},textureScale:1,textureRotation:0,wallSide:${internal?'1':"'both'"},wallMode:'full'})`)
   // Wait for the assignment's preparation, not the preceding ready frame.
+  if(holdNormal){
+   await b.wait('!!window.releaseDetail && !!materialDisplayWatch.previewMs',20000)
+   assert.equal(await b.evaluate('!!materialDisplayWatch.ms'),false,'colour is drawn with the normal map still held')
+   await b.evaluate('releaseDetail()')
+  }
   await b.wait(`roofState().scene.userData.shaderWarmupProfile?.some(p=>p.startedAt>=applyAt)`,60000)
   await b.wait(`!roofState().scene.userData.shaderWarmupPending&&!roofState().scene.userData.indirectScanPending`,60000)
   await b.wait('!!materialDisplayWatch.ms',60000)
   const result=await b.evaluate(`({ms:performance.now()-applyAt,visibleMs:materialDisplayWatch.ms,previewVisibleMs:materialDisplayWatch.previewMs,profiles:roofState().scene.userData.shaderWarmupProfile.filter(p=>p.startedAt>=applyAt).map(p=>({stages:p.stages,batches:p.batches}))})`)
   console.log('MEASURE material apply',id,JSON.stringify(result))
-  assert.ok(result.ms<(duringPreparation?30000:4000),`${id} completes without losing an edit: ${JSON.stringify(result)}`)
+  assert.ok(result.ms<(duringPreparation||holdNormal?30000:4000),`${id} completes without losing an edit: ${JSON.stringify(result)}`)
   if(duringPreparation&&!roof)assert.ok(result.previewVisibleMs<4000,'the assigned texture appears while initial lighting is preparing')
   // First use may introduce a real texture/geometry variant. The total latency
   // budget above still applies; switching back must reuse its compiled program.

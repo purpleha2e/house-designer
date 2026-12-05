@@ -1,6 +1,6 @@
 import * as polygonClipping from 'polygon-clipping'
 import type { FloorLevel, Point, Room, Wall } from './types'
-import { getRenderedWalls, getWallPolygon, type RenderedWall } from './wallGeometry.ts'
+import { getRenderedWalls, getWallPolygon, wallEndpointMergeTolerance, type RenderedWall } from './wallGeometry.ts'
 
 export const EXTERNAL_WALL_NODE_MERGE_METERS = 0.25
 const GRAPH_EPSILON_METERS = 0.03
@@ -660,9 +660,12 @@ function endpointNodeMergeDistance(wall: Wall, node: WallNode) {
 }
 
 function findNode(nodes: WallNode[], point: Point, wall: Wall) {
-  return nodes.find(
-    (node) => distance(node.point, point) <= endpointNodeMergeDistance(wall, node),
-  )
+  return nodes.find(node => {
+    const gap = distance(node.point, point)
+    const tolerance = endpointNodeMergeDistance(wall, node)
+    return gap <= tolerance && node.connections.every(connection =>
+      gap <= wallEndpointMergeTolerance(wall, connection.wall, tolerance))
+  })
 }
 
 function getTopologySnappedWalls(

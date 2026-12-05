@@ -1722,7 +1722,6 @@
   background: rgba(15, 23, 42, 0.42);
 }
 
-.project-load-dialog,
 .wall-spacing-dialog {
   max-width: min(440px, calc(100vw - 48px));
   padding: 24px;
@@ -1731,12 +1730,9 @@
   background: white;
   color: #17283c;
 }
-.project-load-dialog::backdrop,
 .wall-spacing-dialog::backdrop { background: rgba(15, 23, 42, .42); }
-.project-load-dialog h2,
 .wall-spacing-dialog h2 { margin: 0 0 16px; }
-.project-load-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 24px; }
-.project-load-actions button, .project-load-feedback button { padding: 8px 12px; cursor: pointer; }
+.project-load-feedback button { padding: 8px 12px; cursor: pointer; }
 .wall-spacing-dialog label { display: grid; gap: 6px; font-weight: 600; }
 .wall-spacing-dialog input { padding: 8px 10px; border: 1px solid #94a3b8; border-radius: 6px; font: inherit; }
 .wall-spacing-error { color: #991b1b; }
@@ -2474,6 +2470,8 @@
   font: inherit;
 }
 .viewport-floor-selector > span {
+  margin: 0;
+  font: inherit;
   color: #e2e8f0;
   white-space: nowrap;
 }

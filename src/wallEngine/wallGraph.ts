@@ -1,4 +1,5 @@
 import type { Point, Wall, WallKind } from '../types.ts'
+import { wallEndpointMergeTolerance } from '../wallGeometry.ts'
 
 export type WallEndpointKey = 'start' | 'end'
 
@@ -76,6 +77,7 @@ export type WallJoinPlan = {
 
 type EndpointCandidate = WallEndpointRef & {
   point: Point
+  wall: Wall
 }
 
 type Projection = {
@@ -187,7 +189,7 @@ function endpointsMatch(
   second: EndpointCandidate,
   tolerance: number,
 ) {
-  return distance(first.point, second.point) <= tolerance
+  return distance(first.point, second.point) <= wallEndpointMergeTolerance(first.wall, second.wall, tolerance)
 }
 
 function buildEndpointNodes(
@@ -201,11 +203,13 @@ function buildEndpointNodes(
     {
       endpoint: 'start',
       point: wall.start,
+      wall,
       wallId: wall.id,
     },
     {
       endpoint: 'end',
       point: wall.end,
+      wall,
       wallId: wall.id,
     },
   ])

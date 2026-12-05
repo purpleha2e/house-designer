@@ -9,7 +9,7 @@ import { isPlanDoor } from './doorPlan.ts'
 import { getWallPolygon } from './wallGeometry.ts'
 import type { ModelDefinition } from './models/modelLibrary'
 import type { DetectedRoom } from './wallTopology.ts'
-import { getStairSlabOpenings } from './stairSlabOpenings.ts'
+import { getStairCeilingProfile } from './stairSlabOpenings.ts'
 import { pointInPolygon } from './assistant/planGeometry.ts'
 import { migrateArtworkMaterial } from './modelMaterialOverrides.ts'
 import { withKitchenUnitBackOrigin } from './kitchenUnitDesign.ts'
@@ -409,7 +409,7 @@ export function getCeilingMountArea(floor: FloorLevel, floors: FloorLevel[], roo
   const ceilingModes = new Map(floor.rooms.map(room => [room.signature, room.ceilingMode]))
   return {
     rooms: rooms.filter(room => above || (ceilingModes.get(room.signature) ?? floor.ceilingMode) !== 'open').map(room => room.polygon),
-    stairOpenings: getStairSlabOpenings(floor, above ?? null, floors, definitions),
+    stairOpenings: getStairCeilingProfile(floor, above ?? null, floors, definitions).ceilingOpenings,
   }
 }
 
@@ -947,6 +947,8 @@ export function normalizeFloor(
 
           const normalized = {
             ...model,
+            ...(model.stairFloorCoverage !== undefined && { stairFloorCoverage: Number.isFinite(model.stairFloorCoverage)
+              ? Math.max(0, Math.min(100, model.stairFloorCoverage)) : 0 }),
             ...(definition?.doorDesign && model.doorLeafAngles !== undefined ? { doorLeafAngles: normalizeDoorAngles(model.doorLeafAngles) } : {}),
             ...(migrateArtwork ? {
               materialOverrides: migrateArtworkMaterial(model.materialOverrides),

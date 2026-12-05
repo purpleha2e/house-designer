@@ -247,6 +247,8 @@ export type SelectableSurface =
     }
 
 export type PlacedModel = {
+  /** Percentage of the stairwell covered by the floor, starting at the foot. */
+  stairFloorCoverage?: number
   /** Exterior stonework for a catalogue window. Builder windows store it on their variety. */
   stoneLedge?: import('./windowDesign').StoneLedge
   bayWindow?: { id: string; varietyId: string; face: 'left' | 'centre' | 'right'; customSillHeight?: true }

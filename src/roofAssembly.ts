@@ -9,7 +9,7 @@ import { getRoofThickness } from './roofThickness.ts'
 import { weldJoinedRoofCells } from './roofSeamWelding.ts'
 import { alignRoofEaveBases } from './roofEaveAlignment.ts'
 import { cutRoofFacesAtDormerOpenings, partitionRoofFacesByRooms, splitRoofUndersideFaces, type RoofGeometries, type RoofVertex } from './roofSolidGeometry.ts'
-import { getBayRoofTopUvs, getFlippedRoofFaceProjectedUvs, getPitchedRoofTopUvs, getRoofFaceProjectedUvs } from './roofUv.ts'
+import { getBayRoofTopUvs, getRoofCourseUvs, getPitchedRoofTopUvs, getRoofFaceProjectedUvs } from './roofUv.ts'
 import { carveRoofSurfaceByRooms, type RoomRoofCut } from './roofRoomCsg.ts'
 import { expandedFootprintPlanes, roofFacePlanes, type ClipPlane } from './wallEngine/wallRoofClip.ts'
 import { intersectSolid, planeDistance, prismSolid, solidBoundaryFaces, solidPolygonArea, subtractSolid, type ConvexSolid, type SolidFace, type SolidPlane } from './convexSolid.ts'
@@ -265,7 +265,7 @@ function renderAssemblyFaces(input: RoofAssemblyInput, faces: SolidFace[], share
     const project = part === 'top'
       ? roof.type === 'up-and-over' || roof.type === 'lean-to' ? (p: RoofVertex[]) => getPitchedRoofTopUvs(roof, support, p)
         : roof.type === 'bay' ? (p: RoofVertex[]) => getBayRoofTopUvs(roof, p)
-        : roof.type === 'hip' ? getFlippedRoofFaceProjectedUvs : (p: RoofVertex[]) => p.map(([x, , z]) => [x, z])
+        : roof.type === 'hip' ? (p: RoofVertex[]) => getRoofCourseUvs(p, normal) : (p: RoofVertex[]) => p.map(([x, , z]) => [x, z])
       : getRoofFaceProjectedUvs
     const center = [0, 1, 2].map(axis => face.points.reduce((sum, p) => sum + p[axis] / face.points.length, 0)) as RoofVertex
     const uvs = sharedUv?.get(face) ?? project(face.points)
@@ -337,9 +337,8 @@ export function createJoinedRoofAssemblyGeometries(inputs: RoofAssemblyInput[]):
       // Coplanar roofs share a metre-based world frame, so tile courses do not
       // restart at an otherwise invisible ownership seam.
       if (localFace.tag === 'top' && (groups.get(face)?.owners.size ?? 0) > 1) {
-        const [nx, ny, nz] = face.plane.map(v => -v), h = Math.hypot(nx, nz)
-        if (h > EPS) sharedUv.set(localFace, face.points.map(([x, y, z]) =>
-          [(x * nz - z * nx) / h, (x * nx + z * nz) * ny / h - y * h]))
+        const normal = groups.get(face)!.plane.slice(0, 3).map(v => -v)
+        if (Math.hypot(normal[0], normal[2]) > EPS) sharedUv.set(localFace, getRoofCourseUvs(face.points, normal))
       }
       return localFace
     })

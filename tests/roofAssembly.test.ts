@@ -266,6 +266,38 @@ test('near-level chamfer and side eaves share a flat soffit through both corners
   }
 })
 
+test('a crossing gable cuts a hip roof without turning, stretching or restarting its tile courses', () => {
+  const hip: RoofStructure = { id: 'hip', type: 'hip', width: 9.2, depth: 10.9, pitchDegrees: 25,
+    position: { x: 7.8, y: 8.1 }, rotation: -Math.PI / 2 }
+  const gable: RoofStructure = { ...hip, id: 'gable', type: 'up-and-over', width: 6.5, depth: 6.4,
+    rotation: 0, position: { x: 9.1, y: 4.7 }, ridgeStartChamfer: { angleDegrees: 24, distance: 3.35 } }
+  const resolved = resolveRoofJunctions([hip, gable].map(roof => roofJunctionInput(roof, 'floor', 5)))
+  const parts = createJoinedRoofAssemblyGeometries(resolved.map(r => ({ resolved: r })))
+  const top = parts.get('hip')!.top
+  const positions = top.getAttribute('position'), normals = top.getAttribute('normal'), uvs = top.getAttribute('uv')
+  const phaseBySlope = new Map<string, number>()
+  assert.ok(positions.count > 0)
+  for (let i = 0; i < positions.count; i++) {
+    const n = new Vector3().fromBufferAttribute(normals, i)
+    const sinPitch = Math.hypot(n.x, n.z)
+    // A metre of downhill travel drops sin(pitch) metres. The same elevation
+    // must therefore have the same V everywhere along that slope.
+    const phase = uvs.getY(i) + positions.getY(i) / sinPitch
+    const slope = [n.x, n.z].map(v => Math.round(v * 10000)).join(',')
+    const first = phaseBySlope.get(slope) ?? phase
+    assert.ok(Math.abs(phase - first) < 1e-5, 'tile rows stay level and share their origin')
+    phaseBySlope.set(slope, first)
+    const j = i % 3 === 2 ? i - 2 : i + 1
+    const edgeLength = new Vector3().fromBufferAttribute(positions, i).distanceTo(new Vector3().fromBufferAttribute(positions, j))
+    assert.ok(Math.abs(edgeLength - Math.hypot(uvs.getX(j) - uvs.getX(i), uvs.getY(j) - uvs.getY(i))) < 1e-5,
+      'clipped tiles retain their size on the slope')
+    const alongCourse = (positions.getX(i) * n.z - positions.getZ(i) * n.x) / sinPitch
+    assert.ok(Math.abs(uvs.getX(i) - alongCourse) < 1e-5, 'tile joints line up across clipped pieces')
+  }
+  assert.equal(phaseBySlope.size, 4)
+  for (const roof of parts.values()) Object.values(roof).forEach(part => part?.dispose())
+})
+
 test('coplanar adjacent roofs share tile coordinates across their ownership boundary', () => {
   const make = (id: string, z: number) => roofJunctionInput({ id, type: 'lean-to', width: 4, depth: 4,
     pitchDegrees: 30, position: { x: 0, y: z }, rotation: 0 }, 'floor', 3)

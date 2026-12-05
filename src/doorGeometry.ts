@@ -4,7 +4,8 @@ import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeom
 import * as polygonClipping from 'polygon-clipping'
 import type { Ring } from 'polygon-clipping'
 import { DEFAULT_DOOR_GROOVE_COLOR, DOOR_CASING_WIDTH, DOOR_LEAF_FLOOR_GAP, STABLE_DOOR_HALF_GAP, getDoorHandleHeight, getDoorHingeSide, getDoorOpeningSize, getDoorSwingSign,
-  doorHandleEdgeClearance, getDoorPanelCount, getFoldingDoorPose, getSlidingDoorPose, isDoorGlassPanel, isDoorKnob,
+  doorHandleEdgeClearance, getDoorPanelCount, getFittedPatioDoorFrameDepth, getFoldingDoorPose, getSlidingDoorPose,
+  isDoorGlassPanel, isDoorKnob, isPatioDoorDesign,
   type DoorAngles, type DoorDesign, type DoorFrameProfile, type DoorPanel } from './doorDesign.ts'
 import { kitchenHandleFinishes } from './kitchenUnitDesign.ts'
 import type { MaterialTextureTransform } from './types.ts'
@@ -105,7 +106,8 @@ function frameFace(style: DoorFrameProfile, jambWidth: number, innerDepth: numbe
   return corner(1, 1).getPoints(10)
 }
 
-function frameProfile(style: DoorFrameProfile, jambWidth: number, leafHalf: number, wallFace: number, projection: number, swingFace: number) {
+function frameProfile(style: DoorFrameProfile, jambWidth: number, leafHalf: number, wallFace: number, projection: number,
+  swingFace: number, fitted: boolean) {
   const seat = leafHalf + .00035
   const stopDepth = Math.max(0, Math.min(.012, (wallFace - seat) * .8))
   const swingDepth = Math.min(leafHalf, wallFace)
@@ -116,9 +118,11 @@ function frameProfile(style: DoorFrameProfile, jambWidth: number, leafHalf: numb
 
   const profile = new Shape().moveTo(-jambWidth, swingFace * swingDepth)
   for (const { x, y } of front.slice(1)) profile.lineTo(x, swingFace * y)
-  // The wall fits into the back of the two casing flanges.
-  profile.lineTo(DOOR_CASING_WIDTH, swingFace * backing).lineTo(0, swingFace * backing)
-    .lineTo(0, -swingFace * backing).lineTo(DOOR_CASING_WIDTH, -swingFace * backing)
+  if (!fitted) {
+    // The wall fits into the back of the two casing flanges.
+    profile.lineTo(DOOR_CASING_WIDTH, swingFace * backing).lineTo(0, swingFace * backing)
+      .lineTo(0, -swingFace * backing).lineTo(DOOR_CASING_WIDTH, -swingFace * backing)
+  }
   for (const { x, y } of back.reverse()) profile.lineTo(x, -swingFace * y)
   if (stopDepth > .001) {
     const stopEdge = -jambWidth - Math.min(.012, jambWidth * .6)
@@ -129,11 +133,18 @@ function frameProfile(style: DoorFrameProfile, jambWidth: number, leafHalf: numb
 }
 
 /** Sweep the cross-section around the opening, meeting on a common mitre plane. */
-function sweepFrame(profile: Shape, opening: { width: number; height: number }, part: -1 | 1 | 'head', smooth: boolean) {
+function sweepFrame(profile: Shape, opening: { width: number; height: number }, part: -1 | 1 | 'head',
+  smooth: boolean, fittedJambWidth?: number) {
   const geometry = new ExtrudeGeometry(profile, { depth: 1, bevelEnabled: false, curveSegments: 10 })
   const positions = geometry.getAttribute('position')
   for (let i = 0; i < positions.count; i++) {
-    const offset = positions.getX(i), depth = positions.getY(i), step = positions.getZ(i)
+    let offset = positions.getX(i)
+    const depth = positions.getY(i), step = positions.getZ(i)
+    if (fittedJambWidth !== undefined && offset > -fittedJambWidth) {
+      // Keep the moulding within the jamb. A small overlap hides the joint with the reveal.
+      offset = -fittedJambWidth + (offset + fittedJambWidth) *
+        (fittedJambWidth + .001) / (fittedJambWidth + DOOR_CASING_WIDTH)
+    }
     const span = opening.width / 2 + offset, height = opening.height + offset
     if (part === 'head') positions.setXYZ(i, (2 * step - 1) * span, height, depth)
     else positions.setXYZ(i, part * span, (part < 0 ? step : 1 - step) * height, depth)
@@ -301,7 +312,8 @@ function curvedHardwareMaterial(base: MeshPhysicalMaterial) {
   return material
 }
 
-export function createDoorGeometry(design: DoorDesign, wallThickness = .1, instanceDepthScale = 1) {
+export function createDoorGeometry(design: DoorDesign, wallThickness = .1, instanceDepthScale = 1,
+  fitted = isPatioDoorDesign(design)) {
   if (design.garage) return createGarageDoorGeometry(design, instanceDepthScale)
   const group = new Group()
   const wood = new MeshStandardMaterial({ name: 'hd_oak', map: getOakTexture(), color: '#ffffff', roughness: .51 })
@@ -320,8 +332,12 @@ export function createDoorGeometry(design: DoorDesign, wallThickness = .1, insta
   const sliding = design.type === 'sliding'
   const hingeZ = folding || sliding ? 0 : swingFace * thickness / 2
   const leafCentre = -hingeZ
-  const wallFace = wallThickness / (2 * instanceDepthScale)
-  const projection = design.frameProjection / instanceDepthScale
+  const frameDepth = (fitted ? getFittedPatioDoorFrameDepth(design, wallThickness, instanceDepthScale) : wallThickness) /
+    instanceDepthScale
+  const projection = fitted
+    ? Math.min(design.frameProjection / instanceDepthScale, Math.max(0, (frameDepth - thickness) / 2))
+    : design.frameProjection / instanceDepthScale
+  const wallFace = frameDepth / 2 - (fitted ? projection : 0)
   const style = design.frameProfile ?? 'plain'
   const planked = design.style !== 'raised'
   const panelGap = planked ? .004 : .0022
@@ -342,8 +358,13 @@ export function createDoorGeometry(design: DoorDesign, wallThickness = .1, insta
     return mapped.translate(x, y, z)
   }
 
-  const profile = frameProfile(style, jambWidth, thickness / 2, wallFace, projection, swingFace)
-  const framePieces = ([-1, 1, 'head'] as const).map(part => sweepFrame(profile, opening, part, style !== 'plain'))
+  const profile = frameProfile(style, jambWidth, thickness / 2, wallFace, projection, swingFace, fitted)
+  const framePieces = ([-1, 1, 'head'] as const).map(part =>
+    sweepFrame(profile, opening, part, style !== 'plain', fitted ? jambWidth : undefined))
+  if (fitted && !folding && !sliding) {
+    const thresholdHeight = DOOR_LEAF_FLOOR_GAP - .003
+    framePieces.push(timber(opening.width - jambWidth, thresholdHeight, frameDepth, 0, thresholdHeight / 2, 0, true))
+  }
   addWood(group, 'door-frame', framePieces, frame)
   if (folding || sliding) {
     const span = opening.width - 2 * jambWidth

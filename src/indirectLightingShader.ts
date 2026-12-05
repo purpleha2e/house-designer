@@ -10,6 +10,7 @@ import { indirectL2IrradianceGLSL } from './indirectSH.ts'
 import { isLightingGlazing } from './lightingVisibility.ts'
 import {INDIRECT_CONTACT_PROBE_BUDGET,requestedIndirectContacts} from './indirectContactProbes.ts'
 import {localSunPreviewGLSL} from './localSunPreview.ts'
+import { facadeShadeGLSL } from './materials/roomWallShading.ts'
 import { exteriorSkyOcclusionGLSL } from './exteriorSkyOcclusion.ts'
 
 export function createIndirectUniforms(field: IndirectField) {
@@ -865,7 +866,14 @@ export function applyIndirectLightingShader(material: Material, uniforms: Indire
               // normal map cannot change the fill across a single wall.
               float facadeOrRoof = max(hdGIExteriorSurface, 1.0 - smoothstep(.0, .95, abs(hdGISurfaceNormal.y)));
               float sunlight = smoothstep(.0, .35, hdSkyDisplaySunIrradiance.g);
-              sky *= mix(1.0, .32, facadeOrRoof * sunlight);
+              float skyRetention = .32;
+              #if NUM_DIR_LIGHTS > 0
+                float facade = 1.0 - smoothstep(.0, .1, abs(hdGISurfaceNormal.y));
+                ${facadeShadeGLSL}
+                // The preview already includes directional sky irradiance.
+                skyRetention *= 1.0 + .40 * facade * facadeShade;
+              #endif
+              sky *= mix(1.0, skyRetention, facadeOrRoof * sunlight);
             }
             irradiance=hdGICapture>.5?sky:irradiance*hdExteriorAmbientTint+sky;
             #ifdef HD_EXTERIOR_SKY_OCCLUSION
@@ -913,7 +921,7 @@ export function applyIndirectLightingShader(material: Material, uniforms: Indire
     const original = upstreamKey()
     // Clones inherit this hook even when another controller follows it.
     // Preserve its position in the key so both materials reuse one program.
-    const suffix = ':house-designer-indirect-grid-l' + uniforms.hdGISHOrder.value + '-v50-exterior-tint' + (fastEnabled() ? '-fast' : '') + (lightingDiagnosticsEnabled?'-diagnostics':'')+(uniforms.hdGIContactMode.value>.5?'-contacts':'')+(uniforms.hdSunBounceFeature.value>.5?'-sunbounce':'')+(uniforms.hdLocalSunFeature.value>.5?'-local-sun':'')+(uniforms.hdExteriorSkyFeature.value>.5&&exteriorSkyMaterials.has(material)?'-exterior-sky-eaves6':'')
+    const suffix = ':house-designer-indirect-grid-l' + uniforms.hdGISHOrder.value + '-v52-exterior-tint' + (fastEnabled() ? '-fast' : '') + (lightingDiagnosticsEnabled?'-diagnostics':'')+(uniforms.hdGIContactMode.value>.5?'-contacts':'')+(uniforms.hdSunBounceFeature.value>.5?'-sunbounce':'')+(uniforms.hdLocalSunFeature.value>.5?'-local-sun':'')+(uniforms.hdExteriorSkyFeature.value>.5&&exteriorSkyMaterials.has(material)?'-exterior-sky-eaves6':'')
     return transformKey(original, suffix)
   }
   material.onBeforeCompile = hook; material.customProgramCacheKey = key; material.needsUpdate = true

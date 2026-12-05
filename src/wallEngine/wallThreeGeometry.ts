@@ -16,6 +16,7 @@ export function createWallBufferGeometry(payload: WallBufferGeometryPayload, ind
   )
   geometry.setAttribute('normal', attribute(payload.normals, 3))
   geometry.setAttribute('uv', attribute(payload.uvs, 2))
+  if (payload.roomMaskUv) geometry.setAttribute('hdRoomMaskUv', attribute(payload.roomMaskUv, 3))
   geometry.setAttribute('hdGIReceiverOffset', attribute(payload.lightingReceiverOffsets, 3))
   for (let i = 0; i < 2; i++) geometry.setAttribute(`hdGICorner${i}`,
     attribute(payload.lightingCornerPlanes[i], 3))

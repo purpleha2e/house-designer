@@ -10,6 +10,7 @@ import { normalizeExposureStops } from '../projectViewState'
 import { ViewerCameraControls } from '../viewer/ViewerCameraControls'
 import { ViewerAdaptiveResolution } from '../viewer/ViewerAdaptiveResolution'
 import { GamepadCameraControls } from './GamepadCameraControls'
+import { framePerspectiveCamera, limitCameraPosition, modelCameraBounds } from '../editorCameraBounds'
 import { ViewerStairs } from '../viewer/ViewerStairs'
 import { createStairOcclusionQuery } from '../viewer/viewerStairOcclusion'
 import type { ViewerNavigationMode } from '../viewer/viewerNavigation'
@@ -42,7 +43,7 @@ import { stoneLedgeGeometry } from '../windowSillGeometry'
 import { PictureFrameMesh } from './PictureFrameMesh'
 import { KitchenUnitMesh } from './KitchenUnitMesh'
 import { DoorMesh } from './DoorMesh'
-import { doorControls, doorRenderMaterialRegions, getDoorHandleHeight, getDoorMaterialIds, normalizeDoorAngles, type DoorDesign } from '../doorDesign'
+import { doorControls, doorRenderMaterialRegions, getDoorHandleHeight, getDoorMaterialIds, getFittedPatioDoorFrameDepth, normalizeDoorAngles, type DoorDesign } from '../doorDesign'
 import { getKitchenUnitSize } from '../kitchenUnitDesign'
 import { StairMesh } from './StairMesh'
 import { VideoObjectMaterial } from './VideoObjectMaterial'
@@ -54,6 +55,8 @@ import { constrainModelDrag, MODEL_CONTACT_EPSILON, planAabbsOverlap, translateP
 import { EffectComposer, N8AO, ToneMapping } from '@react-three/postprocessing'
 import { ToneMappingMode } from 'postprocessing'
 import { RoomExposure } from './RoomExposure'
+import { withRoomWallShading, type RoomWallShading } from '../materials/roomWallShading'
+import { createCeilingShadeMap, withCeilingShading } from '../materials/ceilingShading'
 import { ROOM_EXPOSURE_STORAGE } from '../roomExposure'
 import {EDITOR_LIGHTING_VIEWS,editorLightingDisplay,editorLightingOverrides,type EditorLightingView} from '../editorViewLighting'
 import { initialViewportLightingModel, normalizeViewportLightingModel, type ViewportLightingModel } from '../viewportLightingModel'
@@ -135,9 +138,12 @@ import {
   Shape,
   ShapeUtils,
   Box3,
+  PerspectiveCamera,
   SRGBColorSpace,
   Spherical,
   SpotLight,
+  FileLoader,
+  LoadingManager,
   TextureLoader,
   RGBAFormat,
   UnsignedByteType,
@@ -280,8 +286,12 @@ import { snapStairApertureToWalls } from '../stairPlacement'
 import { getStairLandingPosition } from '../stairLandings'
 import { getStairWallCutFaces, type StairWallCutFace } from '../stairWallCut'
 import {
+  CEILING_VERTICAL_OVERLAP_METERS,
+  getStairCeilingProfile,
   getStairSlabOpenings,
 } from '../stairSlabOpenings'
+import type { StairCoverBevel } from '../stairFloorCoverage'
+import { getStairCoverLining } from '../stairCoverChamfer'
 import {
   createCeilingSlabGeometry,
 } from '../ceilingSlabGeometry'
@@ -367,7 +377,6 @@ const ROOM_SURFACE_WALL_RENDERER_ENABLED = true
 const ROOM_SURFACE_DEBUG_OVERLAY_ENABLED = false
 const ROOM_BOUNDARY_DEBUG_OVERLAY_ENABLED = false
 const SHADER_WARMUP_ENABLED = true
-const CEILING_VERTICAL_OVERLAP_METERS = 0.02
 const CEILING_SLAB_CAP_INSET_METERS = 0.001
 const CEILING_VISUAL_OVERLAP_METERS = 0.035
 
@@ -1117,6 +1126,7 @@ function getFloorRenderResetKey(
         model.wallOpeningBottom ?? '',
         model.widthScale ?? '',
         model.depthScale ?? '',
+        model.stairFloorCoverage ?? '',
         model.flipped ?? '',
         model.mirrored ?? '',
         model.height ?? '',
@@ -1809,6 +1819,7 @@ function SunLight({
 
 function DefaultWallMaterial({
   attach,
+  roomShading,
   openingPreview = false,
   wallShadowReceiver = false,
   shadowSide = FrontSide,
@@ -1816,13 +1827,14 @@ function DefaultWallMaterial({
   wireframe,
 }: {
   attach?: string
+  roomShading?: RoomWallShading | null
   openingPreview?: boolean
   wallShadowReceiver?: boolean
   shadowSide?: Side
   side?: Side
   wireframe: boolean
 }) {
-  const shader = useMemo(() => wallShadowReceiver ? withWallShadowReceiver() : {}, [wallShadowReceiver])
+  const shader = useMemo(() => withRoomWallShading(wallShadowReceiver ? withWallShadowReceiver() : {}, roomShading), [wallShadowReceiver, roomShading])
   const materialRef = useRef<MeshStandardMaterial>(null)
   const scene = useThree(state => state.scene)
   useLayoutEffect(() => {
@@ -3513,6 +3525,7 @@ function WallEngineMaterialSlot({
   attach, source, surfaceAssignments, wallsById, wireframe,
 }: Parameters<typeof resolveWallEngineMaterial>[0] & { attach: string; wireframe: boolean }) {
   const { assignment, material } = resolveWallEngineMaterial({ source, surfaceAssignments, wallsById })
+  const roomShading = useContext(RoomWallShadingContext)
 
   // Block sunlight at the outside of the wall, before it reaches interior
   // trim. Back-face-only shadows leak through the filter footprint where
@@ -3524,6 +3537,7 @@ function WallEngineMaterialSlot({
       <SurfaceMeshStandardMaterial
         attach={attach}
         assignment={assignment}
+        roomShading={roomShading}
         openingPreview
         wallShadowReceiver
         material={material}
@@ -3538,7 +3552,7 @@ function WallEngineMaterialSlot({
   }
 
   return (
-    <DefaultWallMaterial attach={attach} openingPreview wallShadowReceiver shadowSide={DoubleSide} side={DoubleSide} wireframe={wireframe} />
+    <DefaultWallMaterial attach={attach} roomShading={roomShading} openingPreview wallShadowReceiver shadowSide={DoubleSide} side={DoubleSide} wireframe={wireframe} />
   )
 }
 
@@ -3583,6 +3597,7 @@ type LoadedSurfaceTextures = {
 
 type SurfaceTextureQuality = 'base-only' | 'pbr'
 const DesignMaterialContext = createContext(false)
+const RoomWallShadingContext = createContext<RoomWallShading | null>(null)
 
 type SurfaceTextureEntry = readonly [
   keyof LoadedSurfaceTextures,
@@ -3610,6 +3625,7 @@ type SurfaceTextureRequest = {
 class SurfaceTextureCache {
   readonly textures = new Map<string, LoadedSurfaceTextures>()
   readonly pending = new Map<string, Promise<LoadedSurfaceTextures>>()
+  readonly pendingColor = new Map<string, Promise<Texture | undefined>>()
   readonly sources = new Map<string, Promise<Texture | undefined>>()
   private urlIds = new Map<string, number>()
 
@@ -3632,6 +3648,11 @@ function getSurfaceTextureCache(owner: object) {
   return cache
 }
 const sharedSurfaceTextureLoader = new TextureLoader()
+// Fine detail can stream while an assigned colour map is already on screen.
+// Keep those transfers out of the global model/scene loading gate.
+const detailManager = new LoadingManager()
+const detailImages = new TextureLoader(detailManager)
+const detailBuffers = new FileLoader<ArrayBuffer>(detailManager).setResponseType('arraybuffer')
 function isKtx2Url(url: string) {
   return !url.startsWith('data:') && url.toLowerCase().includes('.ktx2')
 }
@@ -4743,6 +4764,7 @@ function loadSurfaceTexture(
   textureUrl: string,
   {
     gl,
+    backgroundDetail,
     invertRoughness,
     isColorMap,
     maxSize,
@@ -4751,6 +4773,7 @@ function loadSurfaceTexture(
     rotationRadians,
   }: {
     gl?: WebGLRenderer
+    backgroundDetail: boolean
     invertRoughness?: boolean
     isColorMap: boolean
     maxSize?: number
@@ -4767,49 +4790,48 @@ function loadSurfaceTexture(
       return
     }
 
-    const loader = isKtx2
-      ? (() => {
-          return getSharedKtx2Loader(gl as WebGLRenderer)
-        })()
-      : sharedSurfaceTextureLoader
-
     const fail = () => {
       recordEngineLog('texture-load-failed', getAssetFileName(textureUrl))
       resolve(undefined)
     }
     try {
-      loader.load(
-        textureUrl,
-        (source) => {
-          let texture: Texture = source
-          if (invertRoughness) {
-            try {
-              texture = invertRoughnessTexture(source)
-            } catch {
-              fail()
-              return
-            }
+      const loaded = (source: Texture) => {
+        let texture: Texture = source
+        if (invertRoughness) {
+          try {
+            texture = invertRoughnessTexture(source)
+          } catch {
+            fail()
+            return
           }
-          texture.anisotropy = Math.max(1, Math.min(4, gl?.capabilities.getMaxAnisotropy() ?? 1))
-          const configuredTexture = configureSurfaceTexture(texture, {
-              isColorMap,
-              maxSize,
-              repeatX,
-              repeatY,
-              rotationRadians,
-            })
-          const size = getTextureImageSize(configuredTexture.image)
-          const sizeDetail = size ? ` ${size.width}x${size.height}` : ''
+        }
+        texture.anisotropy = Math.max(1, Math.min(4, gl?.capabilities.getMaxAnisotropy() ?? 1))
+        const configuredTexture = configureSurfaceTexture(texture, {
+          isColorMap,
+          maxSize,
+          repeatX,
+          repeatY,
+          rotationRadians,
+        })
+        const size = getTextureImageSize(configuredTexture.image)
+        const sizeDetail = size ? ` ${size.width}x${size.height}` : ''
 
-          recordEngineLog(
-            'texture-loaded',
-            `${getAssetFileName(textureUrl)}${sizeDetail}`,
-          )
-          resolve(configuredTexture)
-        },
-        undefined,
-        fail,
-      )
+        recordEngineLog(
+          'texture-loaded',
+          `${getAssetFileName(textureUrl)}${sizeDetail}`,
+        )
+        resolve(configuredTexture)
+      }
+      if (isKtx2 && gl) {
+        const loader = getSharedKtx2Loader(gl)
+        if (backgroundDetail) {
+          detailBuffers.load(textureUrl, buffer => loader.parse(buffer, loaded, fail), undefined, fail)
+        } else {
+          loader.load(textureUrl, loaded, undefined, fail)
+        }
+      } else {
+        (backgroundDetail ? detailImages : sharedSurfaceTextureLoader).load(textureUrl, loaded, undefined, fail)
+      }
     } catch {
       fail()
     }
@@ -4896,27 +4918,31 @@ function getOrLoadSurfaceTextures(
     return cachedTexturePromise
   }
 
-  const texturePromise = Promise.all(
-    request.entriesToLoad.map(async ([key, textureUrl, isColorMap]) => {
-      const invertRoughness = key === 'roughnessMap' && !!request.invertRoughness
-      const sourceKey = [cache.urlId(textureUrl), invertRoughness, isColorMap, request.maxTextureSize].join('|')
-      let loading = cache.sources.get(sourceKey)
-      if (!loading) {
-        loading = loadSurfaceTexture(textureUrl, { gl, invertRoughness, isColorMap,
-          maxSize: request.maxTextureSize, repeatX: 1, repeatY: 1, rotationRadians: 0 })
-        cache.sources.set(sourceKey, loading)
-        void loading.then(source => { if (!source) cache.sources.delete(sourceKey) })
-      }
-      // UV transforms belong to the assignment. Decoded pixels and their
-      // WebGL upload can be shared across all the rooms using those pixels.
-      const texture = (await loading)?.clone()
+  const hasColor = request.entriesToLoad.some(([key]) => key === 'map')
+  const entries = request.entriesToLoad.map(([key, textureUrl, isColorMap]) => {
+    const invertRoughness = key === 'roughnessMap' && !!request.invertRoughness
+    const sourceKey = [cache.urlId(textureUrl), invertRoughness, isColorMap, request.maxTextureSize].join('|')
+    let loading = cache.sources.get(sourceKey)
+    if (!loading) {
+      loading = loadSurfaceTexture(textureUrl, { gl, backgroundDetail: hasColor && key !== 'map', invertRoughness, isColorMap,
+        maxSize: request.maxTextureSize, repeatX: 1, repeatY: 1, rotationRadians: 0 })
+      cache.sources.set(sourceKey, loading)
+      void loading.then(source => { if (!source) cache.sources.delete(sourceKey) })
+    }
+    // UV transforms belong to the assignment. Decoded pixels and their
+    // WebGL upload can be shared across all the rooms using those pixels.
+    const mapped = loading.then(source => {
+      const texture = source?.clone()
       if (texture) {
         texture.repeat.set(request.repeatX, request.repeatY)
         texture.rotation = request.rotationRadians
       }
-      return [key, texture] as const
-    }),
-  ).then((loadedTextureEntries) => {
+      return texture
+    })
+    if (key === 'map' && request.entriesToLoad.length > 1) cache.pendingColor.set(request.textureCacheKey, mapped)
+    return mapped.then(texture => [key, texture] as const)
+  })
+  const texturePromise = Promise.all(entries).then((loadedTextureEntries) => {
     const nextTextures: LoadedSurfaceTextures = {}
 
     loadedTextureEntries.forEach(([key, texture]) => {
@@ -4926,6 +4952,7 @@ function getOrLoadSurfaceTextures(
     })
     cache.textures.set(request.textureCacheKey, nextTextures)
     cache.pending.delete(request.textureCacheKey)
+    cache.pendingColor.delete(request.textureCacheKey)
     return nextTextures
   })
 
@@ -5018,6 +5045,11 @@ function useSurfaceMaterialTextures(
       textureRequest.textureCacheKey,
     )
     const texturePromise = getOrLoadSurfaceTextures(cache, textureRequest, gl)
+    cache.pendingColor.get(textureRequest.textureCacheKey)?.then(map => {
+      if (map && !cancelled && !cache.textures.has(textureRequest.textureCacheKey)) {
+        setTextureState({ key: textureRequest.textureCacheKey, textures: { map } })
+      }
+    })
 
     if (!cachedTexturePromise) {
       surfaceTextureLoadsInFlight += textureRequest.entriesToLoad.length
@@ -5067,7 +5099,9 @@ function useSurfaceMaterialTextures(
 const MaterialVariationVrContext = createContext(false)
 
 function SurfaceMeshStandardMaterial({
+  ceilingShade,
   attach,
+  roomShading,
   depthWrite,
   material,
   assignment = defaultSurfaceMapping,
@@ -5083,8 +5117,10 @@ function SurfaceMeshStandardMaterial({
   textureQuality = 'pbr',
   wireframe,
 }: {
+  ceilingShade?: { map: Texture; strength: RoomWallShading } | null
   attach?: string
   depthWrite?: boolean
+  roomShading?: RoomWallShading | null
   material: SurfaceMaterialProduct
   assignment?: SurfaceMapping
   groundShader?: ReturnType<typeof withGroundShadowContrast>
@@ -5131,7 +5167,8 @@ function SurfaceMeshStandardMaterial({
     : ''
   const surfaceMaterialShader = useMemo(
     () => {
-      const finish = createSurfaceFinishShader(variationKey, imageBasedLightingEnabled, wallShadowReceiver)
+      const finish = withRoomWallShading(createSurfaceFinishShader(variationKey, imageBasedLightingEnabled, wallShadowReceiver), roomShading)
+      if (ceilingShade) return withCeilingShading(finish, ceilingShade.strength)
       if (!groundShader) return finish
       return {
         customProgramCacheKey: () => (finish.customProgramCacheKey?.() ?? '') + groundShader.customProgramCacheKey(),
@@ -5141,7 +5178,7 @@ function SurfaceMeshStandardMaterial({
         },
       } satisfies Pick<Material, 'onBeforeCompile' | 'customProgramCacheKey'>
     },
-    [imageBasedLightingEnabled, variationKey, wallShadowReceiver, groundShader],
+    [imageBasedLightingEnabled, variationKey, wallShadowReceiver, groundShader, roomShading, ceilingShade],
   )
   useLayoutEffect(() => {
     // Maps arrive asynchronously after an untextured shader may have compiled.
@@ -5180,6 +5217,8 @@ function SurfaceMeshStandardMaterial({
       {...environmentProps}
       attach={attach}
       aoMap={textures.aoMap ?? null}
+      lightMap={ceilingShade?.map ?? null}
+      lightMapIntensity={ceilingShade ? 0 : 1}
       color={baseColor}
       depthWrite={depthWrite}
       map={textures.map ?? null}
@@ -5390,9 +5429,7 @@ function SceneResourcePreloader({
       })
     })
 
-    const uncachedRequests = [...textureRequests.values()].filter(
-      (request) => !cache.pending.has(request.textureCacheKey),
-    )
+    const uncachedRequests = [...textureRequests.values()]
     const textureCount = uncachedRequests.reduce(
       (count, request) => count + request.entriesToLoad.length,
       0,
@@ -5410,7 +5447,10 @@ function SceneResourcePreloader({
       minimumVisibleMs: 1400,
     })
     Promise.all(
-      uncachedRequests.map((request) => getOrLoadSurfaceTextures(cache, request, gl)),
+      uncachedRequests.map(request => {
+        const complete = getOrLoadSurfaceTextures(cache, request, gl)
+        return (designMaterials && cache.pendingColor.get(request.textureCacheKey)) || complete
+      }),
     )
       .catch((error) => {
         recordEngineLog(
@@ -7124,6 +7164,8 @@ function CeilingSlabSolid({
 const SUN_SHADOW_BLOCKER_USER_DATA = 'houseDesignerSunShadowBlocker'
 
 function CeilingSlab({
+  bevels,
+  ceilingOpenings,
   stairFloors,
   castsShadow,
   floor,
@@ -7139,6 +7181,8 @@ function CeilingSlab({
   upperFloor,
   wireframe,
 }: {
+  bevels: StairCoverBevel[]
+  ceilingOpenings: Point[][]
   stairFloors: FloorLevel[]
   castsShadow: boolean
   floor: FloorLevel
@@ -7228,8 +7272,8 @@ function CeilingSlab({
     [isSolid, slabFootprints, topCoverage],
   )
   const undersideShapes = useMemo(() => footprints.flatMap(footprint =>
-    subtractPlanCutouts(footprint, [...openings, ...undersideRoofCutouts])).map(createPlanShapeWithHoles),
-    [footprints, openings, undersideRoofCutouts])
+    subtractPlanCutouts(footprint, [...ceilingOpenings, ...undersideRoofCutouts])).map(createPlanShapeWithHoles),
+    [footprints, ceilingOpenings, undersideRoofCutouts])
   const slabOuterEdges = useMemo(() => slabShapes.map(shape =>
     (assembly ? getExposedAssemblyEdges(assembly, shape.getPoints().map(p => ({ x: p.x, y: -p.y }))) : [])
       .map(edge => ({ ...edge, assignment: edgeAssignment, material: edgeMaterial }))),
@@ -7262,13 +7306,23 @@ function CeilingSlab({
   })).filter(panel => panel.top > panel.bottom + .000001), stairFloors, modelsById),
   [openingRevealEdges, floor, upperFloor, openingRevealBottomY, openingRevealTopY, stairFloors])
 
+  const lining = useMemo(() => getStairCoverLining(bevels, slabFootprints, openingRevealPanels, openingRevealBottomY, openingRevealTopY),
+    [bevels, slabFootprints, openingRevealPanels, openingRevealBottomY, openingRevealTopY])
+  const liningRef = useRef<Mesh>(null)
+  useEffect(() => () => lining.geometry?.dispose(), [lining.geometry])
+  useEffect(() => {
+    if (lining.geometry && liningRef.current) return onRegisterPickTarget?.({
+      object: liningRef.current, floorId: floor.id, kind: 'surface', blocksCollision: false, surface: edgeSurface, pickSide: DoubleSide,
+    })
+  }, [lining.geometry, floor.id, edgeSurface, onRegisterPickTarget])
+
   if (slabShapes.length === 0 && (!isSolid || undersideShapes.length === 0)) {
     return null
   }
 
   return (
     <group>
-      {slabShapes.map((slabShape, index) => (
+      {(isSolid || !bevels.length ? slabShapes : undersideShapes).map((slabShape, index) => (
         <group key={index}>
           {isSolid ? (
             <group
@@ -7342,8 +7396,14 @@ function CeilingSlab({
           <meshStandardMaterial color="#ffffff" roughness={0.82} side={BackSide} wireframe={wireframe} />
         </mesh>
       )) : null}
+      {lining.geometry && <mesh ref={liningRef} geometry={lining.geometry} castShadow={castsShadow} receiveShadow
+        userData={{ houseDesignerRole: 'ceiling-slab-edge', houseDesignerStairCoverChamfer: true }}>
+        {edgeAssignment && edgeMaterial ? <SurfaceMeshStandardMaterial assignment={edgeAssignment} material={edgeMaterial}
+          side={DoubleSide} textureQuality={getWallSurfaceTextureQuality(edgeMaterial)} wireframe={wireframe} />
+          : <meshStandardMaterial color={edgeIsSelected ? '#93c5fd' : '#cbd5e1'} roughness={0.82} side={DoubleSide} wireframe={wireframe} />}
+      </mesh>}
       {isSolid
-        ? openingRevealPanels.map((revealEdge, edgeIndex) => {
+        ? lining.panels.map((revealEdge, edgeIndex) => {
             const { bottom, top } = revealEdge
             if (top <= bottom + .000001) return null
             return (
@@ -9829,7 +9889,17 @@ function RoofSurfaceHighlight({ geometry, roofId, part, side = FrontSide }: {
 
 const WallSurfaceBatchContext = createContext<((parts: WallSurfaceBatchPart[]) => () => void) | null>(null)
 
+function setGableWallShading(geometry: BufferGeometry, exterior: boolean) {
+  const normals = geometry.getAttribute('normal')
+  const mask = new Float32Array(normals.count * 3)
+  if (exterior) {
+    for (let i = 0; i < normals.count; i++) if (Math.abs(normals.getY(i)) < .01) mask[3 * i + 2] = 1
+  }
+  geometry.setAttribute('hdRoomMaskUv', new Float32BufferAttribute(mask, 3))
+}
+
 function WallSurfaceBatches({ children, wireframe }: { children: ReactNode; wireframe: boolean }) {
+  const roomShading = useContext(RoomWallShadingContext)
   // Independently fading surfaces need independently controlled materials.
   const fade = useContext(RoofViewFadeContext)
   const enabled = !fade && !wireframe
@@ -9860,10 +9930,10 @@ function WallSurfaceBatches({ children, wireframe }: { children: ReactNode; wire
           solidGable: first.solidGable, roofIds, roofId: roofIds.length === 1 ? roofIds[0] : undefined,
           interior: parts.every(part => part.interior), wallSurfaceBatch: true, wallSurfaceSources }}>
         {first.assignment && first.material ? <SurfaceMeshStandardMaterial assignment={first.assignment}
-          material={first.material} wallShadowReceiver
+          material={first.material} wallShadowReceiver roomShading={roomShading}
           polygonOffsetFactor={first.polygonOffset ? 0 : undefined} polygonOffsetUnits={first.polygonOffset ? 0 : undefined}
           side={first.side} shadowSide={first.shadowSide} textureQuality={getWallSurfaceTextureQuality(first.material)} wireframe={false} />
-          : <DefaultWallMaterial wallShadowReceiver side={first.side} shadowSide={first.shadowSide} wireframe={false} />}
+          : <DefaultWallMaterial wallShadowReceiver roomShading={roomShading} side={first.side} shadowSide={first.shadowSide} wireframe={false} />}
       </mesh>
     })}
   </WallSurfaceBatchContext.Provider>
@@ -9886,6 +9956,7 @@ function RoofInfillMesh({
   const floorId = floor.id
   const frontMeshRef = useRef<Mesh>(null!)
   const backMeshRef = useRef<Mesh>(null!)
+  const roomShading = useContext(RoomWallShadingContext)
   const registerBatch = useContext(WallSurfaceBatchContext)
   const geometry = useMemo(() => {
     const source = createRoofInfillGeometry({
@@ -9936,15 +10007,17 @@ function RoofInfillMesh({
   const backMaterial = backAssignment ? surfaceMaterialsById.get(backAssignment.materialId) : undefined
   const sideGeometries = useMemo(() => {
     const surfaceGeometry = (side: -1 | 1, material?: SurfaceMaterialProduct) => {
-      if (!geometry || material) return geometry
+      if (!geometry) return null
       const result = geometry.clone()
+      setGableWallShading(result, wall.kind === 'external' && side === exteriorSide)
+      if (material) return result
       const uv = result.getAttribute('uv')
       const origin = getWallGridOriginU(floor.walls, wall, side)
       for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) - origin, uv.getY(i) - floor.elevation)
       return result
     }
     return [surfaceGeometry(frontWallSide, frontMaterial), surfaceGeometry(frontWallSide === 1 ? -1 : 1, backMaterial)]
-  }, [geometry, wall, floor.walls, floor.elevation, frontWallSide, frontMaterial, backMaterial])
+  }, [geometry, wall, floor.walls, floor.elevation, exteriorSide, frontWallSide, frontMaterial, backMaterial])
   useEffect(() => () => sideGeometries.forEach(surface => {
     if (surface !== geometry) surface?.dispose()
   }), [sideGeometries, geometry])
@@ -9981,13 +10054,14 @@ function RoofInfillMesh({
                 assignment={assignment}
                 material={material}
                 wallShadowReceiver
+                roomShading={roomShading}
                 shadowSide={DoubleSide}
                 side={side}
                 textureQuality={getWallSurfaceTextureQuality(material)}
                 wireframe={wireframe}
               />
             ) : (
-              <DefaultWallMaterial wallShadowReceiver shadowSide={DoubleSide} side={side} wireframe={wireframe} />
+              <DefaultWallMaterial wallShadowReceiver roomShading={roomShading} shadowSide={DoubleSide} side={side} wireframe={wireframe} />
             )}
           </mesh>
         )
@@ -10011,6 +10085,7 @@ function SolidGableSurface({ gable, faces, onRegisterPickTarget, selectedSurface
   const ref = useRef<Mesh>(null!)
   const registerBatch = useContext(WallSurfaceBatchContext)
   useProximityViewFade({ objectRef: ref, eligible: !faces[0].interior })
+  const roomShading = useContext(RoomWallShadingContext)
   const source = faces[0]
   const surface = useMemo(() => getGableSurface(gable, source), [gable, source])
   const gableAssignment = surfaceAssignments.findLast(item => item.target.type === 'roof' &&
@@ -10035,9 +10110,10 @@ function SolidGableSurface({ gable, faces, onRegisterPickTarget, selectedSurface
     result.setAttribute('position', new Float32BufferAttribute(positions, 3))
     result.setAttribute('normal', new Float32BufferAttribute(normals, 3))
     result.setAttribute('uv', new Float32BufferAttribute(uvs, 2))
+    setGableWallShading(result, !source.interior)
     result.computeBoundingSphere()
     return result
-  }, [faces, material])
+  }, [faces, material, source.interior])
   useEffect(() => () => geometry.dispose(), [geometry])
   useEffect(() => onRegisterPickTarget({ blocksCollision: false,
     floorId: surface.spaceFloorId ?? surface.floorId, kind: 'surface', object: ref.current, surface,
@@ -10056,10 +10132,10 @@ function SolidGableSurface({ gable, faces, onRegisterPickTarget, selectedSurface
   return <><mesh ref={ref} geometry={geometry} castShadow={!registerBatch && shadowsEnabled} receiveShadow={shadowsEnabled}
     userData={{ houseDesignerRole: registerBatch ? 'gable-pick' : 'roof-infill', solidGable: !registerBatch, roofId: gable.roofId,
       wallId: source.wall?.id, interior: source.interior }}>
-    {registerBatch ? <meshBasicMaterial visible={false} side={FrontSide} /> : assignment && material ? <SurfaceMeshStandardMaterial assignment={assignment} wallShadowReceiver
+    {registerBatch ? <meshBasicMaterial visible={false} side={FrontSide} /> : assignment && material ? <SurfaceMeshStandardMaterial assignment={assignment} wallShadowReceiver roomShading={roomShading}
       material={material} polygonOffsetFactor={0} polygonOffsetUnits={0} side={FrontSide} shadowSide={BackSide}
       textureQuality={getWallSurfaceTextureQuality(material)} wireframe={wireframe} />
-      : <DefaultWallMaterial wallShadowReceiver shadowSide={BackSide} side={FrontSide} wireframe={wireframe} />}
+      : <DefaultWallMaterial wallShadowReceiver roomShading={roomShading} shadowSide={BackSide} side={FrontSide} wireframe={wireframe} />}
   </mesh>
     {surfacesMatch(selectedSurface, surface) ? (
       <RoofSurfaceHighlight geometry={geometry} roofId={gable.roofId} part={source.interior ? 'gable-interior' : 'gable'} />
@@ -11703,6 +11779,13 @@ function RoomCeilingFinishMesh({
 }) {
   const meshRef = useRef<Object3D>(null!)
   const material = materialId ? surfaceMaterialsById.get(materialId) : undefined
+  const shadeStrength = useContext(RoomWallShadingContext)
+  const ceilingShade = useMemo(() => {
+    const map = shadeStrength && createCeilingShadeMap(polygon)
+    return map && shadeStrength ? { map, strength: shadeStrength } : null
+  }, [polygon, shadeStrength])
+  useEffect(() => () => ceilingShade?.map.dispose(), [ceilingShade])
+  const ceilingShader = useMemo(() => ceilingShade ? withCeilingShading({}, ceilingShade.strength) : {}, [ceilingShade])
   const visualPolygon = useMemo(
     () => getOffsetFootprint(polygon, CEILING_VISUAL_OVERLAP_METERS),
     [polygon],
@@ -11740,9 +11823,11 @@ function RoomCeilingFinishMesh({
     <group>
       <mesh geometry={slopingGeometry} receiveShadow castShadow={shadowsEnabled}
         userData={{ houseDesignerRole: 'room-sloping-ceiling-finish' }}>
-        {material && assignment ? <SurfaceMeshStandardMaterial assignment={assignment}
+        {material && assignment ? <SurfaceMeshStandardMaterial assignment={assignment} ceilingShade={ceilingShade}
           material={material} side={FrontSide} wireframe={wireframe} /> :
-          <meshStandardMaterial color="#ffffff" roughness={0.82} side={FrontSide} wireframe={wireframe} />}
+          <meshStandardMaterial key={ceilingShade ? 'design' : 'standard'} {...ceilingShader}
+            lightMap={ceilingShade?.map ?? null} lightMapIntensity={0}
+            color="#ffffff" roughness={0.82} side={FrontSide} wireframe={wireframe} />}
       </mesh>
       {/* The finish is hidden from attic views, but the room's ceiling must
           still block sunlight. Keep its shadow geometry independent of the
@@ -11779,10 +11864,13 @@ function RoomCeilingFinishMesh({
         <shapeGeometry args={[shapes]} />
         {material && assignment ? <SurfaceMeshStandardMaterial
           assignment={assignment}
+          ceilingShade={ceilingShade}
           material={material}
           side={BackSide}
           wireframe={wireframe}
-        /> : <meshStandardMaterial color="#ffffff" roughness={0.82} side={BackSide} wireframe={wireframe} />}
+        /> : <meshStandardMaterial key={ceilingShade ? 'design' : 'standard'} {...ceilingShader}
+          lightMap={ceilingShade?.map ?? null} lightMapIntensity={0}
+          color="#ffffff" roughness={0.82} side={BackSide} wireframe={wireframe} />}
       </mesh>
     </group>
   )
@@ -12267,6 +12355,13 @@ function getWallMountedModelDisplayPosition({
     // Internal door assets are anchored at the centre of the fixed frame.
     // The open leaf changes the bounds, but must not shift the frame in depth.
     return getPointAtWallOffset(wall, offset)
+  }
+
+  if (definition.wallMount === 'patio-door' && definition.doorDesign) {
+    const depthScale = Math.max(.001, (model.scale ?? 1) * (model.depthScale ?? 1))
+    const frameDepth = getFittedPatioDoorFrameDepth(definition.doorDesign, wall.thickness, depthScale)
+    const clearance = (wall.thickness - frameDepth) / 2
+    return getWallOffsetPosition(wall, offset, side, Math.max(0, clearance - WINDOW_WALL_FACE_INSET_METERS))
   }
 
   const unit = {
@@ -14249,6 +14344,7 @@ function PlacedDoor({ definition, model, wallThickness, castsShadow, onObject }:
     ...model.materialTextureTransforms,
   }
   return <DoorMesh key={JSON.stringify(materials)} design={design} wallThickness={wallThickness}
+    fitted={definition.wallMount === 'patio-door'}
     depthScale={Math.max(.001, (model.scale ?? 1) * (model.depthScale ?? 1))}
     angles={model.doorLeafAngles} castsShadow={castsShadow} onObject={onObject}>
     {root => <ParametricModelMaterials root={root} regions={design.garage ? definition.materialRegions : doorRenderMaterialRegions}
@@ -14799,10 +14895,12 @@ function CameraFovController({ fov }: { fov: number }) {
 }
 
 function CameraViewStateController({
+  navigationBounds,
   onChange,
   restoreRevision,
   restoreState,
 }: {
+  navigationBounds?: Box3
   onChange: (cameraState: ThreeDViewCameraState) => void
   restoreRevision: number
   restoreState: ThreeDViewCameraState
@@ -14828,7 +14926,10 @@ function CameraViewStateController({
     invalidate()
   }, [camera, invalidate, restoreRevision, restoreState])
 
-  useFrame(({ clock }) => {
+  // Walk and gamepad controls move at priority -1. Bound the resulting position
+  // before rendering or recording it, including positions restored from disk.
+  useFrame(({ clock, gl }) => {
+    if (navigationBounds && !gl.xr.isPresenting && limitCameraPosition(camera.position, navigationBounds)) camera.updateMatrixWorld()
     if (clock.elapsedTime - lastEmitTimeRef.current < 0.1) {
       return
     }
@@ -14861,7 +14962,7 @@ function CameraViewStateController({
       lastEmittedStateRef.current = nextState
       onChange(nextState)
     }
-  })
+  }, -0.5)
 
   return null
 }
@@ -17156,7 +17257,7 @@ function WalkCameraControls({
         return
       }
 
-      if (isTextEntryElement(event.target)) {
+      if (isTextEntryElement(event.target) || (event.target instanceof Element && event.target.closest('dialog[open]'))) {
         return
       }
 
@@ -20047,7 +20148,7 @@ function ThreeDScene({
   }), [localRenderOptions,ambientLighting])
   const renderOptions = useMemo<RenderOptions>(() => ({ ...authoredRenderOptions,
     ...editorLightingOverrides(lightingView),
-    ...(designMode ? { indirectLighting: false, fastGI: false, giProbes: false, giInspector: false,
+    ...(designMode ? { ambientOcclusion: authoredRenderOptions.ambientOcclusion, indirectLighting: false, fastGI: false, giProbes: false, giInspector: false,
       exteriorSkyOcclusion: false, roomReflections: false, bakedLightmaps: false } : {}),
     // Keep casting/receiving features and their programs prepared. Display
     // switches change shadow intensity, never the renderer's shader family.
@@ -20483,6 +20584,7 @@ function ThreeDScene({
   }, [activeFloorElevation, activeFloorId, renderedFloors, renderOptions.roofsOnly,
     showAllFloorsInScene, wallClippingRoofs])
   const sceneBounds = useMemo(() => getSceneBounds(floors), [floors])
+  const navigationBounds = useMemo(() => modelCameraBounds(floors, modelsById, showImages), [floors, modelAssetVersion, showImages])
   const groundPlaneBounds = useMemo(
     () =>
       renderOptions.groundPlane
@@ -20593,12 +20695,7 @@ function ThreeDScene({
         floor.elevation,
       ),
     ]
-    const ceilingOpenings = getStairSlabOpenings(
-      floor,
-      upperFloor,
-      floors,
-      modelsById,
-    )
+    const { slabOpenings, ceilingOpenings, bevels } = getStairCeilingProfile(floor, upperFloor, floors, modelsById)
     const ceilingRoofCutouts = getRoomCeilingCutouts(
       buildingRoomVolumes.cuts,
       floor.id,
@@ -20609,7 +20706,7 @@ function ThreeDScene({
       wallClippingRoofs.map((candidate) => candidate.resolved),
       upperFloor?.elevation ?? floor.elevation + floor.roomHeight,
     )
-    return [floor.id, { upperFloor, ceilingRoomSignatures, hasHorizontalCeiling, floorStairOpenings, floorOpenings, ceilingOpenings, ceilingRoofCutouts, slabRoofCutouts }] as const
+    return [floor.id, { upperFloor, ceilingRoomSignatures, hasHorizontalCeiling, floorStairOpenings, floorOpenings, slabOpenings, bevels, ceilingOpenings, ceilingRoofCutouts, slabRoofCutouts }] as const
   })), [visibleRenderedFloors, floorsByElevation, floors, wallClippingRoofs, buildingRoomVolumes.cuts, modelAssetVersion])
   const ceilingMountAreas = useMemo(() => new Map(visibleRenderedFloors.flatMap(({ floor, rooms }) =>
     placementModel?.placement === 'ceiling-mounted' || floor.models.some(model => modelsById.get(model.modelId)?.placement === 'ceiling-mounted')
@@ -21104,6 +21201,10 @@ function ThreeDScene({
     !basicSceneDiagnostic && !isXrPresenting && !(readOnly && viewerTouchDevice) &&
     !(renderOptions.wireframe && renderOptions.wireframeHiddenSurfaces)
   const postprocessingEnabled = effectsStarted && postprocessingExpected
+  const [wallMaskStrength] = useState<RoomWallShading>(() => ({ value: 0 }))
+  useLayoutEffect(() => {
+    wallMaskStrength.value = renderOptions.ambientOcclusion && !renderOptions.wireframe ? .40 : 0
+  }, [wallMaskStrength, renderOptions.ambientOcclusion, renderOptions.wireframe])
   const postprocessingEffects = useMemo(() => <>
     <N8AO
       ref={configureAmbientOcclusionPass}
@@ -21174,7 +21275,7 @@ function ThreeDScene({
       const { externalWallFootprintGroups, externalWallUnionWallIds, floor, geometryContextWalls,
         internalWallFootprintGroups, renderedWalls, roomSurfacePolygonsBySignature, rooms, wallBodyOccluders } = renderedFloor
       const isActive = floor.id === activeFloorId
-      const { upperFloor, ceilingRoomSignatures, hasHorizontalCeiling, floorStairOpenings, floorOpenings, ceilingOpenings, ceilingRoofCutouts, slabRoofCutouts } = floorSurfaceInputs.get(floor.id)!
+      const { upperFloor, ceilingRoomSignatures, hasHorizontalCeiling, floorStairOpenings, floorOpenings, slabOpenings, bevels, ceilingOpenings, ceilingRoofCutouts, slabRoofCutouts } = floorSurfaceInputs.get(floor.id)!
       const topCoverage = upperFloor ? floorTops.get(upperFloor.id)?.coverage : undefined
       const floorHasRoofs = (floor.roofs ?? []).length > 0
       const shouldRenderSlab =
@@ -21193,14 +21294,14 @@ function ThreeDScene({
                   surfaceAssignments,
                 )}
               >
-              {(showAllFloorsInScene ? renderOptions.floorSlabs && upperFloor : shouldRenderSlab) ? (
+              {((showAllFloorsInScene ? renderOptions.floorSlabs && upperFloor : shouldRenderSlab) || bevels.length > 0) ? (
                 <CeilingSlab stairFloors={floors}
                   castsShadow={renderOptions.shadows}
                   floor={floor}
-                  isSolid={showAllFloorsInScene}
+                  isSolid={showAllFloorsInScene && renderOptions.floorSlabs}
                   sunShadowBlocker={!showAllFloorsInScene && !floorHasRoofs}
                   onRegisterPickTarget={registerPickTarget}
-                  openings={ceilingOpenings}
+                  openings={slabOpenings} ceilingOpenings={ceilingOpenings} bevels={bevels}
                   roofCutouts={slabRoofCutouts}
                   undersideRoofCutouts={ceilingRoofCutouts}
                   selectedSurface={selectedSurface}
@@ -21316,7 +21417,7 @@ function ThreeDScene({
         <group key={`${sceneRevision}:${floor.id}`}>
         <CeilingSlab stairFloors={floors}
           castsShadow={renderOptions.shadows} floor={floor} isSolid
-          onRegisterPickTarget={registerPickTarget} openings={ceilingOpenings}
+          onRegisterPickTarget={registerPickTarget} openings={slabOpenings} ceilingOpenings={ceilingOpenings} bevels={bevels}
           roofCutouts={slabRoofCutouts} undersideRoofCutouts={ceilingRoofCutouts}
           selectedSurface={selectedSurface} surfaceAssignments={surfaceAssignments}
           topCoverage={topCoverage}
@@ -21360,7 +21461,7 @@ function ThreeDScene({
       <div className="pane-header viewport-toolbar three-toolbar" ref={threeToolbarRef} aria-label="3D toolbar">
         <div className="three-header-controls">
           {onFloorViewChange && <label className="viewport-floor-selector">
-            <span>3D floors</span>
+            <span>Floor</span>
             <select aria-label="3D visible floors" value={showAllFloors ? 'all' : activeFloorId}
               onChange={event => onFloorViewChange(event.target.value)}>
               <option value="all">All floors</option>
@@ -21374,6 +21475,16 @@ function ThreeDScene({
               aria-pressed={transformMode === 'rotate'} onClick={() => setTransformMode('rotate')}><ToolbarIcon name="rotate" /></button>
           </div>
           {aspectControls}
+          <button type="button" className="viewport-icon-button" aria-label="Reset 3D camera" title="Reset 3D camera"
+            disabled={isXrPresenting} onClick={() => {
+              const camera = houseLabCamera.current
+              if (!(camera instanceof PerspectiveCamera)) return
+              const target = showAllFloors || !activeFloor ? navigationBounds : modelCameraBounds([activeFloor], modelsById, showImages, navigationBounds)
+              framePerspectiveCamera(camera, target, headHeightEnabled ? headHeightY : undefined)
+              markViewportNavigation()
+              onCameraViewStateChange({ position: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+                quaternion: { x: camera.quaternion.x, y: camera.quaternion.y, z: camera.quaternion.z, w: camera.quaternion.w } })
+            }}><ToolbarIcon name="frame" /></button>
           {designMode && sunShadowsEnabled && <button type="button" className="viewport-icon-button"
             aria-label="Sunlight shadows" aria-pressed={designSunShadows}
             title={designSunShadows ? 'Hide sunlight shadows' : 'Show sunlight shadows'}
@@ -21963,6 +22074,7 @@ function ThreeDScene({
           <DeferredCanvasContents>
           <ViewExposure stops={exposureStops} />
         <DesignMaterialContext.Provider value={designMode}>
+        <RoomWallShadingContext.Provider value={designMode && !readOnly ? wallMaskStrength : null}>
         <ModelTransformPreviewContext.Provider value={modelTransformPreviewRef}>
         <LiveGeometryFloorsContext.Provider value={liveGeometryFloors}>
         <DormerRoomClipContext.Provider value={dormerInteriors.roomClipPlanes}>
@@ -22111,6 +22223,7 @@ function ThreeDScene({
             {WALL_RENDER_DEBUG_ENABLED ? <SceneObjectDebugProbe /> : null}
             <CameraFovController fov={cameraFov} />
             <CameraViewStateController
+              navigationBounds={readOnly ? undefined : navigationBounds}
               onChange={onCameraViewStateChange}
               restoreRevision={cameraRestoreRevision}
               restoreState={cameraViewState}
@@ -22177,7 +22290,7 @@ function ThreeDScene({
                 const input = floorSurfaceInputs.get(floor.id)
                 return input?.upperFloor ? [
                   { y: floor.elevation + floor.roomHeight - CEILING_VERTICAL_OVERLAP_METERS, openings: input.ceilingOpenings },
-                  { y: input.upperFloor.elevation, openings: input.ceilingOpenings },
+                  { y: input.upperFloor.elevation, openings: input.slabOpenings },
                 ] : []
               }) : []}
               shadowsEnabled={renderOptions.shadows && !isXrPresenting}
@@ -22412,6 +22525,7 @@ function ThreeDScene({
         </DormerRoomClipContext.Provider>
         </LiveGeometryFloorsContext.Provider>
         </ModelTransformPreviewContext.Provider>
+        </RoomWallShadingContext.Provider>
         </DesignMaterialContext.Provider>
           </DeferredCanvasContents>
         </Canvas>

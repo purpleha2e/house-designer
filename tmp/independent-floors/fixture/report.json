@@ -3,21 +3,21 @@
     {
       "action": "2D switch",
       "id": "ground",
-      "elapsedMs": 760
+      "elapsedMs": 743
     },
     {
       "action": "2D switch",
       "id": "loft",
-      "elapsedMs": 729
+      "elapsedMs": 707
     },
     {
       "action": "2D switch",
       "id": "first",
-      "elapsedMs": 715
+      "elapsedMs": 704
     },
     {
       "action": "3D isolate",
-      "elapsedMs": 703
+      "elapsedMs": 629
     }
   ],
   "initial": {
@@ -26,27 +26,27 @@
     "objects": [
       {
         "name": "model-transform-0-light",
-        "uuid": "06c83989-930d-4a1e-a044-dd9890127884"
+        "uuid": "8b03b6d3-0987-4f21-953e-780789f9aa6b"
       },
       {
         "name": "model-transform-0-window",
-        "uuid": "9ac9dde9-985b-4961-a0a3-b06b3698bbf6"
+        "uuid": "d96e3b8e-5d20-4ef8-8685-8fcfefd8f805"
       },
       {
         "name": "model-transform-1-light",
-        "uuid": "0d3ee43d-ea50-4dcb-b11f-717434d13d33"
+        "uuid": "6319c9fb-2967-43ae-a6be-ab9283de7759"
       },
       {
         "name": "model-transform-1-window",
-        "uuid": "75bad109-d149-4075-b23e-a32e12c2f24e"
+        "uuid": "9e6b38b6-1840-4640-8165-593bf254f6f6"
       },
       {
         "name": "model-transform-2-light",
-        "uuid": "ab5bfd55-a8d0-4950-90e7-b68441d4d1d8"
+        "uuid": "f1f57dd3-b78b-4f40-9dd7-5d72a691b34d"
       },
       {
         "name": "model-transform-2-window",
-        "uuid": "f5ec6e0d-baba-4081-b4fa-eaf8e16c700c"
+        "uuid": "3085bea9-1f19-4077-90b5-3a26d898323f"
       }
     ],
     "atlas": {
@@ -54,7 +54,7 @@
       "lights": 3,
       "faces": 18,
       "completed": 18,
-      "texture": "c1b5f09f-3fe4-4121-9882-efe1ebb1e1e0",
+      "texture": "bcb6c8a3-5af9-4f60-b21b-b21b30e47a8c",
       "width": 2570,
       "height": 2056,
       "tile": 512,

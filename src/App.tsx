@@ -5,7 +5,7 @@ import { browserProjectOpenFile, browserProjectSaveFile, writeProjectFile, type 
 import { getSelectionContextFloor } from './surfaceSelection'
 import { mergeProjectModelDefinitions, retainProjectModels } from './models/projectModelCatalog'
 import { readRecentProject, rememberRecentProject, useRecentProjects, type LoadedProjectFile } from './recentProjects'
-import { ProjectLoadConfirmation } from './components/ProjectLoadConfirmation'
+import { EditorDialog, type EditorDecision, type EditorDialogOptions } from './components/EditorDialog'
 import { indirectProjectKey, indirectContentKey, indirectAssetIdentity, savedIndirectLightingMatches, type SavedIndirectLighting } from './indirectLightingPersistence'
 import { normalizeDiffuseProbeResolution, type DiffuseProbeResolution } from './indirectProbeResolution'
 import { ambientLightingPreferences } from './ambientLighting'
@@ -551,7 +551,6 @@ function normalizeSavedProject(project: SavedProject) {
   const restoredThreeDView = normalizeSavedThreeDViewState(
     project.threeDView,
     floors.map((floor) => floor.id),
-    activeFloorId,
   )
   const threeDView = { ...restoredThreeDView, ambientLighting: restoredThreeDView.ambientLighting ?? ambientLightingPreferences(project.indirectLighting?.settings) }
   const twoDView = normalizeSavedTwoDViewState(
@@ -678,8 +677,20 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const bakedLightingRef = useRef(initialProject.indirectLighting)
   const projectGeneration = useRef(0)
   const projectLoadRequest = useRef(0)
-  const pendingLoadDecision = useRef<((discard: boolean) => void) | null>(null)
-  const [loadConfirmation, setLoadConfirmation] = useState<{ fileName: string; onDecision: (discard: boolean) => void } | null>(null)
+  const pendingDecision = useRef<((decision: EditorDecision) => void) | null>(null)
+  const dialogSequence = useRef(0)
+  const [editorDialog, setEditorDialog] = useState<{ id: number; options: EditorDialogOptions } | null>(null)
+  const closeEditorDialog = (decision: EditorDecision) => {
+    pendingDecision.current?.(decision)
+    pendingDecision.current = null
+    setEditorDialog(null)
+  }
+  const askEditor = (options: EditorDialogOptions) => new Promise<EditorDecision>(resolve => {
+    pendingDecision.current?.({ action: 'cancel' })
+    pendingDecision.current = resolve
+    setEditorDialog({ id: ++dialogSequence.current, options })
+  })
+  useEffect(() => () => { pendingDecision.current?.({ action: 'cancel' }) }, [])
   const [loadFeedback, setLoadFeedback] = useState<{ error: boolean; message: string; offerFileInput?: boolean } | null>(null)
   const [floors, setFloors] = useState<FloorLevel[]>(initialProject.floors)
   const currentFloorsRef = useRef(floors)
@@ -1520,7 +1531,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     setSelectedSurface(null)
   }
 
-  const deleteActiveFloor = () => {
+  const deleteActiveFloor = async () => {
     if (floors.length <= 1) {
       return
     }
@@ -1528,11 +1539,13 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     const activeFloorIndex = floors.findIndex((floor) => floor.id === activeFloorId)
     const floorToDelete =
       activeFloorIndex >= 0 ? floors[activeFloorIndex] : activeFloor
-    const shouldDelete = window.confirm(`Delete ${floorToDelete.name}?`)
-
-    if (!shouldDelete) {
-      return
-    }
+    const generation = projectGeneration.current
+    const decision = await askEditor({
+      title: `Delete ${floorToDelete.name}?`,
+      message: 'This removes the floor and everything on it. You can undo this change.',
+      cancelLabel: 'Cancel', acceptLabel: 'Delete floor', destructive: true,
+    })
+    if (decision.action !== 'accept' || generation !== projectGeneration.current) return
 
     recordHistory()
     const fallbackFloor =
@@ -2578,9 +2591,19 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           return false
         }
         const previous = destination === 'last' && saveDestination?.kind === 'cloud' ? saveDestination : null
-        const name = previous?.name ?? window.prompt('Design name', projectFileName)
-        if (!name?.trim()) { setLoadFeedback(null); return false }
-        const fileName = /\.json$/i.test(name.trim()) ? name.trim() : `${name.trim()}.json`
+        let name = previous?.name
+        if (!name) {
+          setLoadFeedback(null)
+          const decision = await askEditor({
+            title: 'Save to cloud', message: 'Choose a name for this design in your workspace.',
+            input: { label: 'Design name', initialValue: projectFileName },
+            cancelLabel: 'Cancel', acceptLabel: 'Save design',
+          })
+          if (decision.action !== 'accept' || projectGeneration.current !== savingGeneration) return false
+          name = decision.value
+          setLoadFeedback({ error: false, message: 'Saving model…' })
+        }
+        const fileName = /\.json$/i.test(name) ? name : `${name}.json`
         const file = new File([contents], fileName, { type: PROJECT_FILE_MIME_TYPE })
         const { asset } = previous ? await workspaceClient.replaceProject(previous.assetId, file) : await workspaceClient.upload(file, 'project')
         savedName = asset.name
@@ -2600,14 +2623,14 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         return false
       }
       const message = error instanceof Error ? `The house design could not be saved: ${error.message}` : 'The house design could not be saved.'
-      setLoadFeedback({ error: true, message: `${message} Your model is still open. You can use Download copy from the project menu.` })
-      window.alert(message)
+      setLoadFeedback(null)
+      await askEditor({ title: 'Could not save model', message: `${message} Your model is still open. You can use Download copy from the project menu.`, acceptLabel: 'Close' })
       return false
     } finally { deviceSavePickerRef.current = null; setIsSavingProject(false) }
   }
 
   const loadProject = async (readFile?: () => Promise<LoadedProjectFile | null>, recentId?: string) => {
-    pendingLoadDecision.current?.(false)
+    closeEditorDialog({ action: 'cancel' })
     const request = ++projectLoadRequest.current
     setLoadFeedback({ error: false, message: 'Opening model…' })
     const selectedAt = editorPreparationTime()
@@ -2626,8 +2649,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       traceEditorPreparation('json-parse', projectGeneration.current + 1, { request, cpuMs: editorPreparationTime() - parseAt })
 
       if (!isSavedProject(parsedProject)) {
-        setLoadFeedback({ error: true, message: `${loadedFile.fileName} is not a supported Habreno project.` })
-        window.alert('The selected house design could not be loaded.')
+        setLoadFeedback(null)
+        await askEditor({ title: 'Could not open model', message: `${loadedFile.fileName} is not a supported Habreno project.`, acceptLabel: 'Close' })
         return
       }
 
@@ -2636,15 +2659,12 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       }
       if (!matchesCleanProject(getCurrentSavedProject(), lastCleanProjectRef.current)) {
         setLoadFeedback(null)
-        const discard = await new Promise<boolean>(resolve => {
-          const onDecision = (value: boolean) => {
-            if (pendingLoadDecision.current !== onDecision) return
-            pendingLoadDecision.current = null; setLoadConfirmation(null); resolve(value)
-          }
-          pendingLoadDecision.current = onDecision
-          setLoadConfirmation({ fileName: loadedFile.fileName, onDecision })
+        const decision = await askEditor({
+          title: 'Unsaved changes',
+          message: `Opening ${loadedFile.fileName} will discard changes to the current model.`,
+          cancelLabel: 'Cancel', acceptLabel: 'Discard changes and open', destructive: true,
         })
-        if (!discard) return
+        if (decision.action !== 'accept') return
       }
       if (request !== projectLoadRequest.current) return
       if (Array.isArray(parsedProject.materialDefinitions)) {
@@ -2684,7 +2704,6 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       const restoredThreeDView = normalizeSavedThreeDViewState(
         parsedProject.threeDView,
         loadedFloors.map((floor) => floor.id),
-        loadedActiveFloorId,
       )
       const loadedThreeDView = { ...restoredThreeDView, ambientLighting: restoredThreeDView.ambientLighting ?? ambientLightingPreferences(parsedProject.indirectLighting?.settings) }
       const loadedTwoDView = normalizeSavedTwoDViewState(
@@ -2735,40 +2754,38 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       void rememberRecentProject(loadedFile, recentId).catch(error => console.warn('Could not save recent models:', error))
     } catch (error) {
       if (request !== projectLoadRequest.current) return
-      setLoadFeedback({ error: true, message: error instanceof Error ? `Could not open the model: ${error.message}` : 'The selected house design could not be loaded.' })
-      window.alert(recentId && error instanceof Error ? error.message : 'The selected house design could not be loaded.')
+      setLoadFeedback(null)
+      await askEditor({ title: 'Could not open model', message: error instanceof Error ? error.message : 'The selected house design could not be loaded.', acceptLabel: 'Close' })
     } finally {
       if (request === projectLoadRequest.current) setLoadFeedback(current => current?.error ? current : null)
     }
   }
 
   const newProject = async () => {
+    const generation = projectGeneration.current
     const currentProject = getCurrentSavedProject()
     const hasUnsavedChanges =
       !matchesCleanProject(currentProject, lastCleanProjectRef.current)
 
     if (hasUnsavedChanges) {
-      const saveFirst = window.confirm(
-        'Save changes before starting a new project?',
-      )
-
-      if (saveFirst) {
+      const decision = await askEditor({
+        title: 'Unsaved changes', message: 'Save changes to the current model before starting a new project?',
+        cancelLabel: 'Cancel', discardLabel: 'Discard changes', acceptLabel: 'Save and continue',
+      })
+      if (decision.action === 'cancel' || generation !== projectGeneration.current) return
+      if (decision.action === 'accept') {
         const saved = await saveProject(saveDestination ? 'last' : 'device')
 
-        if (!saved) {
+        if (!saved || generation !== projectGeneration.current) {
           return
         }
-      } else if (
-        !window.confirm('Discard unsaved changes and start a new project?')
-      ) {
-        return
       }
     }
 
     const project = normalizeSavedProject(createFallbackProject())
 
     projectLoadRequest.current++
-    pendingLoadDecision.current?.(false)
+    closeEditorDialog({ action: 'cancel' })
     setLoadFeedback(null)
     localLightControl.restore([])
     setFloors(project.floors)
@@ -3524,7 +3541,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isMaterialEditorOpen || isAccountOpen || catalogueAccountOpen || loadConfirmation ||
+      if (event.defaultPrevented || isMaterialEditorOpen || isAccountOpen || catalogueAccountOpen || editorDialog ||
           isTextEntryElement(event.target) || event.target instanceof Element && event.target.closest('.design-assistant')) {
         return
       }
@@ -3600,7 +3617,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           isMaterialEditorOpen,
           isAccountOpen,
           catalogueAccountOpen,
-          loadConfirmation,
+          editorDialog,
           activeFloor,
           activeFloorId,
           clipboardItem,
@@ -3633,7 +3650,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         setEditorSettings(settings)
         setSettingsOpen(false)
       }} />}
-      {loadConfirmation && <ProjectLoadConfirmation {...loadConfirmation} />}
+      {editorDialog && <EditorDialog key={editorDialog.id} {...editorDialog.options} onDecision={closeEditorDialog} />}
       {loadFeedback && <div className="project-load-feedback" role={loadFeedback.error ? 'alert' : 'status'}>
         <span>{loadFeedback.message}</span>
         {loadFeedback.offerFileInput && <button type="button" onClick={() => { void loadProject(readTextFromInputFile) }}>Use standard file chooser</button>}

@@ -59,7 +59,6 @@ try {
   await call('Fetch.enable', { patterns: [{ urlPattern: '*/colin_house_v2.json*' }] })
   await call('Page.addScriptToEvaluateOnNewDocument', { source: `
     window.ambientTest={writes:0,alerts:[]};window.alert=m=>ambientTest.alerts.push(m);
-    window.confirm=m=>!m.startsWith('Save changes before');
     ${projectDownloadFixtureSource}window.projectDownloadFixture=async()=>({name:'ambient.json',createWritable:async()=>({write:async data=>{ambientTest.contents=data;ambientTest.writes++},close:async()=>{}})});
     ${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{name:'ambient.json',getFile:async()=>new File([ambientTest.contents],'ambient.json')}];
     const original=fetch;window.fetch=async(url,options)=>{
@@ -68,7 +67,7 @@ try {
       return original(url,options);
     };
   ` })
-  await call('Page.navigate', { url: `http://127.0.0.1:${process.argv[2] ?? 5180}/tests/browser/editorRegression.html` })
+  await call('Page.navigate', { url: `http://127.0.0.1:${process.argv[2] ?? 5180}/tests/browser/editorRegression.html?lightingModel=existing&lightingView=custom` })
   const settings = async () => {
     await wait(`!!document.querySelector('button[aria-controls="three-settings-menu"]')`)
     if (!await evaluate(`!!document.querySelector('[aria-label="Ambient term"]')`)) await evaluate(`document.querySelector('button[aria-controls="three-settings-menu"]').click()`)
@@ -85,6 +84,8 @@ try {
   const action = async label => {
     if (!await evaluate(`!!document.querySelector('.project-menu-dropdown')`)) await evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
     await evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()===${JSON.stringify(label)}).click()`)
+    if (label === 'Load') await wait(`!!document.querySelector('.editor-dialog[open]')`)
+    if (label === 'New' || label === 'Load') await evaluate(`[...document.querySelectorAll('.editor-dialog button')].find(b=>b.textContent.startsWith('Discard changes'))?.click()`)
   }
   await settings(); await ambient(.30)
   await setAmbient(.47); await toggle(); await ambient(.03)
@@ -92,7 +93,7 @@ try {
   await toggle(); await ambient(.07)
   assert.equal(await evaluate(`[...document.querySelectorAll('#three-settings-menu label')].some(l=>l.textContent.trim()==='Night fill')`), false)
   await action('Save to device'); await wait('ambientTest.writes===1')
-  assert.deepEqual(await evaluate('JSON.parse(ambientTest.contents).threeDView.ambientLighting'), {
+  assert.partialDeepStrictEqual(await evaluate('JSON.parse(ambientTest.contents).threeDView.ambientLighting'), {
     daylight: false, ambientTerm: .47, nightAmbientTerm: .07,
   })
   await action('New'); await settings(); await ambient(.30)

@@ -19,11 +19,43 @@ const project = {
       wallAttachment: { wallId: 'door-wall', side: 1, offset: 3 }, doorLeafAngles: [90, 0] }],
     rooms: [], roofs: [] }],
 }
+const ceilingCorners = [{ x: 7, y: 5 }, { x: 11, y: 5 }, { x: 11, y: 9 }, { x: 7, y: 9 }]
+const ceilingProject = {
+  ...project,
+  modelDefinitions: [],
+  floors: [{
+    ...project.floors[0],
+    models: [],
+    walls: ceilingCorners.map((start, index) => ({
+      id: `room-wall-${index}`, start, end: ceilingCorners[(index + 1) % ceilingCorners.length],
+      thickness: .25, height: 2.8, kind: 'external',
+    })),
+  }],
+}
 const toggle = 'document.querySelector(\'[aria-label="Sunlight shadows"]\')'
 const sunDial = 'document.querySelector(\'[aria-label="Move light source"]\')'
 const sunLight = "perfScene().scene.getObjectsByProperty('isDirectionalLight', true).find(light => light.userData.houseDesignerRole === 'sun-light')"
 const engineIdle = "document.querySelector('[aria-label=\"3D engine status\"]')?.textContent === 'Engine idle'"
 const lightingBadge = "document.querySelector('[aria-label=\"Lighting preview progress\"]')"
+const selectProject = (fixture, name) => `window.projectFileFixture = async () => [{ getFile: async () =>
+  new File([${JSON.stringify(JSON.stringify(fixture))}], ${JSON.stringify(name + '.house.json')}) }]`
+async function loadProject(name) {
+  await evaluate("document.querySelector('[aria-label=\"Project menu\"]').click()")
+  await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Load').click()")
+  await wait(`(() => {
+    [...document.querySelectorAll('dialog button')].find(button => /discard changes and open/i.test(button.textContent))?.click()
+    return document.body.textContent.includes(${JSON.stringify(name + ' / Ground')}) &&
+      perfScene()?.scene.userData.progressiveStartup?.phase === 'full'
+  })()`, 60000)
+  await wait(engineIdle, 12000)
+}
+const setCamera = (position, target) => evaluate(`{
+  const { camera, invalidate } = perfScene()
+  camera.position.set(...${JSON.stringify(position)})
+  camera.lookAt(...${JSON.stringify(target)})
+  camera.updateMatrixWorld(true)
+  invalidate()
+}`)
 const castingLights = () => evaluate(`(() => {
   const lights = []
   perfScene().scene.traverse(object => {
@@ -56,25 +88,15 @@ async function sampleBrightness(x, y, z) {
 }
 try {
   await call('Page.addScriptToEvaluateOnNewDocument', { source: `${projectFileInputFixtureSource}
-    window.projectFileFixture = async () => [{ getFile: async () =>
-      new File([${JSON.stringify(JSON.stringify(project))}], 'design-shadows.house.json') }]` })
+    ${selectProject(project, 'design-shadows')}` })
   await call('Page.navigate', { url: `http://127.0.0.1:${process.argv[2] ?? 5180}/tests/browser/editorRegression.html` })
   await wait(`!!${toggle}`, 60000)
-  await evaluate("document.querySelector('[aria-label=\"Project menu\"]').click()")
-  await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Load').click()")
-  await wait("document.body.textContent.includes('design-shadows / Ground') && perfScene()?.scene.userData.progressiveStartup?.phase === 'full'", 60000)
-  await wait(engineIdle, 12000)
+  await loadProject('design-shadows')
   assert.equal(await evaluate(`!!${lightingBadge}`), false)
   assert.equal(await evaluate(`${toggle}.getAttribute('aria-pressed')`), 'false')
   assert.deepEqual(await castingLights(), [])
   assert.equal(await evaluate(`!!${sunDial}`), false)
-  await evaluate(`{
-    const { camera, invalidate } = perfScene()
-    camera.position.set(5, 5.5, -8)
-    camera.lookAt(0, .4, -.2)
-    camera.updateMatrixWorld(true)
-    invalidate()
-  }`)
+  await setCamera([5, 5.5, -8], [0, .4, -.2])
   const groundBrightness = () => sampleBrightness(.2, -.01, -1.5)
   const wallBrightness = () => sampleBrightness(.4, 1.45, -.125)
   const unshadowed = await groundBrightness()
@@ -101,7 +123,8 @@ try {
   assert.ok(await groundBrightness() - shadowed > 20, 'Moving the dial should move the shadow while dragging.')
   const litWall = await wallBrightness()
   console.log({ shadedWall, litWall, shadowed, unshadowed })
-  assert.ok(litWall - shadedWall > 30, 'Sunlit white walls should be visibly brighter than the same wall facing away from the sun.')
+  assert.ok(litWall - shadedWall > 20 && litWall < 245,
+    'Sunlight should visibly brighten the white wall without washing it out.')
   await call('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, ...dialPoint })
 
   const door = "perfScene().scene.getObjectByName('model-transform-folding-door')"
@@ -155,8 +178,19 @@ try {
     select.dispatchEvent(new Event('change', { bubbles: true }))
   }`)
   await wait(`(${engineIdle}) && !${lightingBadge}`, 12000)
+  await evaluate("document.querySelector('[aria-label=\"3D view menu\"]').click()")
+  await evaluate(selectProject(ceilingProject, 'design-ceiling'))
+  await loadProject('design-ceiling')
+  await setCamera([9, 1.38, 8], [9, 2.6, 6.25])
+  const ceilingInDesign = await sampleBrightness(9, 2.799, 6.25)
+  await evaluate(`${toggle}.click()`)
+  await wait(`(${sunLight})?.shadow.map && !perfScene().scene.userData.shaderWarmupPending`, 30000)
+  const ceilingWithShadows = await sampleBrightness(9, 2.799, 6.25)
+  assert.ok(ceilingWithShadows > 150 && Math.abs(ceilingWithShadows - ceilingInDesign) <= 5,
+    `Turning on sun shadows should preserve ceiling brightness (${ceilingInDesign} → ${ceilingWithShadows}).`)
   assert.deepEqual(browser.errors, [])
-  console.log('Sunlight shadows follow the dial and folding doors, and status follows the lighting mode.')
+  console.log({ ceilingInDesign, ceilingWithShadows })
+  console.log('Sunlight shadows follow the dial and folding doors, and the ceiling keeps its brightness.')
 } finally {
   browser.close()
 }

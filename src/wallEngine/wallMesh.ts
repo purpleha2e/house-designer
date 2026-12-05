@@ -43,6 +43,10 @@ export type WallMeshFace = {
   normal: [number, number, number]
   pickSource: WallMeshSource
   roomSignature?: string
+  /** Adjacent room for the broad Design-mode wall gradient on structural faces. */
+  maskRoomSignature?: string
+  /** Outward-facing wall skin, including its continuation between storeys. */
+  exteriorFacade?: boolean
   /** Facade continuation through an intermediate floor zone. */
   storeyBoundary?: boolean
   /** Covered top areas retained for roof booleans, then removed from rendering. */

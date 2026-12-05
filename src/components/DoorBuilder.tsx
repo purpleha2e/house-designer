@@ -5,7 +5,7 @@ import { OrbitControls } from '@react-three/drei'
 import { createDoorDesign, DEFAULT_DOOR_GROOVE_COLOR, DOOR_CASING_WIDTH, doorDefinition, doorDimensionFields, doorFrameProfiles, doorRenderMaterialRegions,
   doorPanelDetails, doorPresetPanels, doorStyles, doorTextureScale, getDoorHandleHeight, getDoorHandleHeightBounds, getDoorMaterialIds, getDoorOpeningSize,
   doorTypes, doorTypePreset, doorPanelShapes, exteriorPanelLayouts, exteriorDoorPanels, fitDoorPanelsToStableSplit, getDoorWidthRange, getDoorPanelTextureValue, spaceDoorPanels, validateDoorDesign,
-  DOOR_GLAZING_MAX_PANES_PER_AXIS, doorHandleStyles, isDoorGlassPanel, isDoorKnob, type DoorHandleStyle,
+  DOOR_GLAZING_MAX_PANES_PER_AXIS, doorHandleStyles, isDoorGlassPanel, isDoorKnob, isPatioDoorDesign, type DoorHandleStyle,
   type DoorType, type DoorFitting, type DoorDesign, type DoorFrameProfile, type DoorPanel, type DoorPanelDetail } from '../doorDesign'
 import { kitchenHandleFinishes } from '../kitchenUnitDesign'
 import type { ModelDefinition } from '../models/modelLibrary'
@@ -28,9 +28,10 @@ const paneCounts = Array.from({ length: DOOR_GLAZING_MAX_PANES_PER_AXIS }, (_, i
 
 function DoorPreview({ design, wall, open, materials }: { design: DoorDesign; wall: number; open: boolean; materials: SurfaceMaterialProduct[] }) {
   const { width, height } = getDoorOpeningSize(design)
+  const casing = isPatioDoorDesign(design) ? 0 : DOOR_CASING_WIDTH
   const aspect = useThree(state => state.size.width / Math.max(1, state.size.height))
-  const scale = Math.min(.86 / (height + DOOR_CASING_WIDTH), .84 * aspect / (width + DOOR_CASING_WIDTH * 2))
-  return <group scale={scale}><group position={[0, -(height + DOOR_CASING_WIDTH) / 2, 0]}>
+  const scale = Math.min(.86 / (height + casing), .84 * aspect / (width + casing * 2))
+  return <group scale={scale}><group position={[0, -(height + casing) / 2, 0]}>
     <DoorMesh design={design} wallThickness={wall} castsShadow angles={open ? design.type === 'bifold' || design.type === 'sliding' ? [90,0] : design.stableSplit !== undefined ? [0,75] : [52,28] : [0, 0]}>
       {root => <ParametricModelMaterials root={root} regions={doorRenderMaterialRegions}
         materials={getDoorMaterialIds(design)} products={materials} />}
@@ -205,7 +206,8 @@ export function DoorBuilder({ definition, materials, onClose, onSave }: {
             onChange={position => update({ knocker:{ ...design.knocker!, ...position } })} />}
         </div>}
         <div className="object-builder-fields">
-          {doorDimensionFields.filter(field => field.key !== 'width').map(({ key, label, min, max }) => <label key={key}>{label} (mm)
+          {doorDimensionFields.filter(field => field.key !== 'width').map(({ key, label, min, max }) => <label key={key}>
+            {key === 'frameProjection' && isPatioDoorDesign(design) ? 'Frame detail depth per side' : label} (mm)
             <input type="number" min={mm(min)} max={mm(max)} value={mm(design[key])} step={1}
               onChange={event => update({ [key]: Number(event.target.value) / 1000 })} />
           </label>)}

@@ -1,0 +1,57 @@
+{
+  "activeFloorId": "b205a5c3-4293-402e-8d98-6fd0a2a1c4d8",
+  "floors": [
+    {
+      "id": "b205a5c3-4293-402e-8d98-6fd0a2a1c4d8",
+      "name": "Floor 0",
+      "elevation": 0,
+      "models": [],
+      "roofs": [],
+      "rooms": [],
+      "roomHeight": 2.4,
+      "slabThickness": 0.3,
+      "walls": [],
+      "ceilingMode": "horizontal"
+    }
+  ],
+  "modelDefinitions": [],
+  "materialDefinitions": [],
+  "sunPosition": {
+    "azimuth": 0.982793723247329,
+    "elevation": 0.78
+  },
+  "surfaceAssignments": [],
+  "threeDView": {
+    "camera": {
+      "position": {
+        "x": 6,
+        "y": 5,
+        "z": 8
+      },
+      "quaternion": {
+        "w": 0.923305061152576,
+        "x": -0.21796275840160825,
+        "y": 0.3077683537175253,
+        "z": 0.07265425280053608
+      }
+    },
+    "floorViewId": "b205a5c3-4293-402e-8d98-6fd0a2a1c4d8",
+    "diffuseProbeResolution": 16,
+    "exposureStops": 0,
+    "ambientLighting": {
+      "daylight": true,
+      "ambientTerm": 0.3,
+      "nightAmbientTerm": 0.03
+    }
+  },
+  "twoDView": {
+    "viewportsByFloorId": {
+      "b205a5c3-4293-402e-8d98-6fd0a2a1c4d8": {
+        "scale": 1,
+        "x": 0,
+        "y": 0
+      }
+    }
+  },
+  "wallKind": "external"
+}

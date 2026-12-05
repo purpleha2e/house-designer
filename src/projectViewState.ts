@@ -8,6 +8,7 @@ import { normalizeDiffuseProbeResolution } from './indirectProbeResolution.ts'
 import { normalizeAmbientLightingPreferences } from './ambientLighting.ts'
 
 export const ALL_FLOORS_VIEW_ID = 'all'
+export const MIN_FITTED_PLAN_SCALE = 0.05
 
 export const DEFAULT_THREE_D_CAMERA_STATE: ThreeDViewCameraState = {
   position: { x: 6, y: 5, z: 8 },
@@ -74,16 +75,14 @@ export function normalizeThreeDViewCameraState(
 export function normalizeSavedThreeDViewState(
   value: unknown,
   floorIds: readonly string[],
-  activeFloorId: string,
 ): SavedThreeDViewState {
   const candidate = value && typeof value === 'object'
     ? value as Partial<SavedThreeDViewState>
     : undefined
   const floorViewId =
-    candidate?.floorViewId === ALL_FLOORS_VIEW_ID ||
-    (typeof candidate?.floorViewId === 'string' && floorIds.includes(candidate.floorViewId))
+    typeof candidate?.floorViewId === 'string' && floorIds.includes(candidate.floorViewId)
       ? candidate.floorViewId
-      : activeFloorId
+      : ALL_FLOORS_VIEW_ID
   const ambientLighting = normalizeAmbientLightingPreferences(candidate?.ambientLighting)
 
   return {
@@ -114,7 +113,7 @@ export function normalizeFloorplanViewportState(
   }
 
   return {
-    scale: Math.min(4, Math.max(0.45, viewport.scale)),
+    scale: Math.min(4, Math.max(MIN_FITTED_PLAN_SCALE, viewport.scale)),
     x: viewport.x,
     y: viewport.y,
   }

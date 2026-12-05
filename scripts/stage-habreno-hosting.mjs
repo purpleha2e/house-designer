@@ -1,7 +1,8 @@
 // Prepare a local release. This script has no cloud credentials or upload step.
-import { copyFile, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { build } from 'vite'
+import { bundledHostingModels, hostingModel } from './hosting-models.mjs'
 
 const release = process.argv[2]
 if (!release || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(release)) {
@@ -36,7 +37,7 @@ for (const group of catalogue.manufacturers) {
 }
 // This includes nested finishes in catalogue-built doors as well as GLBs,
 // material maps and thumbnails. Copy only media referenced by the public API.
-const manifest = JSON.stringify(catalogue, (_key, value) => {
+JSON.stringify(catalogue, (_key, value) => {
   if (typeof value === 'string' && value.startsWith('/manufacturer-assets/')) references.add(value)
   return value
 })
@@ -58,11 +59,11 @@ for (const url of references) {
   }
   const destination = join(bucket, 'manufacturer-assets', ...parts)
   await mkdir(dirname(destination), { recursive: true })
-  await copyFile(source, destination)
+  await cp(source, destination, { preserveTimestamps: true })
 }
 
 process.env.VITE_STATIC_EDITOR = '1'
-await build({ root, base: '/', build: {
+await build({ root, base: '/', plugins: [bundledHostingModels()], build: {
   outDir: site,
   assetsInlineLimit: 0,
   rolldownOptions: { output: { assetFileNames: asset =>
@@ -70,6 +71,20 @@ await build({ root, base: '/', build: {
 } })
 await mkdir(bucket, { recursive: true })
 await rename(join(site, 'catalogue-media'), join(bucket, 'catalogue-media'))
+for (const group of catalogue.manufacturers) {
+  for (const asset of group.assets) {
+    if (asset.assetKind !== 'model') continue
+    const processed = ['complete', 'partial'].includes(asset.conversion.status)
+      ? asset.processedFiles?.find(file => file.fieldName === 'model') : undefined
+    const file = processed ?? asset.files.find(file => file.fieldName === 'model')
+    if (!references.has(file?.url) || !file.url.endsWith('.glb')) continue
+    const model = await hostingModel(join(bucket, decodeURIComponent(file.url.slice(1))))
+    if (!model) continue
+    await writeFile(join(bucket, 'catalogue-media', model.name), model.source)
+    file.url = `/catalogue-media/${model.name}`
+  }
+}
+const manifest = JSON.stringify(catalogue)
 await mkdir(join(site, 'catalogue'), { recursive: true })
 await writeFile(join(site, 'catalogue', 'materials.json'), manifest)
 await mkdir(join(bucket, 'releases', release), { recursive: true })

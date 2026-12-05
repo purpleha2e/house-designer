@@ -11,10 +11,10 @@ import {
   normalizeSavedTwoDViewState,
 } from '../src/projectViewState.ts'
 
-test('older projects default to the active floor and original camera', () => {
+test('projects without a saved 3D filter default to all floors and the original camera', () => {
   assert.deepEqual(
-    normalizeSavedThreeDViewState(undefined, ['ground'], 'ground'),
-    { camera: DEFAULT_THREE_D_CAMERA_STATE, floorViewId: 'ground', diffuseProbeResolution: 16, exposureStops: 0 },
+    normalizeSavedThreeDViewState(undefined, ['ground']),
+    { camera: DEFAULT_THREE_D_CAMERA_STATE, floorViewId: ALL_FLOORS_VIEW_ID, diffuseProbeResolution: 16, exposureStops: 0 },
   )
 })
 
@@ -32,7 +32,7 @@ test('restores all-floors view and normalizes the saved camera orientation', () 
       position: { x: 12, y: 7, z: -4 },
       quaternion: { w: 2, x: 0, y: 2, z: 0 },
     },
-  }, ['ground', 'first'], 'first')
+  }, ['ground', 'first'])
   assert.deepEqual(state.camera.position, { x: 12, y: 7, z: -4 })
   assert.ok(Math.abs(state.camera.quaternion.w - Math.SQRT1_2) < 1e-12)
   assert.ok(Math.abs(state.camera.quaternion.y - Math.SQRT1_2) < 1e-12)
@@ -46,10 +46,10 @@ test('rejects stale floor ids and non-finite camera values', () => {
       position: { x: Number.NaN, y: 1, z: 2 },
       quaternion: { w: 1, x: 0, y: 0, z: 0 },
     },
-  }, ['ground'], 'ground')
+  }, ['ground'])
   assert.deepEqual(state, {
     camera: DEFAULT_THREE_D_CAMERA_STATE,
-    floorViewId: 'ground',
+    floorViewId: ALL_FLOORS_VIEW_ID,
     diffuseProbeResolution: 16,
     exposureStops: 0,
   })
@@ -58,14 +58,14 @@ test('rejects stale floor ids and non-finite camera values', () => {
 test('restores probe quality independently of whether a bake has completed', () => {
   for (const resolution of [4, 8, 16]) {
     const saved = JSON.parse(JSON.stringify({ floorViewId: 'ground', diffuseProbeResolution: resolution }))
-    assert.equal(normalizeSavedThreeDViewState(saved, ['ground'], 'ground').diffuseProbeResolution, resolution)
+    assert.equal(normalizeSavedThreeDViewState(saved, ['ground']).diffuseProbeResolution, resolution)
   }
-  assert.equal(normalizeSavedThreeDViewState({ diffuseProbeResolution: 4096 }, ['ground'], 'ground').diffuseProbeResolution, 16)
+  assert.equal(normalizeSavedThreeDViewState({ diffuseProbeResolution: 4096 }, ['ground']).diffuseProbeResolution, 16)
 })
 
 test('exposure restores independently of the bake and bounds invalid saved values', () => {
   const saved = JSON.parse(JSON.stringify({ exposureStops: 2.25 }))
-  assert.equal(normalizeSavedThreeDViewState(saved, ['ground'], 'ground').exposureStops, 2.25)
+  assert.equal(normalizeSavedThreeDViewState(saved, ['ground']).exposureStops, 2.25)
   assert.equal(normalizeExposureStops(100), 4); assert.equal(normalizeExposureStops(-100), -2)
   for (const value of [undefined, null, '2', NaN, Infinity, -Infinity]) assert.equal(normalizeExposureStops(value), 0)
 })
@@ -73,15 +73,15 @@ test('exposure restores independently of the bake and bounds invalid saved value
 test('ambient preferences save independently of GI and restore the mode and both levels', () => {
   const ambientLighting = { daylight: false, ambientTerm: .47, nightAmbientTerm: .07 }
   const saved = JSON.parse(JSON.stringify({ ambientLighting }))
-  assert.deepEqual(normalizeSavedThreeDViewState(saved, ['ground'], 'ground').ambientLighting, ambientLighting)
-  assert.equal(normalizeSavedThreeDViewState({ ambientLighting: { ...ambientLighting, nightAmbientTerm: null } }, ['ground'], 'ground').ambientLighting, undefined)
+  assert.deepEqual(normalizeSavedThreeDViewState(saved, ['ground']).ambientLighting, ambientLighting)
+  assert.equal(normalizeSavedThreeDViewState({ ambientLighting: { ...ambientLighting, nightAmbientTerm: null } }, ['ground']).ambientLighting, undefined)
 })
 
 test('published tours retain the authored ambient mode and independent levels', () => {
   const ambientLighting = { daylight: false, ambientTerm: .47, nightAmbientTerm: .07 }
   const house = parsePublishedHouse(JSON.parse(JSON.stringify({ title: 'Ambient test', materials: [], project: {
     floors: [{ id: 'ground', name: 'Ground', elevation: 0, walls: [] }],
-    threeDView: normalizeSavedThreeDViewState({ ambientLighting }, ['ground'], 'ground'),
+    threeDView: normalizeSavedThreeDViewState({ ambientLighting }, ['ground']),
   } })))
   assert.deepEqual(house.project.threeDView?.ambientLighting, ambientLighting)
 })

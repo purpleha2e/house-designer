@@ -1,0 +1,27 @@
+.editor-dialog {
+  width: min(440px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 24px;
+  border: 1px solid #dbe2ec;
+  border-radius: 14px;
+  background: white;
+  color: #172033;
+  box-shadow: 0 18px 60px #0f172a33;
+  font: 14px/1.5 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.editor-dialog::backdrop { background: rgb(15 23 42 / 42%); }
+.editor-dialog form > h2 { margin: 0 0 8px; font-size: 20px; line-height: 1.3; }
+.editor-dialog form > p { margin: 0; color: #526177; }
+.editor-dialog label { display: grid; gap: 5px; margin-top: 16px; font-weight: 600; }
+.editor-dialog input { width: 100%; padding: 8px 10px; border: 1px solid #94a3b8; border-radius: 6px; color: inherit; font: inherit; }
+.editor-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+.editor-dialog-actions button { min-height: 36px; padding: 7px 12px; border: 1px solid #ccd5e2; border-radius: 7px; background: white; color: #26364e; font: inherit; font-weight: 600; cursor: pointer; }
+.editor-dialog-actions button:enabled:hover { background: #edf3fc; }
+.editor-dialog-actions .dialog-primary { background: #2563eb; border-color: #2563eb; color: white; }
+.editor-dialog-actions .dialog-primary:enabled:hover { background: #1d4ed8; }
+.editor-dialog-actions .dialog-danger { background: #b42318; border-color: #b42318; color: white; }
+.editor-dialog-actions .dialog-danger:enabled:hover { background: #912018; }
+.editor-dialog-actions .dialog-discard { color: #a32119; }
+.editor-dialog-actions button:disabled { opacity: .5; cursor: default; }
+.editor-dialog :focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }

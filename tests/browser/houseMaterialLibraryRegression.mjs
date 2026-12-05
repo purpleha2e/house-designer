@@ -28,8 +28,9 @@ async function menu(label) {
   await wait(`!!(${button(label)})`, 15000)
   await evaluate(`(${button(label)}).click()`)
 }
-async function openHouse(name, materialDefinitions) {
-  await evaluate(`window.fixtureName = ${JSON.stringify(name)}; window.fixtureHouse = ${JSON.stringify({ ...house, materialDefinitions })}`)
+async function openHouse(name, materialDefinitions, applied = oak.id) {
+  const surfaceAssignments = house.surfaceAssignments.map(s => ({ ...s, materialId: applied }))
+  await evaluate(`window.fixtureName = ${JSON.stringify(name)}; window.fixtureHouse = ${JSON.stringify({ ...house, surfaceAssignments, materialDefinitions })}`)
   await menu('Load')
   await wait(`document.body.textContent.includes('${name} / Ground')`, 20000)
 }
@@ -186,6 +187,11 @@ try {
     assert.deepEqual((await savedHouse()).materialDefinitions, [oak])
     await openHouse('repeat', [older])
     assert.equal((await savedHouse()).surfaceAssignments[0].materialId, variant)
+    const legacyId = variant + '-house-2-house-2'
+    await openHouse('nested-revision', [{ ...older, id: legacyId }], legacyId)
+    assert.equal((await savedHouse()).surfaceAssignments[0].materialId, variant)
+    await openHouse('edited-revision', [{ ...oak, id: variant, pbr: { ...oak.pbr, imageBasedLighting: false } }], variant)
+    assert.deepEqual((await savedHouse()).materialDefinitions, [oak])
     await openHouse('empty-library', [])
     await evaluate('window.beforeReload = true')
     await call('Page.reload')

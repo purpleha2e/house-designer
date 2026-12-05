@@ -1,4 +1,5 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { EditorDialog } from './EditorDialog'
 import { createPortal } from 'react-dom'
 import type { SurfaceMaterialPbr, SurfaceMaterialProduct } from '../types'
 import { chooseMaterialSaveFile, importLocalMaterialFolder, isLocalMaterial, localMaterialPrefix, materialMapSlots, saveMaterialToDevice, validateLocalMaterial, withLocalTextureHashes, type MaterialMapKey } from '../materials/localMaterials'
@@ -37,28 +38,8 @@ function CatalogueSignIn({ onSignedIn }: { onSignedIn: (session: PortalSession) 
 function MaterialConfirmation({ title, description, cancelLabel, confirmLabel, onCancel, onConfirm }: {
   title: string; description: string; cancelLabel: string; confirmLabel: string; onCancel: () => void; onConfirm: () => void
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const keepEditing = useRef<HTMLButtonElement>(null)
-  useLayoutEffect(() => {
-    const element = dialog.current
-    element?.showModal()
-    keepEditing.current?.focus()
-    return () => element?.close()
-  }, [])
-  return <dialog ref={dialog} role="alertdialog" className="material-discard-dialog"
-    aria-labelledby="material-discard-title" aria-describedby="material-discard-description"
-    onCancel={event => { event.preventDefault(); onCancel() }}
-    onKeyDown={event => {
-      event.stopPropagation()
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') event.preventDefault()
-    }}>
-    <h2 id="material-discard-title">{title}</h2>
-    <p id="material-discard-description">{description}</p>
-    <div className="material-discard-actions">
-      <button type="button" onClick={onConfirm}>{confirmLabel}</button>
-      <button type="button" className="material-save" ref={keepEditing} onClick={onCancel}>{cancelLabel}</button>
-    </div>
-  </dialog>
+  return <EditorDialog title={title} message={description} cancelLabel={cancelLabel} acceptLabel={confirmLabel}
+    destructive onDecision={decision => decision.action === 'accept' ? onConfirm() : onCancel()} />
 }
 
 function newMaterial(folder = ''): SurfaceMaterialProduct {

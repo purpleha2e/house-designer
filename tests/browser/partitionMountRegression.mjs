@@ -26,8 +26,9 @@ try {
   const floor = { id: 'upper', name: 'Floor 1', elevation: 2.7, walls, roomHeight: 2.4, slabThickness: 0.3, rooms: [], models: [] }
   floor.groundImage = { name: 'plan', position: { x: 0, y: 0 }, width: 1, length: 1, opacity: 0.45, visible: false,
     dataUrl: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' }
-  await browser.call('Page.addScriptToEvaluateOnNewDocument', { source: `window.testFloor = ${JSON.stringify(floor)}` })
-  await browser.call('Page.navigate', { url: `http://127.0.0.1:${process.argv[2] ?? 5173}/tests/browser/assistantLayout.html` })
+  const fixtureUrl = `http://127.0.0.1:${process.argv[2] ?? 5173}/tests/browser/assistantLayout.html`
+  const { identifier } = await browser.call('Page.addScriptToEvaluateOnNewDocument', { source: `window.testFloor = ${JSON.stringify(floor)}` })
+  await browser.call('Page.navigate', { url: fixtureUrl })
   await browser.wait(`window.assistantPlanProps?.()?.activeFloor.walls.length === ${walls.length}`)
 
   async function screenPoint(point) {
@@ -44,6 +45,20 @@ try {
       await browser.call('Input.dispatchMouseEvent', { type, ...location, button: 'left', clickCount: 1 })
     }
   }
+  async function dragEndpoint(fromPoint, toPoint) {
+    const grab = await screenPoint(fromPoint), drop = await screenPoint(toPoint)
+    await browser.call('Input.dispatchMouseEvent', { type: 'mousePressed', ...grab, button: 'left', clickCount: 1 })
+    for (const t of [.25, .5, .75, 1]) {
+      await browser.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: grab.x + (drop.x - grab.x) * t, y: grab.y + (drop.y - grab.y) * t, buttons: 1 })
+      await new Promise(resolve => setTimeout(resolve, 40))
+    }
+    return () => browser.call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...drop, button: 'left', clickCount: 1 })
+  }
+  const showsThreeAlignments = `(() => {
+    const stage = assistantPlan()
+    const labels = [...stage.find('.wall-snap-choice-label'), ...stage.find('.active-wall-snap-label')].map(n => n.text())
+    return labels.filter(label => label === 'Centre').length === 1 && labels.filter(label => label === 'Flush').length === 2
+  })()`
   const midpoint = w => ({ x: (w.start.x + w.end.x) / 2, y: (w.start.y + w.end.y) / 2 })
   await click(midpoint(angled))
   await browser.wait('!!assistantPlan().findOne(".selected-wall-outline")', 5000)
@@ -56,14 +71,13 @@ try {
   await browser.wait(`Math.abs(assistantPlan().findOne(".wall-start-handle")?.x() - ${partition.start.x * 60}) < .001`, 5000)
   await click(partition.start)
   await browser.wait('assistantPlan().find(".partition-mount").length > 0', 5000)
-  await click({ x: exterior.start.x, y: exterior.start.y - 0.35 })
-  await browser.wait('assistantPlan().find(".partition-mount").length >= 3', 5000)
+  assert.equal(await browser.evaluate('assistantPlan().find(".partition-mount").length'), 3)
   const flush = { ...exterior.start, x: exterior.start.x + (exterior.thickness - partition.thickness) / 2 }
   await click(flush)
   await browser.wait('assistantPlan().find(".partition-mount").length === 0', 5000)
   const result = await browser.evaluate('assistantPlanProps().activeFloor.walls')
   assert.deepEqual(find(result, 8).start, flush)
-  assert.deepEqual(find(result, 8).end, { ...partition.end, x: flush.x })
+  assert.deepEqual(find(result, 8).end, partition.end)
   assert.deepEqual(find(result, 9).start, find(result, 8).end)
   for (const w of result.filter(w => w.kind === 'external')) {
     const original = walls.find(host => host.id === w.id)
@@ -121,19 +135,111 @@ try {
   await browser.wait('assistantPlan().scaleX() === 4', 5000)
   await click({ x: angled.end.x - .4, y: angled.end.y + .4 * (angled.start.y - angled.end.y) / (angled.end.x - angled.start.x) })
   await browser.wait(`assistantPlanProps().selectedWallId === ${JSON.stringify(angled.id)}`, 5000)
-  const quarter = { x: angled.end.x - find(walls, 3).thickness / 2, y: angled.end.y + find(walls, 4).thickness / 4 }
-  const grab = await screenPoint(angled.end), drop = await screenPoint(quarter)
-  await browser.call('Input.dispatchMouseEvent', { type: 'mousePressed', ...grab, button: 'left', clickCount: 1 })
-  for (const t of [.25, .5, .75, 1]) {
-    await browser.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: grab.x + (drop.x - grab.x) * t, y: grab.y + (drop.y - grab.y) * t, buttons: 1 })
-    await new Promise(resolve => setTimeout(resolve, 40))
-  }
-  await browser.wait(`assistantPlan().find('Text').some(n => n.text() === '1/4')`, 5000)
-  await browser.call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...drop, button: 'left', clickCount: 1 })
+  const cornerMount = { x: angled.end.x, y: angled.end.y + (find(walls, 4).thickness - angled.thickness) / 2 }
+  const releaseAngled = await dragEndpoint(angled.end, { ...cornerMount, x: cornerMount.x - find(walls, 3).thickness / 2 })
+  await browser.wait(`assistantPlan().findOne('.active-wall-snap-label')?.text() === 'Flush' && ${showsThreeAlignments}`, 5000)
+  assert.equal(await browser.evaluate('assistantPlan().find(".partition-mount").length'), 0,
+    'dragging shows choices without opening the click-to-mount mode')
+  await releaseAngled()
   const mounted = find(await browser.evaluate('assistantPlanProps().activeFloor.walls'), 19)
-  assert.ok(Math.hypot(mounted.end.x - quarter.x, mounted.end.y - quarter.y) < 1e-6, 'drag reaches the rendered exterior quarter point')
-  assert.ok(Math.abs(mounted.start.y - mounted.end.y) < 1e-6)
-  console.log('Passed exterior mount selection and dragging at 400%, filling an unfitted opening, angle correction and Undo.')
+  assert.ok(Math.hypot(mounted.end.x - cornerMount.x, mounted.end.y - cornerMount.y) < 1e-6, 'drag reaches the rendered exterior corner mount')
+  assert.deepEqual(mounted.start, angled.start, 'mounting the other end leaves the start where it was')
+
+  const join = { x: 4, y: 4 }
+  const narrow = wall(33, 'internal', { x: 2.85, y: 4 }, join)
+  const cornerFloor = { ...floor, id: 'corner', walls: [
+    wall(32, 'external', join, { x: 4, y: 1 }),
+    wall(31, 'external', join, { x: 8, y: 4 }),
+    narrow,
+  ] }
+  await browser.call('Page.removeScriptToEvaluateOnNewDocument', { identifier })
+  const cornerFixture = await browser.call('Page.addScriptToEvaluateOnNewDocument', { source: `window.testFloor = ${JSON.stringify(cornerFloor)}` })
+  await browser.call('Page.navigate', { url: `${fixtureUrl}?horizontal-corner` })
+  await browser.wait(`window.assistantPlanProps?.()?.activeFloor.id === 'corner'`)
+  const cornerScreen = await screenPoint(join)
+  for (let i = 0; i < 18; i++) {
+    await browser.call('Input.dispatchMouseEvent', { type: 'mouseWheel', ...cornerScreen, deltaX: 0, deltaY: -100 })
+  }
+  await browser.wait('assistantPlan().scaleX() === 4', 5000)
+  await click({ x: 3.4, y: 4 })
+  await browser.wait(`assistantPlanProps().selectedWallId === '${narrow.id}'`, 5000)
+  const readChoices = `assistantPlan().find('.wall-snap-choice').map(n => [n.getParent().x(), n.getParent().y()])`
+  let movingEnd = join, anchoredChoices
+  for (const [cursorY, snapY, label] of [[3.85, 3.925, 'Flush'], [4, 4, 'Centre'], [4.15, 4.075, 'Flush']]) {
+    const releaseHorizontal = await dragEndpoint(movingEnd, { x: join.x - 0.15, y: cursorY })
+    await browser.wait(`assistantPlan().findOne('.active-wall-snap-label')?.text() === '${label}' && ${showsThreeAlignments}`, 5000)
+    const positions = await browser.evaluate(readChoices)
+    assert.equal(positions.length, 3)
+    anchoredChoices ??= positions
+    assert.deepEqual(positions, anchoredChoices, 'the corner keeps the same three points while selecting any of them')
+    await releaseHorizontal()
+    await browser.wait(`Math.abs(assistantPlanProps().activeFloor.walls[2].end.y - ${snapY}) < 1e-6`, 5000)
+    const aligned = (await browser.evaluate('assistantPlanProps().activeFloor.walls'))[2]
+    assert.equal(aligned.end.x, join.x)
+    assert.deepEqual(aligned.start, narrow.start, 'the other end stays fixed during every fractional snap')
+    movingEnd = aligned.end
+  }
+
+  await browser.evaluate(`document.querySelector('[aria-label="Reset 2D camera"]').click()`)
+  await browser.evaluate(`document.querySelector('[aria-label="Wall tools"]').click()`)
+  await clickButton('Internal')
+  await clickButton('Add wall')
+  const drawPoint = { x: 6.1, y: 4.07 }
+  await click({ x: drawPoint.x, y: 5.4 })
+  await browser.call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...await screenPoint(drawPoint) })
+  assert.deepEqual(await browser.evaluate(readChoices), [], 'ordinary T joins have no face alignment markers')
+  await click(drawPoint)
+  await browser.wait('assistantPlanProps().activeFloor.walls.length === 4', 5000)
+  const drawn = (await browser.evaluate('assistantPlanProps().activeFloor.walls'))[3]
+  assert.ok(Math.abs(drawn.end.y - 4) < 1e-6, 'ordinary T joins still meet the outside wall')
+
+  const attached = wall(35, 'internal', join, { x: 7, y: 4 })
+  const attachedFloor = { ...floor, id: 'attached-partition', walls: [wall(34, 'external', join, { x: 4, y: 8 }), attached] }
+  await browser.call('Page.removeScriptToEvaluateOnNewDocument', { identifier: cornerFixture.identifier })
+  const sideFixture = await browser.call('Page.addScriptToEvaluateOnNewDocument', { source: `window.testFloor = ${JSON.stringify(attachedFloor)}` })
+  await browser.call('Page.navigate', { url: `${fixtureUrl}?attached-partition` })
+  await browser.wait(`window.assistantPlanProps?.()?.activeFloor.id === 'attached-partition'`)
+  const joinScreen = await screenPoint(join)
+  for (let i = 0; i < 18; i++) {
+    await browser.call('Input.dispatchMouseEvent', { type: 'mouseWheel', ...joinScreen, deltaX: 0, deltaY: -100 })
+  }
+  await browser.wait('assistantPlan().scaleX() === 4', 5000)
+  await click({ x: 5.5, y: 4 })
+  await browser.wait(`assistantPlanProps().selectedWallId === '${attached.id}'`, 5000)
+  await dragEndpoint(join, { x: 4, y: 4.04 })
+  assert.deepEqual(await browser.evaluate(readChoices), [], 'perpendicular approaches do not show end-on choices')
+  await browser.call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...await screenPoint({ x: 4, y: 4.055 }), buttons: 1 })
+  await new Promise(resolve => setTimeout(resolve, 120))
+  assert.deepEqual(await browser.evaluate(readChoices), [], 'no markers track the pointer along a side join')
+  const farPointer = await screenPoint({ x: 4, y: 4.55 })
+  await browser.call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...farPointer, buttons: 1 })
+  await browser.wait(`(${readChoices}).length === 0`, 5000)
+  await browser.call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...farPointer, button: 'left', clickCount: 1 })
+  const wallsAfterDrag = await browser.evaluate('assistantPlanProps().activeFloor.walls')
+  assert.deepEqual(wallsAfterDrag[1].start, join, 'the direction-locked endpoint remains attached')
+  assert.deepEqual(wallsAfterDrag[1].end, attached.end, 'the opposite endpoint stays put')
+
+  const draftFloor = { ...floor, id: 'new-corner-partition', walls: [
+    { ...wall(37, 'external', { x: 1, y: 4 }, join), thickness: 0.36 },
+    { ...wall(38, 'external', join, { x: 4, y: 7 }), thickness: 0.36 },
+  ] }
+  await browser.call('Page.removeScriptToEvaluateOnNewDocument', { identifier: sideFixture.identifier })
+  await browser.call('Page.addScriptToEvaluateOnNewDocument', { source: `window.testFloor = ${JSON.stringify(draftFloor)}` })
+  await browser.call('Page.navigate', { url: `${fixtureUrl}?new-corner-partition` })
+  await browser.wait(`window.assistantPlanProps?.()?.activeFloor.id === '${draftFloor.id}'`)
+  await browser.evaluate(`document.querySelector('[aria-label="Wall tools"]').click()`)
+  await clickButton('Internal')
+  await clickButton('Add wall')
+  await click({ x: 6, y: 4 })
+  const nearFace = { x: 4.18, y: 4.18 }
+  await browser.call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...await screenPoint(nearFace) })
+  await browser.wait(`assistantPlan().findOne('.active-wall-snap-label')?.text() === 'Flush' && ${showsThreeAlignments}`, 5000)
+  await click(nearFace)
+  await browser.wait('assistantPlanProps().activeFloor.walls.length === 3', 5000)
+  const newPartition = (await browser.evaluate('assistantPlanProps().activeFloor.walls'))[2]
+  assert.equal(newPartition.end.x, join.x)
+  assert.ok(Math.abs(newPartition.end.y - (join.y + (0.36 - newPartition.thickness) / 2)) < 1e-6)
+  console.log('Passed three stable mixed-width corner stops, ordinary side joins, fixed opposite endpoints, new-wall alignment, click-to-mount and Undo.')
 } finally {
   browser.close()
 }

@@ -98,8 +98,18 @@ export const getRoofFaceProjectedUvs: RoofFaceUvProjector = (vertices) => {
   return vertices.map(vertex => [dot(vertex, uAxis), dot(vertex, vAxis)])
 }
 
-export const getFlippedRoofFaceProjectedUvs: RoofFaceUvProjector = (vertices) =>
-  getRoofFaceProjectedUvs(vertices).map(([u, v]) => [-u, -v])
+/** U runs along a level tile course and V runs downhill in surface metres.
+ * The plane and the coordinate origin are shared by all its clipped pieces. */
+export function getRoofCourseUvs(vertices: RoofUvVertex[], outwardUnitNormal: readonly number[]): Array<[number, number]> {
+  const [nx, ny, nz] = outwardUnitNormal
+  const horizontal = Math.hypot(nx, nz)
+  if (horizontal < 1e-7) return vertices.map(([x, , z]) => [x, z])
+  const downX = nx / horizontal, downZ = nz / horizontal
+  return vertices.map(([x, y, z]) => [
+    x * downZ - z * downX,
+    (x * downX + z * downZ) * ny - y * horizontal,
+  ])
+}
 
 /**
  * Keeps tile courses perpendicular to a clipped gable's fall line. Chamfer

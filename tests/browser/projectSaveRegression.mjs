@@ -56,7 +56,7 @@ try {
   })
   await call('Page.addScriptToEvaluateOnNewDocument',{source:`
     window.saveTest={pickers:0,writes:0,loadedWrites:0,uploads:0,updates:[],alerts:[],signedIn:false};
-    window.alert=message=>saveTest.alerts.push(message);window.confirm=()=>true;window.prompt=()=> 'cloud.house.json';
+    window.alert=message=>saveTest.alerts.push(message);
     ${projectDownloadFixtureSource}window.projectDownloadFixture=async()=>{
       saveTest.pickers++;
       return{name:'device.house.json',getFile:async()=>new File([saveTest.contents??''],'device.house.json'),
@@ -90,6 +90,7 @@ try {
   }
   const click=async label=>{
     await menu()
+    await waitFor(`[...document.querySelectorAll('.project-menu-dropdown button')].some(b=>b.textContent.trim()===${JSON.stringify(label)} && !b.disabled)`)
     await evaluate(`(()=>{const button=[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()===${JSON.stringify(label)});if(!button||button.disabled)throw Error('Unavailable action: '+${JSON.stringify(label)});button.click()})()`)
   }
   await menu()
@@ -106,6 +107,12 @@ try {
     await call('Input.insertText',{text})
   }
   await evaluate(`document.querySelector('dialog form button').click()`)
+  await waitFor(`document.activeElement.matches('.editor-dialog input')`)
+  await call('Input.insertText',{text:' '})
+  assert.equal(await evaluate(`document.querySelector('.editor-dialog button[type=submit]').disabled`),true)
+  await evaluate(`document.activeElement.select()`)
+  await call('Input.insertText',{text:'cloud.house.json'})
+  await evaluate(`document.querySelector('.editor-dialog button[type=submit]').click()`)
   await waitFor('saveTest.uploads===1')
   await click('Save')
   await waitFor('saveTest.updates.length===1')
