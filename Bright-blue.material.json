@@ -1,0 +1,19 @@
+{
+  "id": "local-material-2047ca99-c683-4e71-ae3b-2fd3cbe40e83",
+  "manufacturer": "My materials",
+  "folder": "Paint",
+  "productName": "Bright blue",
+  "category": "wall-covering",
+  "collection": "Local library",
+  "pbr": {
+    "baseColor": "#1100ff",
+    "roughness": 0,
+    "metalness": 0,
+    "normalStrength": 1,
+    "realWorldWidthMeters": 1,
+    "realWorldHeightMeters": 1,
+    "imageBasedLighting": true,
+    "textureSourceHashes": {}
+  },
+  "maxTextureSize": 1024
+}

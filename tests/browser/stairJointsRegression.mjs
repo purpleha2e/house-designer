@@ -64,7 +64,7 @@ try {
   })()`)
   const load = async () => {
     await evaluate(`roofCreateStates()[0].setFrameloop('always');document.querySelector('[aria-label="Project menu"]').click()`)
-    await pause(150); await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Load').click()`)
+    await pause(150); await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open from device...').click()`)
     await until(`!!roofCreateScene().getObjectByName('model-transform-joint-stair') && jointReport().length>0`)
     await pause(800)
   }
@@ -108,7 +108,7 @@ try {
   await call('Page.navigate',{url:`http://127.0.0.1:${process.argv[2]??5186}/tests/browser/roofCreatePreviewRegression.html`})
   await until(`!!window.roofCreateScene?.() && !!document.querySelector('[aria-label="Project menu"]')`)
   await evaluate(`${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{getFile:async()=>new File([${JSON.stringify(JSON.stringify(lightingFixture))}],'stairwell-lights.house.json')}];document.querySelector('[aria-label="Project menu"]').click()`)
-  await pause(100);await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Load').click()`)
+  await pause(100);await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open from device...').click()`)
   await until(`(()=>{const lights=[];roofCreateScene().traverse(o=>{if(o.isPointLight&&o.intensity>0)lights.push(o.position.y)});return lights.some(y=>Math.abs(y-1.8)<.01)&&lights.some(y=>Math.abs(y-4.7)<.01)})()`)
   assert.equal(await evaluate(`document.querySelector('[aria-label="2D editing floor"]').value`),'upper','both storeys emit while upper floor is active')
   assert.deepEqual(errors, [])

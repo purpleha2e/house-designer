@@ -1,0 +1,124 @@
+import { BoxGeometry, Matrix4, Vector3 } from 'three-vxgi/webgpu'
+import { collectSceneTriangles, TRIANGLE_STRIDE } from 'three-vxgi/addons/lighting/vxgi/VXGISceneCollector.js'
+
+// The static grid includes walls, roofs, openings and slabs. Furniture uses
+// its component bounds for diffuse transport, and its detailed mesh for
+// primary visibility and direct shadows. Only moved triangle ranges upload.
+export function createLiveVoxelGeometry() {
+  const box = new BoxGeometry(1, 1, 1)
+  const parts = []
+  const centre = new Vector3(), size = new Vector3(), point = new Vector3()
+  const minimumSize = new Vector3(.012, .012, .012)
+  let staticCount = 0, dynamicKernel
+  let snapshots = []
+  function add(display, material) {
+    if (!material?.visible || material.transparent && material.opacity < .5) return
+    if (!display.geometry.boundingBox) display.geometry.computeBoundingBox()
+    const bounds = display.geometry.boundingBox
+    if (!bounds || bounds.isEmpty()) return
+    bounds.getCenter(centre)
+    bounds.getSize(size)
+    if (Math.max(size.x, size.y, size.z) < .04) return
+    size.max(minimumSize)
+    const local = new Matrix4().makeScale(size.x, size.y, size.z).setPosition(centre)
+    parts.push({ display, local, material, previous: new Matrix4() })
+  }
+  function collect(scene, options) {
+    const building = collectSceneTriangles(scene, options)
+    staticCount = building.count
+    let offset = building.data.length
+    const triangles = box.index.count / 3
+    const data = new Float32Array(offset + parts.length * triangles * TRIANGLE_STRIDE)
+    data.set(building.data)
+    for (const part of parts) {
+      part.previous.copy(part.display.matrixWorld)
+      part.offset = offset
+      part.vertices = new Float32Array(triangles * 9)
+      for (let i = 0; i < triangles; i++, offset += TRIANGLE_STRIDE) {
+        for (let k = 0; k < 3; k++) {
+          const vertex = i*3+k
+          point.fromBufferAttribute(box.attributes.position, box.index.getX(vertex)).applyMatrix4(part.local)
+          point.toArray(part.vertices, vertex*3)
+          point.applyMatrix4(part.previous).toArray(data, offset+k*4)
+        }
+        part.material.color.toArray(data, offset+12)
+        data[offset+15] = part.material.side
+        if (part.material.emissive) part.material.emissive.toArray(data, offset+16)
+      }
+    }
+    return { data, count: data.length / TRIANGLE_STRIDE }
+  }
+  function releaseSnapshots() {
+    for (const { snapshot } of snapshots) snapshot.destroy()
+    snapshots = []
+    dynamicKernel?.dispose()
+    dynamicKernel = undefined
+  }
+  function copyOccupancy(device, restore) {
+    const encoder = device.createCommandEncoder()
+    for (const { working, snapshot } of snapshots) {
+      encoder.copyBufferToBuffer(restore ? snapshot : working, 0, restore ? working : snapshot, 0, working.size)
+    }
+    device.queue.submit([encoder.finish()])
+  }
+  function build(renderer, volume, kernels) {
+    releaseSnapshots()
+    const movingCount = volume._triangleCount - staticCount
+    if (!movingCount) {
+      if (staticCount) renderer.compute(kernels.voxelize)
+      return
+    }
+    if (staticCount) {
+      const building = volume._createVoxelizeKernel(0, staticCount)
+      renderer.compute(building)
+      building.dispose()
+    }
+    const device = renderer.backend.device
+    for (const attribute of [volume._occupancyAttribute, volume._triangleIdAttribute]) {
+      const working = renderer.backend.get(attribute).buffer
+      const snapshot = device.createBuffer({ size: working.size, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
+      snapshots.push({ working, snapshot })
+    }
+    copyOccupancy(device, false)
+    dynamicKernel = volume._createVoxelizeKernel(staticCount, movingCount)
+    renderer.compute(dynamicKernel)
+  }
+  function update(renderer, volume) {
+    const buffer = volume._triangleAttribute
+    if (!buffer) return false
+    let changed = false
+    for (const part of parts) {
+      if (!part.vertices?.length || part.previous.equals(part.display.matrixWorld)) continue
+      const matrix = part.previous.copy(part.display.matrixWorld)
+      let offset = part.offset
+      for (let j = 0; j < part.vertices.length; offset += TRIANGLE_STRIDE) {
+        for (let k = 0; k < 3; k++, j += 3) point.fromArray(part.vertices, j).applyMatrix4(matrix).toArray(buffer.array, offset + k * 4)
+      }
+      buffer.addUpdateRange(part.offset, offset - part.offset)
+      changed = true
+    }
+    if (changed) {
+      buffer.needsUpdate = true
+      const kernels = volume._getKernels()
+      copyOccupancy(renderer.backend.device, true)
+      renderer.compute(dynamicKernel)
+      renderer.compute(kernels.resolve)
+      for (const kernel of kernels.opacityMips) renderer.compute(kernel)
+      volume.lightingNeedsUpdate = true
+    }
+    return changed
+  }
+  async function readArchitecture(renderer, volume) {
+    if (!snapshots.length) return new Uint32Array(await renderer.getArrayBufferAsync(volume._occupancyAttribute))
+    const { device } = renderer.backend, source = snapshots[0].snapshot
+    const staging = device.createBuffer({ size: source.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    try {
+      const encoder = device.createCommandEncoder()
+      encoder.copyBufferToBuffer(source,0,staging,0,source.size)
+      device.queue.submit([encoder.finish()])
+      await staging.mapAsync(GPUMapMode.READ)
+      return new Uint32Array(staging.getMappedRange().slice(0))
+    } finally { staging.destroy() }
+  }
+  return { add, collect, build, update, readArchitecture, dispose() { releaseSnapshots(); box.dispose() } }
+}

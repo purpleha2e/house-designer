@@ -1,16 +1,23 @@
-import { useContext, useEffect, useRef } from 'react'
+import { useContext, useEffect, useRef, type RefObject } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import { Vector3 } from 'three'
 import { applyCameraLook } from '../cameraLook'
-import { getViewerMovement, VIEWER_HEAD_HEIGHT, type ViewerNavigationMode } from './viewerNavigation'
+import { getViewerMovement, type ViewerNavigationMode } from './viewerNavigation'
 import { CameraInputTiming, markViewportNavigation } from '../viewportScheduling'
-import { ViewerTouchContext } from './viewerTouchInput'
+import { ViewerTouchContext, type createViewerTouchInput } from './viewerTouchInput'
 
-export function ViewerCameraControls({ mode, floorElevation, enabled }: {
-  mode: ViewerNavigationMode; floorElevation: number; enabled: boolean
+export function ViewerCameraControls({ mode, headHeight, enabled, touchInput, editorTransforming, walkSpeed = 2.4 }: {
+  mode: ViewerNavigationMode
+  headHeight: number
+  enabled: boolean
+  touchInput?: ReturnType<typeof createViewerTouchInput>
+  editorTransforming?: RefObject<boolean>
+  walkSpeed?: number
 }) {
   const { camera, gl } = useThree()
-  const touch = useContext(ViewerTouchContext)
+  const viewerTouch = useContext(ViewerTouchContext)
+  const touch = touchInput ?? viewerTouch
+  const touchOnly = editorTransforming !== undefined
   const keys = useRef(new Set<string>())
   const inputTiming = useRef(new CameraInputTiming())
   const resyncLook = useRef(false)
@@ -19,15 +26,16 @@ export function ViewerCameraControls({ mode, floorElevation, enabled }: {
 
   useEffect(() => {
     const canvas = gl.domElement
-    let drag: { id: number; x: number; y: number } | null = null
+    let drag: { id: number; x: number; y: number; looking: boolean } | null = null
     const clear = () => {
       keys.current.clear()
-      if (drag && canvas.hasPointerCapture(drag.id)) canvas.releasePointerCapture(drag.id)
+      if (!touchOnly && drag && canvas.hasPointerCapture(drag.id)) canvas.releasePointerCapture(drag.id)
       drag = null
     }
     if (!enabled) { clear(); return }
     const down = (event: PointerEvent) => {
-      if (drag || gl.xr.isPresenting || event.button !== 0) return
+      if (drag || gl.xr.isPresenting || event.button !== 0 || editorTransforming?.current ||
+        (touchOnly && event.pointerType !== 'touch')) return
       // A slow phone frame must not discard the start of a finger gesture.
       // Starting a drag only records its position; it cannot catch up movement.
       if (event.pointerType !== 'touch' && !inputTiming.current.accepts(event.timeStamp)) return
@@ -35,12 +43,20 @@ export function ViewerCameraControls({ mode, floorElevation, enabled }: {
       if (event.pointerType === 'touch' && event.clientX < box.left + box.width / 2) return
       markViewportNavigation()
       if (event.pointerType !== 'touch') canvas.focus({ preventScroll: true })
-      drag = { id: event.pointerId, x: event.clientX, y: event.clientY }
-      canvas.setPointerCapture(event.pointerId)
-      event.preventDefault()
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, looking: !touchOnly }
+      if (!touchOnly) {
+        canvas.setPointerCapture(event.pointerId)
+        event.preventDefault()
+      }
     }
     const move = (event: PointerEvent) => {
       if (!drag || drag.id !== event.pointerId) return
+      if (editorTransforming?.current) { drag = null; return }
+      if (!drag.looking) {
+        // A tap on the 3D editor must still be available for selection.
+        if (Math.max(Math.abs(event.clientX - drag.x), Math.abs(event.clientY - drag.y)) <= 3) return
+        drag.looking = true
+      }
       const stale = event.pointerType === 'touch'
         ? performance.now() - event.timeStamp > 150
         : resyncLook.current || !inputTiming.current.accepts(event.timeStamp)
@@ -57,7 +73,7 @@ export function ViewerCameraControls({ mode, floorElevation, enabled }: {
     const up = (event: PointerEvent) => {
       if (!drag || drag.id !== event.pointerId) return
       const id = drag.id; drag = null
-      if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id)
+      if (!touchOnly && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id)
     }
     const keyboard = (event: KeyboardEvent, pressed: boolean) => {
       if (pressed && !inputTiming.current.accepts(event.timeStamp)) return
@@ -76,8 +92,10 @@ export function ViewerCameraControls({ mode, floorElevation, enabled }: {
     canvas.addEventListener('pointerup', up)
     canvas.addEventListener('pointercancel', up)
     canvas.addEventListener('lostpointercapture', up)
-    document.addEventListener('keydown', keyDown)
-    document.addEventListener('keyup', keyUp)
+    if (!touchOnly) {
+      document.addEventListener('keydown', keyDown)
+      document.addEventListener('keyup', keyUp)
+    }
     document.addEventListener('visibilitychange', visibility)
     window.addEventListener('blur', clear)
     return () => {
@@ -92,23 +110,25 @@ export function ViewerCameraControls({ mode, floorElevation, enabled }: {
       document.removeEventListener('visibilitychange', visibility)
       window.removeEventListener('blur', clear)
     }
-  }, [camera, enabled, gl, mode])
+  }, [camera, editorTransforming, enabled, gl, mode, touchOnly])
 
   useFrame(({ camera: frameCamera }, delta) => {
     const timedDelta = inputTiming.current.frame(delta)
     // Thumb input is current held state, not a queued motion event. Keep it
     // usable below 10 FPS while limiting each step and skipping long pauses.
-    const movementDelta = touch && (touch.get().x || touch.get().y) && delta > 0 && delta < .5
+    const held = touch?.get()
+    const thumbHeld = Boolean(held?.x || held?.y)
+    const movementDelta = thumbHeld && delta > 0 && delta < .5
       ? Math.min(delta, .05) : timedDelta
     if (inputTiming.current.didStall) resyncLook.current = true
-    if (!enabled || gl.xr.isPresenting || document.hidden) return
-    if (keys.current.size || touch?.get().x || touch?.get().y) markViewportNavigation()
+    if (!enabled || gl.xr.isPresenting || document.hidden || editorTransforming?.current || (touchOnly && !thumbHeld)) return
+    if (keys.current.size || thumbHeld) markViewportNavigation()
     frameCamera.getWorldDirection(forward.current)
     right.current.setFromMatrixColumn(frameCamera.matrixWorld, 0)
-    const movement = getViewerMovement(mode, keys.current, forward.current.toArray(), right.current.toArray(), touch?.get())
-    const speed = (keys.current.has('ShiftLeft') || keys.current.has('ShiftRight')) ? 6 : 2.4
+    const movement = getViewerMovement(mode, keys.current, forward.current.toArray(), right.current.toArray(), held)
+    const speed = (keys.current.has('ShiftLeft') || keys.current.has('ShiftRight')) ? 6 : walkSpeed
     frameCamera.position.addScaledVector(forward.current.set(...movement as [number, number, number]), speed * movementDelta)
-    if (mode === 'walk') frameCamera.position.y = floorElevation + VIEWER_HEAD_HEIGHT
+    if (mode === 'walk') frameCamera.position.y = headHeight
   }, -1)
   return null
 }

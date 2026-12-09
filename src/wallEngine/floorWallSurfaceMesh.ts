@@ -633,6 +633,9 @@ export function buildFloorWallSurfaceFaces({
 
   if (useWallBodyPerimeterMesh) {
     const smallestRoomsFirst = [...rooms].sort((a, b) => a.area - b.area)
+    const roomFacesBySide = new Map<string, WallMeshFace[]>()
+    const mitredTips: WallMeshFace[] = []
+    const sideKey = (face: WallMeshFace) => `${face.wallId}:${face.pickSource.side}`
     for (const face of structuralFaces) {
       if (face.kind !== 'side' || face.lightingReceiverPlane || face.materialSource.role === 'cap' ||
           typeof face.pickSource.side !== 'number') continue
@@ -646,7 +649,30 @@ export function buildFloorWallSurfaceFaces({
         sample.x += position[0] / face.vertices.length
         sample.y += position[2] / face.vertices.length
       }
-      face.maskRoomSignature = smallestRoomsFirst.find(room => pointIsInsideRoomPolygon(sample, room.polygon))?.signature
+      const room = smallestRoomsFirst.find(room => pointIsInsideRoomPolygon(sample, room.polygon))
+      if (room) {
+        face.maskRoomSignature = room.signature
+        const key = sideKey(face)
+        const neighbours = roomFacesBySide.get(key) ?? []
+        neighbours.push(face)
+        roomFacesBySide.set(key, neighbours)
+      } else {
+        const along = getDistanceAlongWall(wall, sample)
+        if (along < 0 || along > distance(wall.start, wall.end)) mitredTips.push(face)
+      }
+    }
+    // The room polygon simplifies corners, so an otherwise coplanar mitred
+    // tip can miss the room test. Let it continue the same wall face's mask.
+    for (const tip of mitredTips) {
+      const interval = getWallFaceHorizontalInterval(tip, wallsById)
+      const roomsAtJoin = new Set<string | undefined>()
+      for (const neighbour of roomFacesBySide.get(sideKey(tip)) ?? []) {
+        const side = getWallFaceHorizontalInterval(neighbour, wallsById)
+        if (Math.abs(side.start - interval.end) < 0.001 || Math.abs(side.end - interval.start) < 0.001) {
+          roomsAtJoin.add(neighbour.maskRoomSignature)
+        }
+      }
+      if (roomsAtJoin.size === 1) tip.maskRoomSignature = roomsAtJoin.values().next().value
     }
     return structuralFaces
   }

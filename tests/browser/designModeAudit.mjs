@@ -70,8 +70,8 @@ async function loadProject(){
     window.stopDesignStartup=watchEditorLoad(pose)
   },{project,fixture,pose})
   await b.evaluate("document.querySelector('[aria-label=\"Project menu\"]').click()")
-  await b.wait("[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Load')")
-  await b.evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='Load').click()")
+  await b.wait("[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Open from device...')")
+  await b.evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='Open from device...').click()")
   await b.wait(`(()=>{const discard=[...document.querySelectorAll('dialog button')].find(e=>/discard changes and open/i.test(e.textContent));discard?.click();return Math.abs((perfScene()?.camera?.position.z??Infinity)-${pose.position[2]})<.2})()`,180000)
   console.log(fixture,'project loaded')
 }

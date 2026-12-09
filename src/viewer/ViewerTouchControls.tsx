@@ -1,5 +1,6 @@
-import { useEffect, useRef, type PointerEvent } from 'react'
+import { useCallback, useEffect, useRef, type PointerEvent } from 'react'
 import type { createViewerTouchInput } from './viewerTouchInput'
+import './ViewerTouchControls.css'
 
 /** DOM-only input: moving a thumb never rebuilds the house or updates React state. */
 export function ViewerTouchControls({ input, resetKey, suspended }: {
@@ -8,30 +9,25 @@ export function ViewerTouchControls({ input, resetKey, suspended }: {
   const pad = useRef<HTMLButtonElement>(null)
   const thumb = useRef<HTMLSpanElement>(null)
   const pointer = useRef<number | null>(null)
-  const reset = () => {
+  const reset = useCallback(() => {
     const id = pointer.current
     pointer.current = null
     input.clear()
     if (thumb.current) thumb.current.style.transform = 'translate(0px, 0px)'
     if (id !== null && pad.current?.hasPointerCapture(id)) pad.current.releasePointerCapture(id)
-  }
+  }, [input])
   useEffect(() => {
-    const clear = () => {
-      pointer.current = null
-      input.clear()
-      if (thumb.current) thumb.current.style.transform = 'translate(0px, 0px)'
-    }
-    clear()
-    window.addEventListener('blur', clear)
-    window.addEventListener('resize', clear)
-    document.addEventListener('visibilitychange', clear)
+    reset()
+    window.addEventListener('blur', reset)
+    window.addEventListener('resize', reset)
+    document.addEventListener('visibilitychange', reset)
     return () => {
-      clear()
-      window.removeEventListener('blur', clear)
-      window.removeEventListener('resize', clear)
-      document.removeEventListener('visibilitychange', clear)
+      reset()
+      window.removeEventListener('blur', reset)
+      window.removeEventListener('resize', reset)
+      document.removeEventListener('visibilitychange', reset)
     }
-  }, [input, resetKey, suspended])
+  }, [reset, resetKey, suspended])
   const move = (event: PointerEvent<HTMLButtonElement>) => {
     if (suspended || pointer.current !== event.pointerId) return
     event.preventDefault()

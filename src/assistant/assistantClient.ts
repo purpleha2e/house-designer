@@ -3,6 +3,8 @@ import { asRecord } from './intent.ts'
 import type { AgentEvent, AgentProgress, AgentRequest, AgentReply, AgentReport } from './architecturalTools.ts'
 import { abortable } from './abortable.ts'
 import { isFloorPlanTrace, type FloorPlanReference, type FloorPlanTrace } from './floorPlanTrace.ts'
+import { kitchenAiEndpoint, kitchenAiInputBytes, kitchenAiRequestIssue, kitchenReviewEndpoint, kitchenReviewInputBytes, validKitchenAiResult,
+  validKitchenReviewResult, type KitchenAiRequest, type KitchenReviewRequest } from './kitchenAi.ts'
 
 const endpoint = '/api/workspace/assistant/agent'
 const workspaceIdleMilliseconds = 25_000
@@ -14,6 +16,46 @@ export async function availableAgentModes(signal: AbortSignal) {
     const modes = response.ok ? asRecord(await response.json()) : null
     return { demo: modes?.demo === true, live: modes?.live === true }
   } catch { return { demo: false, live: false } }
+}
+
+export async function requestKitchenLayout(input: KitchenAiRequest, signal: AbortSignal) {
+  const choices = [...input.choices]
+  let body = JSON.stringify({ ...input, choices })
+  const encoder = new TextEncoder()
+  const requiredChoices = input.walls?.length ? 0 : 1
+  while (encoder.encode(body).length > kitchenAiInputBytes && choices.length > requiredChoices) {
+    choices.pop()
+    body = JSON.stringify({ ...input, choices })
+  }
+  if (encoder.encode(body).length > kitchenAiInputBytes) throw new Error('The selected area is too detailed for one kitchen request. Use a smaller room or zone.')
+  const issue = kitchenAiRequestIssue({ ...input, choices })
+  if (issue) throw new Error(issue)
+  const result = await requestKitchen(kitchenAiEndpoint, body, signal)
+  if (!validKitchenAiResult(result, choices, input.walls)) throw new Error('The workspace server could not return an OpenAI kitchen design.')
+  return result
+}
+
+export async function requestKitchenReview(input: KitchenReviewRequest, signal: AbortSignal) {
+  const body = JSON.stringify(input)
+  if (new TextEncoder().encode(body).length > kitchenReviewInputBytes) throw new Error('The kitchen image is too large to review.')
+  const result = await requestKitchen(kitchenReviewEndpoint, body, signal)
+  if (!validKitchenReviewResult(result)) throw new Error('The workspace server could not return an OpenAI kitchen review.')
+  return result
+}
+
+async function requestKitchen(path: string, body: string, signal: AbortSignal): Promise<unknown> {
+  signal = AbortSignal.any([signal, AbortSignal.timeout(65_000)])
+  const response = await fetch(path, {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json', 'X-House-Designer-Client': 'editor' },
+    body,
+  })
+  const result: unknown = await response.json().catch(() => null)
+  signal.throwIfAborted()
+  if (!response.ok) {
+    const error = asRecord(result)?.error
+    throw new Error(typeof error === 'string' ? error : 'The workspace server could not complete this kitchen request.')
+  }
+  return result
 }
 
 export async function requestFloorPlanTrace(image: string, signal: AbortSignal, reference?: FloorPlanReference): Promise<FloorPlanTrace> {

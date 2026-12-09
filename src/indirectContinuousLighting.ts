@@ -14,10 +14,11 @@ export function indirectLightingStructureKey(revision: string) {
   try {
     const state = JSON.parse(revision)
     if (!Array.isArray(state.floors)) return revision
-    const lampUniforms = new Set(['lightEnabled', 'lightPower', 'lightColor', 'lightDistance', 'lightFalloff', 'lightSpread'])
+    const lampUniforms = new Set(['lightEnabled', 'lightPower', 'lightColor', 'lightDistance', 'lightFalloff', 'lightSpread', 'lightDiameter'])
     return JSON.stringify({ ...state, lightDirection: undefined,
       floors: state.floors.map((floor: { models?: Record<string, unknown>[] }) => ({ ...floor,
-        models: floor.models?.map(model => Object.fromEntries(Object.entries(model).filter(([key]) => !lampUniforms.has(key)))) })) })
+        models: floor.models?.map(model => Object.fromEntries(Object.entries(model).filter(([key]) => !lampUniforms.has(key)))) })) },
+    (key, value) => key === 'labelPosition' ? undefined : value)
   } catch { return revision }
 }
 

@@ -38,7 +38,7 @@ const selectHardwareMaterial = async (label, id = localHandleMaterial.id) => {
 const loadProject = async data => {
   await evaluate(`window.doorProjectFixture = ${JSON.stringify(data)}`)
   await clickAria('Project menu')
-  await click('Load')
+  await click('Open from device...')
 }
 try {
   await call('Page.navigate', { url: `http://127.0.0.1:${process.argv[2] ?? 5180}/tests/browser/roofCreatePreviewRegression.html?basic-scene&pbr-materials` })
@@ -50,6 +50,7 @@ try {
   const addObject = 'document.querySelector(\'[aria-label="Add object"]\')'
   await wait(`!!${addObject}`, 60000)
   await evaluate(`${addObject}.click()`)
+  await click('Object browser')
   const library = "document.querySelector('.model-selector-library-row select')"
   await wait(`${library}?.value === 'public'`)
   assert.equal(await evaluate("!!document.querySelector('.model-option[draggable=true], .model-option-remove, [data-drop-folder]')"), false)
@@ -70,6 +71,7 @@ try {
   await wait(`!!${buildHere}?.offsetWidth`)
   await clickAria('Close model selector')
   await clickAria('Add object')
+  await click('Object browser')
   await wait(`!!${buildHere}?.offsetWidth`)
   assert.deepEqual(await evaluate(`Array.from(${buildHere}.options, option => option.value).filter(Boolean)`),
     ['stairs', 'picture-frame', 'kitchen-unit', 'windows', 'doors', 'garage-door'])
@@ -189,7 +191,9 @@ try {
   const removeButton = `${workshop}.querySelector('.model-option-remove')`
   await wait(`!!${removeButton}?.offsetWidth`)
   await evaluate(`${removeButton}.click()`)
-  await click('Confirm removal')
+  await wait("document.querySelector('dialog.editor-dialog[open] h2')?.textContent.startsWith('Remove ')")
+  assert.equal(await evaluate("document.activeElement.textContent"), 'Cancel')
+  await click('Remove from My objects')
   await wait("document.querySelector('.object-browser-move-status').textContent.endsWith(' from My objects.')")
   await evaluate("document.querySelector('.object-browser-scope input').click()")
   await click('Restore')

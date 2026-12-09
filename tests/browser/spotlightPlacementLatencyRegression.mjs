@@ -20,8 +20,8 @@ try {
   await b.call('Page.navigate', { url: `http://localhost:${process.argv[2] ?? 4173}/` })
   await b.wait(`!!document.querySelector('[aria-label="Project menu"]')`)
   await b.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
-  await b.wait(`!![...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()==='Load')`)
-  await b.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()==='Load').click()`)
+  await b.wait(`!![...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()==='Open from device...')`)
+  await b.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()==='Open from device...').click()`)
   await b.wait(`propsMatching(p=>p?.onSelectSurface&&p.floors)?.floors[0]?.id===${JSON.stringify(project.floors[0].id)}`)
   await b.wait(`lightState()?.scene.userData.progressiveStartup?.phase==='full'&&!lightState().scene.userData.shaderWarmupPending`, 180000)
   // Exercise actual shadowed illumination, not just a light object's power.

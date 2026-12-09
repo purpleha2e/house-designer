@@ -12,6 +12,9 @@ import { squareTJunction } from '../wallEngine/straightTJunction'
 import { DoorPlanSymbol } from './DoorPlanSymbol'
 import { getDoorHingeSide, normalizeDoorAngles } from '../doorDesign'
 import type { DesignProposal } from '../assistant/proposal'
+import type { KitchenAreaOverlay, KitchenZoneSketch } from '../assistant/kitchenLayout'
+import type { Bounds } from '../assistant/planGeometry'
+import { kitchenZoneAtWall } from '../assistant/kitchenLayout'
 import { getDoorLeafCount, isPlanDoor } from '../doorPlan'
 import { useToolbarMenu } from './useToolbarMenu'
 /* eslint-disable react-hooks/set-state-in-effect */
@@ -88,6 +91,7 @@ import {
   doorPlacementFits,
   getCeilingMountArea,
   getDoorDragMount,
+  getPlanSurfacePlacementHeight,
   getWallMountedObjectDisplayPoint,
   fitWallMountedObject,
   getWallMountedObjectPlacement,
@@ -176,6 +180,8 @@ type FloorplanCanvasProps = {
   projectMenu?: (onClose: () => void) => ReactNode
   editControls?: ReactNode
   assistantPanel?: ReactNode
+  kitchenZones?: KitchenZoneSketch & { onAddBox: (box: Bounds) => void }
+  kitchenArea?: KitchenAreaOverlay
   assistantPreview?: { proposal: DesignProposal; previewFloors: FloorLevel[];
     modelDefinitions?: ModelDefinition[];
     overlays?: Record<string, Pick<DesignProposal, 'operations' | 'rooms' | 'preserved'>>; stair?: {
@@ -225,6 +231,8 @@ type FloorplanCanvasProps = {
   onSelectModel: (modelId: string | null, additive?: boolean) => void
   onSelectRoof: (roofId: string | null) => void
   onSelectRoom: (roomSignature: string | null) => void
+  onMoveRoomLabel?: (floorId: string, roomSignature: string, position: Point) => void
+  onRenameRoomLabel?: (floorId: string, roomSignature: string) => void
   onSelectWall: (wallId: string | null, additive?: boolean) => void
   onRoofPlacementPreviewChange: (preview: RoofPlacementPreview | null) => void
   onPlaceModel: (placement: ModelPlacement) => void
@@ -3298,6 +3306,184 @@ function applyAlignmentGuide(point: Point, guide: AlignmentGuide | null): Point 
   return guide?.projection ?? point
 }
 
+function KitchenZoneLayer({ zones, view, room, zoom }: {
+  zones: NonNullable<FloorplanCanvasProps['kitchenZones']>
+  view: { left: number; top: number; right: number; bottom: number }
+  room: Point[] | undefined
+  zoom: number
+}) {
+  const start = useRef<{ point: Point; pointerId: number } | null>(null)
+  const [draft, setDraft] = useState<Bounds | null>(null)
+  const [suggestion, setSuggestion] = useState<Bounds | undefined>()
+  const position = (event: KonvaEventObject<PointerEvent>) => {
+    const point = event.target.getStage()?.getRelativePointerPosition()
+    return point ? toPlanPoint(point) : null
+  }
+  const dragBox = (event: KonvaEventObject<PointerEvent>) => {
+    if (start.current?.pointerId !== event.evt.pointerId) return null
+    const end = position(event)
+    const point = start.current.point
+    return end && { minX: Math.min(point.x, end.x), minY: Math.min(point.y, end.y),
+      maxX: Math.max(point.x, end.x), maxY: Math.max(point.y, end.y) }
+  }
+  function cancel() {
+    start.current = null
+    setDraft(null)
+    setSuggestion(undefined)
+  }
+  const snapToWall = (point: Point | null) => room && point
+    ? kitchenZoneAtWall(room, point, clamp(18 / (METERS_TO_PIXELS * zoom), .18, .38)) : undefined
+  const isClick = (box: Bounds) => Math.max(box.maxX - box.minX, box.maxY - box.minY) * METERS_TO_PIXELS * zoom <= 5
+  return <Layer name="kitchen-cabinet-zones" listening={zones.drawing}>
+    {zones.drawing && <Rect name="kitchen-zone-drawing-surface" x={view.left} y={view.top}
+      width={view.right - view.left} height={view.bottom - view.top} fill="transparent"
+      onPointerDown={event => {
+        if (event.evt.button !== 0) return
+        event.cancelBubble = true
+        const point = position(event)
+        if (point) {
+          start.current = { point, pointerId: event.evt.pointerId }
+          setSuggestion(undefined)
+        }
+      }}
+      onPointerMove={event => {
+        const box = dragBox(event)
+        if (box) { event.cancelBubble = true; setDraft(isClick(box) ? null : box) }
+        else if (!start.current) setSuggestion(snapToWall(position(event)))
+      }}
+      onPointerUp={event => {
+        const box = dragBox(event)
+        if (!box) return
+        event.cancelBubble = true
+        cancel()
+        const picked = isClick(box) ? snapToWall(position(event)) : box
+        if (picked && picked.maxX - picked.minX >= .1 && picked.maxY - picked.minY >= .1) zones.onAddBox(picked)
+      }}
+      onPointerLeave={cancel} onPointerCancel={cancel} />}
+    {(draft ? [...zones.boxes, draft] : zones.boxes).map((box, index) => <Rect key={index} name="kitchen-cabinet-zone" listening={false}
+      x={box.minX * METERS_TO_PIXELS} y={box.minY * METERS_TO_PIXELS}
+      width={(box.maxX - box.minX) * METERS_TO_PIXELS} height={(box.maxY - box.minY) * METERS_TO_PIXELS}
+      fill="#05966918" stroke="#047857" strokeWidth={2} strokeScaleEnabled={false} dash={[6, 4]} />)}
+    {suggestion && <Rect name="kitchen-zone-suggestion" listening={false}
+      x={suggestion.minX * METERS_TO_PIXELS} y={suggestion.minY * METERS_TO_PIXELS}
+      width={(suggestion.maxX - suggestion.minX) * METERS_TO_PIXELS} height={(suggestion.maxY - suggestion.minY) * METERS_TO_PIXELS}
+      fill="#05966928" stroke="#059669" strokeWidth={1.5} strokeScaleEnabled={false} dash={[4, 4]} />}
+  </Layer>
+}
+
+function KitchenAreaMarks({ area, view }: { area: KitchenAreaOverlay;
+  view: { left: number; top: number; right: number; bottom: number } }) {
+  const marks = useRef<Konva.Group>(null)
+  const [hoveredRun, setHoveredRun] = useState<number | null>(null)
+  const { active, marking, regions, onToggleRun } = area
+  useLayoutEffect(() => {
+    const stage = marks.current?.getStage()
+    if (!active || !marking || !stage) return
+    const content = stage.getContent()
+    const host = stage.container().parentElement
+    let press: { pointerId: number; index: number } | null = null
+
+    // Resolve against the current plan transform. The visible stroke and Konva's
+    // hit canvas can represent different frames during a pan or zoom.
+    const runAt = (event: PointerEvent) => {
+      if (stage.isDragging() || host?.classList.contains('panning')) return
+      stage.setPointersPositions(event)
+      const screen = stage.getPointerPosition()
+      if (!screen || screen.x < 0 || screen.y < 0 || screen.x >= stage.width() || screen.y >= stage.height()) return
+      const point = stage.getRelativePointerPosition()
+      if (!point) return
+      const { x, y } = toPlanPoint(point)
+      const contains = ({ box }: (typeof regions)[number], pad: number) =>
+        x >= box.minX - pad && x <= box.maxX + pad && y >= box.minY - pad && y <= box.maxY + pad
+      return (regions.find(region => contains(region, 0)) ??
+        regions.find(region => contains(region, 2 / (METERS_TO_PIXELS * stage.scaleX()))))?.index
+    }
+    const showHover = (index: number | undefined) => {
+      setHoveredRun(index ?? null)
+      content.classList.toggle('kitchen-area-hover', index !== undefined)
+    }
+    const pointerMove = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch') showHover(runAt(event))
+    }
+    const pointerLeave = () => showHover(undefined)
+    const pointerDown = (event: PointerEvent) => {
+      if (event.button !== 0 || !event.isPrimary || press) return
+      const index = runAt(event)
+      if (index === undefined) return
+      press = { pointerId: event.pointerId, index }
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      content.setPointerCapture(event.pointerId)
+    }
+    const stopDragStart = (event: Event) => {
+      if (press) event.stopImmediatePropagation()
+    }
+    const pointerUp = (event: PointerEvent) => {
+      if (press?.pointerId !== event.pointerId) return
+      const { index } = press
+      press = null
+      event.stopImmediatePropagation()
+      const target = content.contains(document.elementFromPoint(event.clientX, event.clientY)) ? runAt(event) : undefined
+      if (target === index) onToggleRun(index)
+      showHover(event.pointerType === 'touch' ? undefined : target)
+    }
+    const cancelPress = (event: PointerEvent) => {
+      if (press?.pointerId !== event.pointerId) return
+      press = null
+      pointerLeave()
+    }
+    const listeners = new AbortController()
+    const options = { capture: true, signal: listeners.signal }
+    content.addEventListener('pointerdown', pointerDown, options)
+    content.addEventListener('pointermove', pointerMove, options)
+    content.addEventListener('pointerleave', pointerLeave, options)
+    content.addEventListener('pointerup', pointerUp, options)
+    content.addEventListener('pointercancel', cancelPress, options)
+    content.addEventListener('lostpointercapture', cancelPress, options)
+    content.addEventListener('mousedown', stopDragStart, options)
+    content.addEventListener('touchstart', stopDragStart, options)
+    return () => {
+      listeners.abort()
+      if (press && content.hasPointerCapture(press.pointerId)) content.releasePointerCapture(press.pointerId)
+      content.classList.remove('kitchen-area-hover')
+    }
+  }, [active, marking, regions, onToggleRun])
+
+  const stopPrimaryPress = (event: KonvaEventObject<MouseEvent | TouchEvent>) => {
+    // Konva starts a stage drag from mouse and touch events, separately from pointer events.
+    if (!('button' in event.evt) || event.evt.button === 0) event.cancelBubble = true
+  }
+  const pick = (event: KonvaEventObject<PointerEvent>, action: () => void) => {
+    if (event.evt.button !== 0) return
+    event.cancelBubble = true
+    action()
+  }
+  const margin = Math.max(view.right - view.left, view.bottom - view.top)
+  return <Group ref={marks} name="kitchen-area-picker" listening={active && !marking}
+    onPointerDown={stopPrimaryPress} onMouseDown={stopPrimaryPress} onTouchStart={stopPrimaryPress}>
+    {marking && <Rect name="kitchen-area-dim" listening={false} fill="#f8fafc66"
+      x={view.left - margin} y={view.top - margin}
+      width={view.right - view.left + 2 * margin} height={view.bottom - view.top + 2 * margin} />}
+    {area.active && !area.marking && area.rooms.filter(room => room.id !== area.roomId).map(room =>
+      <Line key={room.id} name="kitchen-area-room" points={room.outline.flatMap(point => {
+        const canvas = toCanvasPoint(point)
+        return [canvas.x, canvas.y]
+      })} closed fill="transparent" onPointerClick={event => pick(event, () => area.onSelectRoom(room.id))} />)}
+    {area.regions.map(({ index, box }) => {
+      const selected = !area.active || area.selectedRuns.includes(index)
+      const hovered = hoveredRun === index
+      return <Rect key={`${index}-${box.minX}-${box.minY}`}
+        name={selected ? 'kitchen-area-selected' : 'kitchen-area-run'}
+        x={box.minX * METERS_TO_PIXELS} y={box.minY * METERS_TO_PIXELS}
+        width={(box.maxX - box.minX) * METERS_TO_PIXELS} height={(box.maxY - box.minY) * METERS_TO_PIXELS}
+        fill={selected ? '#05966966' : hovered ? '#3b82f61a' : 'transparent'}
+        stroke={marking ? selected ? '#047857' : hovered ? '#2563eb' : '#475569' : undefined}
+        strokeWidth={selected || hovered ? 2 : 1.5} strokeScaleEnabled={false}
+        lineCap="round" dash={selected || hovered ? undefined : [1, 4]} />
+    })}
+  </Group>
+}
+
 function AssistantPlanOverlay({ proposal, floor, scale, originalWalls, stair, modelDefinitions }: {
   proposal: DesignProposal; floor: FloorLevel; scale: number; originalWalls: Wall[]; stair?: ModelDefinition; modelDefinitions?: ModelDefinition[]
 }) {
@@ -3310,6 +3496,21 @@ function AssistantPlanOverlay({ proposal, floor, scale, originalWalls, stair, mo
   const topology = useMemo(() => buildWallTopology(floor.walls, { detectRooms: extension, floorFootprints: floor.floorFootprints }), [floor.walls, floor.floorFootprints, extension])
   const models = new Map(floor.models.map(model => [model.id, model]))
   const draftDefinitions = new Map(modelDefinitions?.map(definition => [definition.id, definition]))
+  if (proposal.method === 'kitchen-layout') return <Layer listening={false} name="assistant-kitchen-preview">
+    {floor.models.flatMap(model => {
+      const definition = draftDefinitions.get(model.modelId)
+      if (!definition) return []
+      const attachment = model.wallAttachment
+      const wall = attachment && floor.walls.find(item => item.id === attachment.wallId)
+      const rear = toCanvasPoint(wall && attachment ? getWallMountedObjectDisplayPoint(wall, attachment, 0) : model.position)
+      const width = definition.width * METERS_TO_PIXELS
+      const depth = definition.depth * METERS_TO_PIXELS
+      return [<Rect key={model.id} name="assistant-kitchen-cabinet" x={rear.x} y={rear.y} offsetX={width / 2}
+        width={width} height={depth} rotation={model.rotation * 180 / Math.PI}
+        fill={attachment ? '#dbeafe88' : '#81b8ec99'}
+        stroke="#225da7" strokeWidth={1.5} strokeScaleEnabled={false} dash={attachment ? [4, 3] : undefined} />]
+    })}
+  </Layer>
   const partitions = new Set(proposal.operations.flatMap(operation => operation.type === 'create-partition' ? [operation.id]
     : operation.type === 'move-partition' ? [operation.wallId] : []))
   const removedWalls = new Set(proposal.operations.flatMap(operation =>
@@ -3400,6 +3601,8 @@ export function FloorplanCanvas({
   editControls,
   assistantPanel,
   assistantPreview,
+  kitchenZones,
+  kitchenArea,
   onGroundImageChange,
   showImages = true,
   onShowImagesChange,
@@ -3441,6 +3644,8 @@ export function FloorplanCanvas({
   onSelectModel,
   onSelectRoof,
   onSelectRoom,
+  onMoveRoomLabel,
+  onRenameRoomLabel,
   onSelectWall,
   onRoofPlacementPreviewChange,
   onPlaceModel,
@@ -3480,7 +3685,7 @@ export function FloorplanCanvas({
       assistantPreview.previewFloors.some(preview => preview.id === floor.id)) : []
   const proposedStairOpening = !isRoofMode && !groundImageEditing && assistantPreview?.stair?.upperFloorId === activeFloor.id
     ? assistantPreview.stair.openings : []
-  const existingPlanOpacity = showingRoofs ? 0.28 : planPreview ? 0.18 : 1
+  const existingPlanOpacity = showingRoofs ? 0.28 : planPreview && planPreview.proposal.method !== 'kitchen-layout' ? 0.18 : 1
   const walls = activeFloor.walls
   const roofs = activeFloor.roofs ?? []
   const referenceFloors = useMemo(
@@ -3539,14 +3744,14 @@ export function FloorplanCanvas({
   }, [savedViewport, viewport])
   const skipNextViewportReportRef = useRef(true)
   const fittedDraftFloor = useRef<string | null>(null)
-  const fitDraft = useCallback(() => {
-    if (!planPreview?.floor.walls.length) return
+  const fitAssistantPoints = useCallback((outline: Point[]) => {
+    if (!outline.length) return
     const host = containerRef.current
     const panel = host?.parentElement?.querySelector('.design-assistant')
     const clearWidth = host && panel ? panel.getBoundingClientRect().left - host.getBoundingClientRect().left : size.width
     const width = clearWidth >= 180 ? Math.min(clearWidth, size.width) : size.width
     const height = size.height
-    const points = planPreview.floor.walls.flatMap(wall => [toCanvasPoint(wall.start), toCanvasPoint(wall.end)])
+    const points = outline.map(toCanvasPoint)
     const left = Math.min(...points.map(point => point.x)), right = Math.max(...points.map(point => point.x))
     const top = Math.min(...points.map(point => point.y)), bottom = Math.max(...points.map(point => point.y))
     const padding = 32
@@ -3554,7 +3759,25 @@ export function FloorplanCanvas({
       (width - padding * 2) / Math.max(1, right - left), (height - padding * 2) / Math.max(1, bottom - top),
     )))
     setViewport({ x: (width - (left + right) * scale) / 2, y: (height - (top + bottom) * scale) / 2, scale })
-  }, [planPreview, size])
+  }, [size])
+  const fitDraft = useCallback(() => {
+    if (planPreview) fitAssistantPoints(planPreview.floor.walls.flatMap(wall => [wall.start, wall.end]))
+  }, [fitAssistantPoints, planPreview])
+
+  const drawingKitchenZones = kitchenZones?.drawing === true
+  const kitchenZoneRoom = wallTopology.rooms.find(room => room.signature === (kitchenZones?.roomSignature ?? selectedRoomSignature)) ??
+    (wallTopology.rooms.length === 1 ? wallTopology.rooms[0] : undefined)
+  useEffect(() => {
+    if (drawingKitchenZones) fitAssistantPoints(kitchenZoneRoom?.polygon ?? walls.flatMap(wall => [wall.start, wall.end]))
+  }, [drawingKitchenZones, fitAssistantPoints, kitchenZoneRoom, walls])
+  const choosingKitchenArea = kitchenArea?.active === true
+  const markingKitchenAreas = choosingKitchenArea && kitchenArea.marking
+  const areaRooms = kitchenArea?.rooms
+  const areaRoomId = kitchenArea?.roomId
+  useEffect(() => {
+    if (choosingKitchenArea && areaRooms) fitAssistantPoints(areaRooms.find(room => room.id === areaRoomId)?.outline ??
+      areaRooms.flatMap(room => room.outline))
+  }, [areaRoomId, areaRooms, choosingKitchenArea, fitAssistantPoints])
 
   useEffect(() => {
     skipNextViewportReportRef.current = true
@@ -4829,6 +5052,10 @@ export function FloorplanCanvas({
 
   const getModelPlacementAtPoint = (point: Point | null): Omit<ModelPlacement, 'floorId'> | null => {
     if (!placementModel || !point) return null
+    if (placementModel.placement === 'any-surface') {
+      const height = getPlanSurfacePlacementHeight(point, placementModel, activeFloor.models, modelsById)
+      return height === null ? null : { position: point, height, rotation: 0 }
+    }
     if (placementModel.placement === 'ceiling-mounted') return ceilingMountFits(point, ceilingMountArea) ? { position: point, rotation: 0 } : null
     if (placementModel.placement === 'wall-mounted') {
       const mount = getWallMountedObjectPlacement(placementModel, activeFloor.walls, point)
@@ -5091,6 +5318,9 @@ export function FloorplanCanvas({
       wheelDrawFrameRef.current = null
     }
     wheelZoomRef.current = null
+    // The stage already has the live zoom transform. React can skip the
+    // identical Konva attributes, so redraw the scene and hit canvases here.
+    stageRef.current?.draw()
     setViewport({ ...pending.viewport })
   }
 
@@ -5099,10 +5329,11 @@ export function FloorplanCanvas({
 
     wheelDrawFrameRef.current = window.requestAnimationFrame(() => {
       wheelDrawFrameRef.current = null
-      // Pointer interaction pauses for only the short wheel gesture. Draw the
-      // visible canvases here and rebuild the more expensive hit canvases when
-      // the React viewport is committed.
-      stageRef.current?.getLayers().forEach((layer) => layer.drawScene())
+      const stage = stageRef.current
+      if (!stage) return
+      // The kitchen tools stay interactive during wheel zoom.
+      if (choosingKitchenArea || drawingKitchenZones) stage.draw()
+      else stage.getLayers().forEach((layer) => layer.drawScene())
     })
   }
 
@@ -5319,7 +5550,7 @@ export function FloorplanCanvas({
       : wallMeasurementEdit
         ? walls.find((wall) => wall.id === wallMeasurementEdit.wallId) ?? null
         : null
-  const measurementWall = draftWall ?? selectedWallMeasurementPreview
+  const measurementWall = markingKitchenAreas ? null : draftWall ?? selectedWallMeasurementPreview
   const startOffset = wallStartOffsetEdit
     ? parseWallStartOffset(units.inputInMetres(wallStartOffsetEdit.value), wallStartOffsetEdit.guide)
     : null
@@ -5403,7 +5634,7 @@ export function FloorplanCanvas({
   const roomMetadataBySignature = useMemo(
     () =>
       new Map(
-        (activeFloor.rooms ?? []).map((room) => [room.signature, room.name]),
+        (activeFloor.rooms ?? []).map((room) => [room.signature, room]),
       ),
     [activeFloor.rooms],
   )
@@ -5435,74 +5666,72 @@ export function FloorplanCanvas({
     return matchRoomBoundaryPolygons(wallTopology.rooms, boundaries)
   }, [activeFloor.floorFootprints, committedWallPlan, wallTopology.rooms])
 
-  const roomRegions = useMemo(
+  const roomHighlights = useMemo(
     () =>
-      renderOptions.roomAreas || renderOptions.roomHighlights
+      renderOptions.roomHighlights
         ? wallTopology.rooms.map((room, index) => {
           const boundary = roomBoundaries.get(room.signature) ?? room.polygon
           const polygonPoints = boundary.flatMap((point) => {
             const canvasPoint = toCanvasPoint(point)
             return [canvasPoint.x, canvasPoint.y]
           })
-          const center = toCanvasPoint(getRoomLabelPoint(boundary))
-          const roomName =
-            roomMetadataBySignature.get(room.signature) ?? `Room ${index + 1}`
           const isSelectedRoom = room.signature === selectedRoomSignature
           const highlightColors = getRoomHighlightColors(index)
 
-          return (
-            <Fragment key={room.signature}>
-              {renderOptions.roomHighlights ? (
-                <Line
-                  points={polygonPoints}
-                  closed
-                  fill={highlightColors.fill}
-                  stroke={
-                    isSelectedRoom
-                      ? highlightColors.selectedStroke
-                      : highlightColors.stroke
-                  }
-                  strokeWidth={isSelectedRoom ? 2 : 1}
-                  strokeScaleEnabled={false}
-                  dash={[6, 6]}
-                  listening={!isSplittingWall}
-                  onClick={event => { if (event.evt.button === 0) onSelectRoom(room.signature) }}
-                  onContextMenu={event => openContextMenu('room', room.signature, event)}
-                  onTap={() => onSelectRoom(room.signature)}
-                />
-              ) : null}
-              {renderOptions.roomAreas ? (
-                <Text
-                  x={center.x}
-                  y={center.y}
-                  width={90}
-                  offsetX={45}
-                  offsetY={8}
-                  align="center"
-                  text={`${roomName}\n${units.formatArea(room.area)}`}
-                  fill="#0369a1"
-                  fontSize={11}
-                  fontStyle="bold"
-                  listening={false}
-                />
-              ) : null}
-            </Fragment>
-          )
-          })
+          return <Line
+            key={room.signature}
+            points={polygonPoints}
+            closed
+            fill={highlightColors.fill}
+            stroke={isSelectedRoom ? highlightColors.selectedStroke : highlightColors.stroke}
+            strokeWidth={isSelectedRoom ? 2 : 1}
+            strokeScaleEnabled={false}
+            dash={[6, 6]}
+            listening={!isSplittingWall}
+            onClick={event => { if (event.evt.button === 0) onSelectRoom(room.signature) }}
+            onContextMenu={event => openContextMenu('room', room.signature, event)}
+            onTap={() => onSelectRoom(room.signature)}
+          />
+        })
         : [],
     [
       onSelectRoom,
       isSplittingWall,
       openContextMenu,
-      renderOptions.roomAreas,
       renderOptions.roomHighlights,
       roomBoundaries,
-      roomMetadataBySignature,
-      units,
       selectedRoomSignature,
       wallTopology.rooms,
     ],
   )
+  const canEditRoomLabels = !showingRoofs && !groundImageEditing && !isAddingWall && !isSplittingWall &&
+    !isMeasuring && !placementModel && !choosingKitchenArea && !kitchenZones?.drawing && !pickingMount && !planPreview
+  const roomLabels = useMemo(() => renderOptions.roomAreas && wallTopology.rooms.map((room, index) => {
+    const metadata = roomMetadataBySignature.get(room.signature)
+    const savedPosition = metadata?.labelPosition
+    const position = savedPosition && Number.isFinite(savedPosition.x) && Number.isFinite(savedPosition.y)
+      ? savedPosition : getRoomLabelPoint(roomBoundaries.get(room.signature) ?? room.polygon)
+    const center = toCanvasPoint(position)
+    const name = metadata?.name ?? `Room ${index + 1}`
+    const editable = canEditRoomLabels && !!metadata && !!(onMoveRoomLabel || onRenameRoomLabel)
+    return <Text key={room.signature} name="room-label"
+      x={center.x} y={center.y} width={90} offsetX={45} offsetY={8}
+      align="center" text={markingKitchenAreas ? name : `${name}\n${units.formatArea(room.area)}`}
+      fill="#0369a1" fontSize={11} fontStyle="bold" listening={editable} draggable={editable && !!onMoveRoomLabel}
+      onClick={event => { if (event.evt.button === 0) onSelectRoom(room.signature) }}
+      onTap={() => onSelectRoom(room.signature)}
+      onContextMenu={event => openContextMenu('room', room.signature, event)}
+      onDblClick={event => {
+        if (event.evt.button === 0) onRenameRoomLabel?.(activeFloor.id, room.signature)
+      }}
+      onDblTap={() => onRenameRoomLabel?.(activeFloor.id, room.signature)}
+      onDragStart={event => { event.cancelBubble = true }}
+      onDragEnd={event => {
+        event.cancelBubble = true
+        onMoveRoomLabel?.(activeFloor.id, room.signature, toPlanPoint(event.target.position()))
+      }} />
+  }), [activeFloor.id, canEditRoomLabels, markingKitchenAreas, onMoveRoomLabel, onRenameRoomLabel, onSelectRoom,
+    openContextMenu, renderOptions.roomAreas, roomBoundaries, roomMetadataBySignature, units, wallTopology.rooms])
   const wallOpeningMarkers = useMemo(() => renderedWalls.flatMap((renderedWall) => {
     const { wall } = renderedWall
     const wallLength = getWallLength(wall)
@@ -7251,7 +7480,7 @@ export function FloorplanCanvas({
 
       <div
         ref={containerRef}
-        className={`canvas-host${isMiddlePanning ? ' panning' : ''}${placementModel || isMeasuring || isSplittingWall ? ' placing-opening' : ''}`}
+        className={`canvas-host${isMiddlePanning ? ' panning' : ''}${placementModel || isMeasuring || isSplittingWall || kitchenZones?.drawing ? ' placing-opening' : ''}`}
       >
         {walls.length === 0 && !activeFloor.floorFootprints?.length && activeFloor.models.length === 0 &&
           !activeFloor.roofs?.length && !draftWall && !showingRoofs && !placementModel && !planPreview && (
@@ -7275,6 +7504,7 @@ export function FloorplanCanvas({
                 ? 'Hover over an up-and-over or hip roof, then click to install · Esc to cancel'
                 : placementModel.placement === 'wall-mounted' ? 'Click the side of the wall you want to use · Esc to cancel'
                 : placementModel.placement === 'ceiling-mounted' ? 'Click inside a room with a flat ceiling · Esc to cancel'
+                : placementModel.placement === 'any-surface' ? 'Click the floor or a worktop. Use 3D to place on other surfaces.'
                 : 'Hover over a wall, then click to install · Esc to cancel'}
             </span>
             <button type="button" onClick={onCancelModelPlacement}>Cancel</button>
@@ -7307,7 +7537,8 @@ export function FloorplanCanvas({
             !isDraggingModel &&
             !isDraggingRoof &&
             !isDraggingWall &&
-            !placementModel
+            !placementModel &&
+            !kitchenZones?.drawing
           }
           onPointerDown={handlePointerDown}
           onContextMenu={event => event.evt.preventDefault()}
@@ -7383,7 +7614,8 @@ export function FloorplanCanvas({
             ))}
           </Layer>
 
-          <Layer name="existing-plan-rooms" opacity={existingPlanOpacity} listening={!showingRoofs && !groundImageEditing}>
+          <Layer name="existing-plan-rooms" opacity={existingPlanOpacity}
+            listening={!showingRoofs && !groundImageEditing && !markingKitchenAreas}>
             {activeFloor.floorFootprints?.map((ring, index) => (
               <Line key={`floor-boundary-${index}`} closed
                 points={ring.flatMap(point => {
@@ -7393,14 +7625,15 @@ export function FloorplanCanvas({
                 stroke="#64748b" strokeWidth={1.5} strokeScaleEnabled={false}
                 dash={[6, 4]} listening={false} />
             ))}
-            {roomRegions}
+            {roomHighlights}
           </Layer>
 
           {(showImages || importedPlan) && displayedGroundImage && !groundImageEditing && <GroundImageLayer key={`ground-${activeFloor.id}`}
             image={displayedGroundImage} editing={false} zoom={viewport.scale} opacityMultiplier={planPreview && !importedPlan ? existingPlanOpacity : 1}
             onChange={image => onGroundImageChange?.(image)} />}
 
-          <Layer name="existing-plan-geometry" opacity={existingPlanOpacity} listening={!showingRoofs && !groundImageEditing}>
+          <Layer name="existing-plan-geometry" opacity={existingPlanOpacity}
+            listening={!showingRoofs && !groundImageEditing && !markingKitchenAreas}>
 
             {referenceFloors.map(floor => <ReferenceFloorWalls key={floor.id} walls={floor.walls} />)}
             {stairsFromBelow}
@@ -7829,6 +8062,7 @@ export function FloorplanCanvas({
             {wallOpeningMarkers}
 
             {modelFootprints}
+            {roomLabels}
             {stairwellGuardrails}
             {(pickingMount ? mounts : wallSnapChoices).map((mount: WallSnapChoice, index) => {
               const { x, y } = toCanvasPoint(mount.point)
@@ -7901,7 +8135,7 @@ export function FloorplanCanvas({
               )
             })() : null}
 
-            <Group name="dimension-rulers" listening={false}>{dimensionRulers}</Group>
+            {!markingKitchenAreas && <Group name="dimension-rulers" listening={false}>{dimensionRulers}</Group>}
 
             {startGuideDisplay && <Group name={splitGuide ? 'wall-split-guide' : 'wall-start-guide'} listening={false}>
               {splitGuide && <Line points={[-1, 1].flatMap(sign => {
@@ -8090,6 +8324,8 @@ export function FloorplanCanvas({
                 fill="rgba(0, 0, 0, 0.001)"
               />
             ) : null}
+            {kitchenArea && !showingRoofs && !groundImageEditing && <KitchenAreaMarks area={kitchenArea} view={visibleBounds}
+              key={`${kitchenArea.roomId}:${kitchenArea.marking}:${kitchenArea.active}`} />}
           </Layer>
           {isRoofMode ? (
             <Layer>
@@ -8283,6 +8519,9 @@ export function FloorplanCanvas({
             onChange={image => onGroundImageChange?.(image)} />}
           {isMeasuring && <PlanRuler perimeters={wallPlanPerimeters} viewport={viewport} size={size}
             onExit={() => setIsMeasuring(false)} />}
+          {kitchenZones && !showingRoofs && !groundImageEditing && <KitchenZoneLayer
+            key={`${activeFloor.id}:${kitchenZones.drawing}`} zones={kitchenZones} view={visibleBounds}
+            room={kitchenZoneRoom?.polygon} zoom={viewport.scale} />}
         </Stage>
         {planPreview && <button type="button" className="assistant-fit-draft" onClick={fitDraft}>Fit draft</button>}
         {previewFloorChoices.length > 1 && <div className="assistant-preview-floors" role="group" aria-label="Preview floor">
@@ -8480,7 +8719,7 @@ export function FloorplanCanvas({
           </div>
         ) : null}
 
-        {renderOptions.floorAreaSummary ? (
+        {renderOptions.floorAreaSummary && !markingKitchenAreas ? (
           <div className="floor-area-summary">
             {floorAreaSummaries.map((floor) => (
               <div key={floor.id}>

@@ -84,8 +84,8 @@ try {
   const action = async label => {
     if (!await evaluate(`!!document.querySelector('.project-menu-dropdown')`)) await evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
     await evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()===${JSON.stringify(label)}).click()`)
-    if (label === 'Load') await wait(`!!document.querySelector('.editor-dialog[open]')`)
-    if (label === 'New' || label === 'Load') await evaluate(`[...document.querySelectorAll('.editor-dialog button')].find(b=>b.textContent.startsWith('Discard changes'))?.click()`)
+    if (label === 'Open from device...') await wait(`!!document.querySelector('.editor-dialog[open]')`)
+    if (label === 'New' || label === 'Open from device...') await evaluate(`[...document.querySelectorAll('.editor-dialog button')].find(b=>b.textContent.startsWith('Discard changes'))?.click()`)
   }
   await settings(); await ambient(.30)
   await setAmbient(.47); await toggle(); await ambient(.03)
@@ -99,7 +99,7 @@ try {
   await action('New'); await settings(); await ambient(.30)
   assert.equal(await evaluate(`[...document.querySelectorAll('#three-settings-menu label')].find(l=>l.textContent.trim()==='Daylight').querySelector('input').checked`), true)
   await toggle(); await ambient(.03)
-  await action('Load'); await settings(); await ambient(.07)
+  await action('Open from device...'); await settings(); await ambient(.07)
   await toggle(); await ambient(.47)
   await action('New'); await settings(); await ambient(.30)
   await setAmbient(.55)

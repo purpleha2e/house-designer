@@ -1,0 +1,81 @@
+<!doctype html><style>*{margin:0}canvas{width:400px;height:280px;display:block}</style><canvas></canvas>
+<script type="module">
+import { BoxGeometry, Color, DirectionalLight, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera, PointLight, Scene } from 'three'
+import { openVxgiViewport } from '../../src/vxgiViewport.js'
+
+async function renderRoom() {
+  const scene = new Scene(), canvas = document.querySelector('canvas')
+  scene.background = new Color(0)
+  const paint = new MeshStandardMaterial({ color: 0xe0e0e0, roughness: 1 })
+  function panel(x,y,z,w,h,d) {
+    const mesh = new Mesh(new BoxGeometry(w,h,d),paint)
+    mesh.position.set(x,y,z); mesh.castShadow = true; scene.add(mesh)
+    return mesh
+  }
+  panel(0,-.05,0,4.2,.1,4.2)
+  panel(-2.05,1.2,0,.1,2.4,4.2)
+  panel(2.05,1.2,0,.1,2.4,4.2)
+  panel(0,1.2,-2.05,4.2,2.4,.1)
+  panel(0,1.2,2.05,4.2,2.4,.1)
+  // Two-centimetre roof. A true opening in the second run admits sun and sky.
+  if (!location.search.includes('open')) panel(0,2.41,0,4.2,.02,4.2)
+  const sun = new DirectionalLight(0xffffff,2)
+  sun.userData = { houseDesignerRole: 'sun-light', daylightEnabled:true, daylightSkyStrength:1 }
+  sun.position.set(.5,7,1); sun.castShadow=true
+  const upstairs = new PointLight(0xffffff,15,10,2)
+  upstairs.position.set(0,3.6,0)
+  const lamp = new PointLight(0xffdfbc,0,8,2)
+  lamp.position.set(-.7,1.8,.1)
+  scene.add(sun,sun.target,upstairs,lamp)
+  const camera = new PerspectiveCamera(60,400/280,.02,20)
+  camera.position.set(0,1.15,1.5);camera.lookAt(0,1,-1.5)
+  const driver = await openVxgiViewport(scene,canvas,()=>false,error=>window.error=error,()=>true,true)
+  window.drawRoom = async enabled => {
+    lamp.intensity = enabled ? 7 : 0
+    const first = await driver.render(camera,400,280,1,window.started !== true)
+    window.started=true
+    for(let i=0;i<24;i++) await driver.render(camera,400,280,1,false)
+    return first
+  }
+  await window.drawRoom(false)
+  const selection = new Scene()
+  const handle = new Mesh(new BoxGeometry(.2,.2,.2), new MeshBasicMaterial({color:0xff0000}))
+  selection.add(handle)
+  window.moveHandle = async (x,cameraX=0) => {
+    handle.position.set(x ?? 0,1.08,0)
+    camera.position.x=cameraX
+    selection.updateMatrixWorld(true)
+    await driver.render(camera,400,280,1,false,undefined,x == null ? undefined : selection)
+  }
+  window.roomSources = async (sunlight, sky, outside) => {
+    sun.intensity=sunlight?2:0; sun.userData.daylightEnabled=sky; upstairs.intensity=outside?15:0
+    return window.drawRoom(false)
+  }
+  window.ready=true
+}
+async function renderPenumbra() {
+  const scene=new Scene(), camera=new PerspectiveCamera(38,400/280,.02,20)
+  camera.position.set(0,5,0); camera.up.set(0,0,-1); camera.lookAt(0,0,0)
+  const floor=new Mesh(new BoxGeometry(8,.1,8),new MeshStandardMaterial({color:0xbcbcbc}))
+  floor.position.y=-.05;floor.castShadow=true
+  const model=new Group(); model.name='model-transform-shadow-test'
+  const blocker=new Mesh(new BoxGeometry(.35,.15,.6),new MeshStandardMaterial({color:0x171717}))
+  blocker.castShadow=true; blocker.position.y=1; model.add(blocker)
+  const lamp=new PointLight(0xffffff,4.5,10,2)
+  lamp.position.set(-1.05,2.7,0)
+  scene.add(floor,lamp,model)
+  const driver=await openVxgiViewport(scene,document.querySelector('canvas'),()=>false,e=>window.error=e,()=>true,true)
+  window.penumbra=async(diameter,move)=>{
+    model.position.x=move?5:0; lamp.userData.lightDiameter=diameter
+    const frame=await driver.render(camera,400,280,1,!window.ready)
+    for(let i=0;i<24;i++) await driver.render(camera,400,280,1,false)
+    return frame
+  }
+  await window.penumbra(.015,false)
+  window.ready=true
+}
+try {
+  if (location.search.includes('penumbra')) await renderPenumbra()
+  else await renderRoom()
+} catch(error) { window.error=error.stack }
+</script>

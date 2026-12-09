@@ -46,7 +46,7 @@ try {
   await browser.evaluate(`window.showOpenFilePicker=()=>new Promise(()=>{})`)
   const openFile = async (fileName = 'red_house_5.json') => {
     await browser.evaluate(`(()=>{const b=document.querySelector('[aria-label="Project menu"]');if(b.getAttribute('aria-expanded')!=='true')b.click()})()`)
-    await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Load').click()`)
+    await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Open from device...').click()`)
     await browser.evaluate(`[...document.querySelectorAll('.project-load-feedback button')].find(b=>b.textContent==='Use standard file chooser').click()`)
     const {root}=await browser.call('DOM.getDocument')
     const {nodeId}=await browser.call('DOM.querySelector',{nodeId:root.nodeId,selector:'input[type=file]'})

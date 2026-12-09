@@ -88,7 +88,7 @@ try {
   assert.equal((await browser.evaluate('readChosen()')).floors[0].ceilingMode,'open')
 
   // Reopen bytes actually written by Chrome using the ordinary Load control.
-  await browser.call('Page.setInterceptFileChooserDialog',{enabled:true});await action('Load')
+  await browser.call('Page.setInterceptFileChooserDialog',{enabled:true});await action('Open from device...')
   const {root}=await browser.call('DOM.getDocument')
   const {nodeId}=await browser.call('DOM.querySelector',{nodeId:root.nodeId,selector:'input[type=file]'})
   await browser.call('DOM.setFileInputFiles',{nodeId,files:[savedPath]})
@@ -109,7 +109,7 @@ try {
     window.showOpenFilePicker=async()=>[openedFile];
     window.readOpened=async()=>JSON.parse(await(await openedFile.getFile()).text());
   })()`)
-  await action('Load')
+  await action('Open from device...')
   await browser.wait(`document.querySelector('[aria-label="2D editing floor"]').value==='opened-from-folder'`)
   await setCeiling('open');await action('Save')
   await browser.wait(`document.querySelector('.project-load-feedback')?.textContent.includes('Saved chosen-5.house.json')`)

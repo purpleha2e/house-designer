@@ -18,8 +18,8 @@ try{
   await b.call('Page.navigate',{url:`${base}/tests/browser/editorRegression.html?lightingDiagnostics&giSH=2&giSpatial=${mode}`})
   await b.wait('!!window.perfScene?.()',240000)
   await b.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
-  await b.wait(`!![...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Load')`)
-  await b.evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Load').click()`)
+  await b.wait(`!![...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open from device...')`)
+  await b.evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open from device...').click()`)
   const deadline=Date.now()+900000
   while(!await b.evaluate(`(()=>{const s=perfScene()?.scene.userData,i=s?.indirectLighting;return i?.probes>300&&i.state==='ready'&&!i.volumePending&&!i.pendingUpdate&&!s.shaderWarmupPending&&!document.querySelector('.viewport-preparing-overlay')})()`)){
    if(Date.now()>deadline)throw Error('Landing GI preparation timed out')

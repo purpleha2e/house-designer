@@ -54,7 +54,10 @@ export function indirectProjectKey(project: { floors: FloorLevel[]; sunPosition?
   const sun = project.sunPosition ?? { azimuth: Math.atan2(6, 4), elevation: .78 }
   const strength = normalizeSunStrength(sun.strength)
   return indirectContentKey({ floors: [...project.floors].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-    .map(floor => Object.fromEntries(Object.entries(floor).filter(([key]) => !['groundImage', 'name'].includes(key)))),
+    .map(floor => {
+      const { groundImage: _image, name: _name, rooms, ...geometry } = floor
+      return { ...geometry, rooms: rooms?.map(room => ({ ...room, labelPosition: undefined })) }
+    }),
   sun: { ...sun, strength: strength === 1 ? undefined : strength },
   assignments: project.surfaceAssignments ?? [] })
 }

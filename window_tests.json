@@ -501,6 +501,103 @@
               "textureScale": 0.2
             }
           }
+        },
+        {
+          "position": {
+            "x": 4.3745614900054,
+            "y": 1.2632671351641482
+          },
+          "rotation": 1.5707963267948966,
+          "wallOpeningBottom": 0.9,
+          "wallAttachment": {
+            "wallId": "ffc05e5f-3e26-4c70-ad5a-a3feab468887",
+            "offset": 0.7199999999999999,
+            "side": -1
+          },
+          "id": "1c9a17b4-7880-40b9-81bf-57845f348db6",
+          "modelId": "custom-window-02d81e2c-943c-42e9-a196-a0636a00789e",
+          "scale": 1,
+          "bayWindow": {
+            "id": "9352db33-6cd6-491c-ad63-2a820f4ca316",
+            "varietyId": "custom-window-7b4eac1d-f193-467c-b330-759ef46e02e3",
+            "face": "right"
+          },
+          "wallOpeningFit": {
+            "width": 0.45,
+            "centerOffset": -0.04499999999999993,
+            "junctions": {
+              "end": "39818a70-a4c0-427f-ac0b-2baa79206ecf"
+            }
+          },
+          "flipped": false,
+          "mirrored": false,
+          "widthScale": 1,
+          "depthScale": 1
+        },
+        {
+          "position": {
+            "x": 5.6995614900054,
+            "y": 1.083267135164148
+          },
+          "rotation": 3.141592653589793,
+          "wallOpeningBottom": 0.9,
+          "wallAttachment": {
+            "wallId": "39818a70-a4c0-427f-ac0b-2baa79206ecf",
+            "offset": 1.3250000000000002,
+            "side": -1
+          },
+          "id": "fb2ab159-e24d-4a50-a724-2d4f6c5e5c84",
+          "modelId": "custom-window-5c2f2a61-7a62-4209-967a-24e1e3048664",
+          "scale": 1,
+          "bayWindow": {
+            "id": "9352db33-6cd6-491c-ad63-2a820f4ca316",
+            "varietyId": "custom-window-7b4eac1d-f193-467c-b330-759ef46e02e3",
+            "face": "centre"
+          },
+          "wallOpeningFit": {
+            "width": 2.6500000000000004,
+            "centerOffset": 0,
+            "junctions": {
+              "start": "ffc05e5f-3e26-4c70-ad5a-a3feab468887",
+              "end": "3907669e-f21e-477a-af1f-0783eb39cce0"
+            }
+          },
+          "flipped": false,
+          "mirrored": false,
+          "widthScale": 1,
+          "depthScale": 1
+        },
+        {
+          "position": {
+            "x": 7.0245614900054,
+            "y": 1.2632671351641482
+          },
+          "rotation": 4.71238898038469,
+          "wallOpeningBottom": 0.9,
+          "wallAttachment": {
+            "wallId": "3907669e-f21e-477a-af1f-0783eb39cce0",
+            "offset": 0.18000000000000005,
+            "side": -1
+          },
+          "id": "68eba13e-aa2e-4d9c-8d8b-9cc874fd38b7",
+          "modelId": "custom-window-fd1b49fb-e01b-4735-a01b-cc13e094f6a8",
+          "scale": 1,
+          "bayWindow": {
+            "id": "9352db33-6cd6-491c-ad63-2a820f4ca316",
+            "varietyId": "custom-window-7b4eac1d-f193-467c-b330-759ef46e02e3",
+            "face": "left"
+          },
+          "wallOpeningFit": {
+            "width": 0.45,
+            "centerOffset": 0.04499999999999996,
+            "junctions": {
+              "start": "39818a70-a4c0-427f-ac0b-2baa79206ecf"
+            }
+          },
+          "flipped": false,
+          "mirrored": false,
+          "widthScale": 1,
+          "depthScale": 1
         }
       ],
       "roofs": [],
@@ -774,7 +871,20 @@
           "id": "ffc05e5f-3e26-4c70-ad5a-a3feab468887",
           "kind": "external",
           "thickness": 0.3,
-          "height": 2.4
+          "height": 2.4,
+          "openings": [
+            {
+              "id": "1c9a17b4-7880-40b9-81bf-57845f348db6",
+              "modelId": "custom-window-02d81e2c-943c-42e9-a196-a0636a00789e",
+              "center": 0.6749999999999998,
+              "width": 0.4500000000000002,
+              "bottom": 0.9,
+              "height": 1.2,
+              "junctions": {
+                "end": "39818a70-a4c0-427f-ac0b-2baa79206ecf"
+              }
+            }
+          ]
         },
         {
           "start": {
@@ -788,7 +898,21 @@
           "id": "39818a70-a4c0-427f-ac0b-2baa79206ecf",
           "kind": "external",
           "thickness": 0.3,
-          "height": 2.4
+          "height": 2.4,
+          "openings": [
+            {
+              "id": "fb2ab159-e24d-4a50-a724-2d4f6c5e5c84",
+              "modelId": "custom-window-5c2f2a61-7a62-4209-967a-24e1e3048664",
+              "center": 1.3250000000000002,
+              "width": 2.6500000000000004,
+              "bottom": 0.9,
+              "height": 1.2,
+              "junctions": {
+                "start": "ffc05e5f-3e26-4c70-ad5a-a3feab468887",
+                "end": "3907669e-f21e-477a-af1f-0783eb39cce0"
+              }
+            }
+          ]
         },
         {
           "start": {
@@ -802,7 +926,20 @@
           "id": "3907669e-f21e-477a-af1f-0783eb39cce0",
           "kind": "external",
           "thickness": 0.3,
-          "height": 2.4
+          "height": 2.4,
+          "openings": [
+            {
+              "id": "68eba13e-aa2e-4d9c-8d8b-9cc874fd38b7",
+              "modelId": "custom-window-fd1b49fb-e01b-4735-a01b-cc13e094f6a8",
+              "center": 0.2250000000000001,
+              "width": 0.4500000000000002,
+              "bottom": 0.9,
+              "height": 1.2,
+              "junctions": {
+                "start": "39818a70-a4c0-427f-ac0b-2baa79206ecf"
+              }
+            }
+          ]
         },
         {
           "start": {
@@ -1618,6 +1755,95 @@
       ]
     },
     {
+      "id": "custom-door-84caf2e9-5ca9-49f5-9dca-2beec6333115",
+      "name": "Double Satin White Doors",
+      "category": "My doors",
+      "objectType": "interior-door",
+      "wallMount": "interior-door",
+      "shape": "box",
+      "color": "#c99e68",
+      "width": 1.6620000000000001,
+      "depth": 0.13,
+      "height": 2.021,
+      "openingWidth": 1.59,
+      "doorLeafCount": 2,
+      "doorDesign": {
+        "width": 0.762,
+        "height": 1.981,
+        "leafCount": 2,
+        "style": "raised",
+        "handing": "left",
+        "swing": "front",
+        "thickness": 0.045,
+        "jambWidth": 0.028,
+        "frameProjection": 0.015,
+        "frameProfile": "plain",
+        "panels": [
+          {
+            "left": 0.15,
+            "bottom": 0.1,
+            "width": 0.29,
+            "height": 0.3425
+          },
+          {
+            "left": 0.5599999999999999,
+            "bottom": 0.1,
+            "width": 0.29,
+            "height": 0.3425
+          },
+          {
+            "left": 0.15,
+            "bottom": 0.5575,
+            "width": 0.29,
+            "height": 0.3425
+          },
+          {
+            "left": 0.5599999999999999,
+            "bottom": 0.5575,
+            "width": 0.29,
+            "height": 0.3425
+          }
+        ],
+        "handleFinish": "brushed-gold",
+        "handleHeight": 1,
+        "panelDetail": "detailed",
+        "oakMaterialId": "local-material-602c1772-9ba8-4202-bffe-47ed60daa116"
+      },
+      "localBounds": {
+        "minX": -0.8310000000000001,
+        "maxX": 0.8310000000000001,
+        "minZ": -0.065,
+        "maxZ": 0.065
+      },
+      "tags": [
+        "oak",
+        "raised panels"
+      ],
+      "materialRegions": [
+        {
+          "id": "hd_oak",
+          "label": "Oak",
+          "sourceMaterialNames": [
+            "hd_oak"
+          ]
+        },
+        {
+          "id": "hd_frame",
+          "label": "Frame",
+          "sourceMaterialNames": [
+            "hd_frame"
+          ]
+        },
+        {
+          "id": "hd_handle",
+          "label": "Handle, backplate and hinges",
+          "sourceMaterialNames": [
+            "hd_handle"
+          ]
+        }
+      ]
+    },
+    {
       "id": "custom-door-cc1ce587-3b7b-47bb-b807-5977064b93b5",
       "name": "White French patio doors",
       "category": "My doors",
@@ -1657,7 +1883,7 @@
         "handleFinish": "brushed-silver",
         "handleHeight": 1,
         "type": "patio",
-        "oakMaterialId": "local-material-f6c6a819-dcbb-45b9-a4f7-382c0978bcf4",
+        "oakMaterialId": "local-material-f6c6a819-dcbb-45b9-a4f7-382c0978bcf4-house-2",
         "frameMaterialId": "local-material-ba1cc100-5880-49be-aa4d-ffdbdee61df0",
         "panelDetail": "detailed",
         "leafTexture": {
@@ -1964,6 +2190,95 @@
       ]
     },
     {
+      "id": "custom-door-fc17541e-2a46-4d14-9e6b-47ffa57c9c31",
+      "name": "Double Satin White doors",
+      "category": "My doors",
+      "objectType": "interior-door",
+      "wallMount": "interior-door",
+      "shape": "box",
+      "color": "#c99e68",
+      "width": 1.814,
+      "depth": 0.13,
+      "height": 2.021,
+      "openingWidth": 1.742,
+      "doorLeafCount": 2,
+      "doorDesign": {
+        "width": 0.838,
+        "height": 1.981,
+        "leafCount": 2,
+        "style": "raised",
+        "handing": "left",
+        "swing": "front",
+        "thickness": 0.045,
+        "jambWidth": 0.028,
+        "frameProjection": 0.015,
+        "frameProfile": "plain",
+        "panels": [
+          {
+            "left": 0.15,
+            "bottom": 0.1,
+            "width": 0.29,
+            "height": 0.3425
+          },
+          {
+            "left": 0.5599999999999999,
+            "bottom": 0.1,
+            "width": 0.29,
+            "height": 0.3425
+          },
+          {
+            "left": 0.15,
+            "bottom": 0.5575,
+            "width": 0.29,
+            "height": 0.3425
+          },
+          {
+            "left": 0.5599999999999999,
+            "bottom": 0.5575,
+            "width": 0.29,
+            "height": 0.3425
+          }
+        ],
+        "handleFinish": "brushed-silver",
+        "handleHeight": 1,
+        "panelDetail": "detailed",
+        "oakMaterialId": "local-material-602c1772-9ba8-4202-bffe-47ed60daa116"
+      },
+      "localBounds": {
+        "minX": -0.907,
+        "maxX": 0.907,
+        "minZ": -0.065,
+        "maxZ": 0.065
+      },
+      "tags": [
+        "oak",
+        "raised panels"
+      ],
+      "materialRegions": [
+        {
+          "id": "hd_oak",
+          "label": "Oak",
+          "sourceMaterialNames": [
+            "hd_oak"
+          ]
+        },
+        {
+          "id": "hd_frame",
+          "label": "Frame",
+          "sourceMaterialNames": [
+            "hd_frame"
+          ]
+        },
+        {
+          "id": "hd_handle",
+          "label": "Handle, backplate and hinges",
+          "sourceMaterialNames": [
+            "hd_handle"
+          ]
+        }
+      ]
+    },
+    {
       "id": "custom-door-ff565d05-121e-4445-b4e7-4410dce22a9b",
       "name": "Front entrance door (white)",
       "category": "My doors",
@@ -2022,7 +2337,7 @@
           "materialId": "portal-material-c9ece09adbe0078100c4beddfe20d41d"
         },
         "handleStyle": "backplate-lever",
-        "oakMaterialId": "local-material-f6c6a819-dcbb-45b9-a4f7-382c0978bcf4",
+        "oakMaterialId": "local-material-f6c6a819-dcbb-45b9-a4f7-382c0978bcf4-house-2",
         "handleMaterialId": "portal-material-c9ece09adbe0078100c4beddfe20d41d",
         "panelDetail": "detailed",
         "leafTexture": {
@@ -2083,6 +2398,67 @@
           "label": "Knocker",
           "sourceMaterialNames": [
             "hd_knocker"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "custom-garage-door-16f88c04-72b2-45c5-99af-f6a07fdda1f8",
+      "name": "Sectional garage door",
+      "category": "My doors",
+      "objectType": "exterior-door",
+      "wallMount": "exterior-door",
+      "shape": "box",
+      "color": "#666666",
+      "width": 4.8,
+      "depth": 0.045,
+      "height": 2.1,
+      "openingWidth": 4.8,
+      "doorLeafCount": 1,
+      "doorDesign": {
+        "width": 4.8,
+        "height": 2.1,
+        "leafCount": 1,
+        "style": "vertical",
+        "handing": "left",
+        "swing": "front",
+        "thickness": 0.045,
+        "jambWidth": 0.065,
+        "frameProjection": 0.015,
+        "frameProfile": "plain",
+        "panels": [],
+        "handleFinish": "brushed-silver",
+        "handleHeight": 1,
+        "garage": {
+          "style": "ribbed",
+          "sections": 4,
+          "finish": "#666666"
+        }
+      },
+      "localBounds": {
+        "minX": -2.4,
+        "maxX": 2.4,
+        "minZ": -0.0225,
+        "maxZ": 0.0225
+      },
+      "tags": [
+        "garage",
+        "sectional",
+        "ribbed"
+      ],
+      "materialRegions": [
+        {
+          "id": "hd_panel",
+          "label": "Door panels",
+          "sourceMaterialNames": [
+            "hd_panel"
+          ]
+        },
+        {
+          "id": "hd_frame",
+          "label": "Surround",
+          "sourceMaterialNames": [
+            "hd_frame"
           ]
         }
       ]
@@ -2610,6 +2986,57 @@
           "label": "Handles",
           "sourceMaterialNames": [
             "hd_handles"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "custom-picture-frame-787c0c9a-2108-46ab-a6f5-b37846e86f4c",
+      "name": "Matt's TV",
+      "category": "Decoration",
+      "objectType": "decor",
+      "color": "#000000",
+      "shape": "box",
+      "placement": "wall-mounted",
+      "width": 1.086,
+      "height": 0.6485,
+      "depth": 0.028,
+      "pictureFrameDesign": {
+        "openingWidth": 1,
+        "openingHeight": 0.5625,
+        "frameWidth": 0.035,
+        "frameDepth": 0.028,
+        "slipWidth": 0.008,
+        "slipDepth": 0.016,
+        "frameColor": "#000000",
+        "slipColor": "#ffffff"
+      },
+      "localBounds": {
+        "minX": -0.543,
+        "maxX": 0.543,
+        "minZ": -0.014,
+        "maxZ": 0.014
+      },
+      "materialRegions": [
+        {
+          "id": "hd_frame",
+          "label": "Frame",
+          "sourceMaterialNames": [
+            "hd_frame"
+          ]
+        },
+        {
+          "id": "hd_slip",
+          "label": "Slip",
+          "sourceMaterialNames": [
+            "hd_slip"
+          ]
+        },
+        {
+          "id": "hd_image",
+          "label": "Image",
+          "sourceMaterialNames": [
+            "hd_image"
           ]
         }
       ]
@@ -3814,6 +4241,84 @@
       "previewUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%22-0.5700000000000001%20-1.995%201.1400000000000001%203.99%22%3E%3Cpolygon%20points%3D%22-0.45%2C1.875%200.45%2C1.875%200.45%2C1.625%20-0.45%2C1.625%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C1.625%200.45%2C1.625%200.45%2C1.375%20-0.45%2C1.375%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C1.375%200.45%2C1.375%200.45%2C1.125%20-0.45%2C1.125%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C1.125%200.45%2C1.125%200.45%2C0.875%20-0.45%2C0.875%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C0.875%200.45%2C0.875%200.45%2C0.625%20-0.45%2C0.625%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C0.625%200.45%2C0.625%200.45%2C0.375%20-0.45%2C0.375%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C0.375%200.45%2C0.375%200.45%2C0.125%20-0.45%2C0.125%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C0.125%200.45%2C0.125%200.45%2C-0.125%20-0.45%2C-0.125%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C-0.125%200.45%2C-0.125%200.45%2C-0.375%20-0.45%2C-0.375%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C-0.375%200.45%2C-0.375%200.45%2C-0.625%20-0.45%2C-0.625%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C-0.625%200.45%2C-0.625%200.45%2C-0.875%20-0.45%2C-0.875%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C-0.875%200.45%2C-0.875%200.45%2C-1.125%20-0.45%2C-1.125%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C-1.125%200.45%2C-1.125%200.45%2C-1.375%20-0.45%2C-1.375%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C-1.375%200.45%2C-1.375%200.45%2C-1.625%20-0.45%2C-1.625%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C-1.625%200.45%2C-1.625%200.45%2C-1.875%20-0.45%2C-1.875%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3C%2Fsvg%3E"
     },
     {
+      "id": "custom-window-02d81e2c-943c-42e9-a196-a0636a00789e",
+      "name": "2600x1200 Bay Window · right",
+      "category": "My windows",
+      "objectType": "window",
+      "wallMount": "window",
+      "shape": "box",
+      "color": "#7f7f7a",
+      "width": 0.54,
+      "height": 1.2,
+      "depth": 0.08,
+      "windowDesign": {
+        "version": 1,
+        "width": 0.54,
+        "height": 1.2,
+        "depth": 0.08,
+        "frame": 0.06,
+        "divider": 0.02,
+        "color": "#7f7f7a",
+        "frameMaterialId": "local-material-ba1cc100-5880-49be-aa4d-ffdbdee61df0",
+        "frameDetail": "detailed",
+        "separatorDetail": "detailed",
+        "rebatedSashes": true,
+        "frameTextureScale": 0.1,
+        "cill": {
+          "detail": "detailed",
+          "projection": 0.078
+        },
+        "layout": {
+          "kind": "split",
+          "axis": "y",
+          "ratio": 0.5,
+          "children": [
+            {
+              "kind": "split",
+              "axis": "x",
+              "ratio": 0.5,
+              "children": [
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                },
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                }
+              ]
+            },
+            {
+              "kind": "split",
+              "axis": "x",
+              "ratio": 0.5,
+              "children": [
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                },
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                }
+              ]
+            }
+          ]
+        },
+        "frameMitres": {
+          "left": -0.9999999999999994,
+          "right": 0
+        }
+      },
+      "localBounds": {
+        "minX": -0.38799999999999996,
+        "maxX": 0.27,
+        "minZ": -0.23999999999999996,
+        "maxZ": 0.158
+      },
+      "previewUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%200.54%201.2%22%3E%3Crect%20x%3D%220%22%20y%3D%220%22%20width%3D%220.54%22%20height%3D%221.2%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.091%22%20width%3D%220.169%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.28%22%20y%3D%220.091%22%20width%3D%220.169%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.61%22%20width%3D%220.169%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.28%22%20y%3D%220.61%22%20width%3D%220.169%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.59%22%20width%3D%220.35800000000000004%22%20height%3D%220.02%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.26%22%20y%3D%220.091%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.26%22%20y%3D%220.61%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3C%2Fsvg%3E"
+    },
+    {
       "id": "custom-window-1a955ebb-634d-4260-b2ae-d27baa7847f4",
       "name": "2600x1200 Bay Window 2",
       "category": "My windows",
@@ -4440,6 +4945,73 @@
       "previewUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201.7906216557835917%201.2%22%3E%3Crect%20x%3D%220%22%20y%3D%220%22%20width%3D%221.7906216557835917%22%20height%3D%221.2%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.091%22%20width%3D%220.21743694263059857%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.3284369426305985%22%20y%3D%220.091%22%20width%3D%220.21743694263059857%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.61%22%20width%3D%220.21743694263059857%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.3284369426305985%22%20y%3D%220.61%22%20width%3D%220.21743694263059857%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.6678738852611973%22%20y%3D%220.091%22%20width%3D%220.21743694263059857%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.9053108278917958%22%20y%3D%220.091%22%20width%3D%220.21743694263059857%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.6678738852611973%22%20y%3D%220.61%22%20width%3D%220.21743694263059857%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.9053108278917958%22%20y%3D%220.61%22%20width%3D%220.21743694263059857%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.2447477705223944%22%20y%3D%220.091%22%20width%3D%220.21743694263059857%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.4821847131529928%22%20y%3D%220.091%22%20width%3D%220.21743694263059857%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.2447477705223944%22%20y%3D%220.61%22%20width%3D%220.21743694263059857%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.4821847131529928%22%20y%3D%220.61%22%20width%3D%220.21743694263059857%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.5768738852611972%22%20y%3D%220.06%22%20width%3D%220.06%22%20height%3D%221.08%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.59%22%20width%3D%220.45487388526119715%22%20height%3D%220.02%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.30843694263059857%22%20y%3D%220.091%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.30843694263059857%22%20y%3D%220.61%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%221.1537477705223944%22%20y%3D%220.06%22%20width%3D%220.06%22%20height%3D%221.08%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.6678738852611973%22%20y%3D%220.59%22%20width%3D%220.45487388526119715%22%20height%3D%220.02%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.8853108278917958%22%20y%3D%220.091%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.8853108278917958%22%20y%3D%220.61%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%221.2447477705223944%22%20y%3D%220.59%22%20width%3D%220.45487388526119715%22%20height%3D%220.02%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%221.462184713152993%22%20y%3D%220.091%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%221.462184713152993%22%20y%3D%220.61%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3C%2Fsvg%3E"
     },
     {
+      "id": "custom-window-3d943ffb-6c9b-4ffe-8dce-852df8941b6c",
+      "name": "My window",
+      "category": "My windows",
+      "objectType": "window",
+      "wallMount": "window",
+      "shape": "box",
+      "color": "#ffffff",
+      "width": 1.2,
+      "height": 1.4,
+      "depth": 0.08,
+      "windowDesign": {
+        "version": 1,
+        "width": 1.2,
+        "height": 1.4,
+        "depth": 0.08,
+        "frame": 0.06,
+        "divider": 0.02,
+        "color": "#ffffff",
+        "layout": {
+          "kind": "split",
+          "axis": "x",
+          "ratio": 0.3171521035598706,
+          "children": [
+            {
+              "kind": "pane",
+              "opening": "fixed"
+            },
+            {
+              "kind": "split",
+              "axis": "x",
+              "ratio": 0.5,
+              "children": [
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                },
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                }
+              ]
+            }
+          ]
+        },
+        "style": "sash",
+        "frameDetail": "detailed",
+        "separatorDetail": "detailed",
+        "paneGrids": {
+          "upper": {
+            "columns": 3,
+            "rows": 2
+          },
+          "lower": {
+            "columns": 3,
+            "rows": 2
+          }
+        }
+      },
+      "localBounds": {
+        "minX": -0.6,
+        "maxX": 0.6,
+        "minZ": -0.23999999999999996,
+        "maxZ": 0.13
+      },
+      "previewUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201.2%201.4%22%3E%3Crect%20x%3D%220%22%20y%3D%220%22%20width%3D%221.2%22%20height%3D%221.4%22%20fill%3D%22%23ffffff%22%2F%3E%3Crect%20x%3D%220.108%22%20y%3D%220.108%22%20width%3D%220.3146666666666666%22%20height%3D%220.27475%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.4426666666666666%22%20y%3D%220.108%22%20width%3D%220.3146666666666666%22%20height%3D%220.27475%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.7773333333333332%22%20y%3D%220.108%22%20width%3D%220.3146666666666666%22%20height%3D%220.27475%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.108%22%20y%3D%220.40275%22%20width%3D%220.3146666666666666%22%20height%3D%220.27475%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.4426666666666666%22%20y%3D%220.40275%22%20width%3D%220.3146666666666666%22%20height%3D%220.27475%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.7773333333333332%22%20y%3D%220.40275%22%20width%3D%220.3146666666666666%22%20height%3D%220.27475%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.108%22%20y%3D%220.7225%22%20width%3D%220.3146666666666666%22%20height%3D%220.27475%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.4426666666666666%22%20y%3D%220.7225%22%20width%3D%220.3146666666666666%22%20height%3D%220.27475%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.7773333333333332%22%20y%3D%220.7225%22%20width%3D%220.3146666666666666%22%20height%3D%220.27475%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.108%22%20y%3D%221.01725%22%20width%3D%220.3146666666666666%22%20height%3D%220.27475%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.4426666666666666%22%20y%3D%221.01725%22%20width%3D%220.3146666666666666%22%20height%3D%220.27475%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.7773333333333332%22%20y%3D%221.01725%22%20width%3D%220.3146666666666666%22%20height%3D%220.27475%22%20fill%3D%22%23a8cfdf%22%2F%3E%3C%2Fsvg%3E"
+    },
+    {
       "id": "custom-window-416fdfa8-0ae8-4356-a934-4e64a62c3682",
       "name": "2600x1200 Bay Window · centre",
       "category": "My windows",
@@ -4850,6 +5422,176 @@
         "maxZ": 0.13
       },
       "previewUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201.2%201.1%22%3E%3Crect%20x%3D%220%22%20y%3D%220%22%20width%3D%221.2%22%20height%3D%221.1%22%20fill%3D%22%23ffffff%22%2F%3E%3Crect%20x%3D%220.05%22%20y%3D%220.05%22%20width%3D%220.25249999999999995%22%20height%3D%220.2608580559877966%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.32249999999999995%22%20y%3D%220.05%22%20width%3D%220.25249999999999995%22%20height%3D%220.2608580559877966%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.05%22%20y%3D%220.3608580559877966%22%20width%3D%220.5249999999999999%22%20height%3D%220.6891419440122033%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.625%22%20y%3D%220.05%22%20width%3D%220.25249999999999995%22%20height%3D%220.260989010989011%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.8975%22%20y%3D%220.05%22%20width%3D%220.25249999999999995%22%20height%3D%220.260989010989011%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.625%22%20y%3D%220.360989010989011%22%20width%3D%220.5249999999999999%22%20height%3D%220.689010989010989%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.575%22%20y%3D%220.05%22%20width%3D%220.05%22%20height%3D%221%22%20fill%3D%22%23ffffff%22%2F%3E%3Crect%20x%3D%220.05%22%20y%3D%220.3108580559877966%22%20width%3D%220.5249999999999999%22%20height%3D%220.05%22%20fill%3D%22%23ffffff%22%2F%3E%3Crect%20x%3D%220.30249999999999994%22%20y%3D%220.05%22%20width%3D%220.02%22%20height%3D%220.2608580559877966%22%20fill%3D%22%23ffffff%22%2F%3E%3Crect%20x%3D%220.625%22%20y%3D%220.310989010989011%22%20width%3D%220.5249999999999999%22%20height%3D%220.05%22%20fill%3D%22%23ffffff%22%2F%3E%3Crect%20x%3D%220.8775%22%20y%3D%220.05%22%20width%3D%220.02%22%20height%3D%220.260989010989011%22%20fill%3D%22%23ffffff%22%2F%3E%3C%2Fsvg%3E"
+    },
+    {
+      "id": "custom-window-5c2f2a61-7a62-4209-967a-24e1e3048664",
+      "name": "2600x1200 Bay Window · centre",
+      "category": "My windows",
+      "objectType": "window",
+      "wallMount": "window",
+      "shape": "box",
+      "color": "#7f7f7a",
+      "width": 2.830000000000001,
+      "height": 1.2,
+      "depth": 0.08,
+      "windowDesign": {
+        "version": 1,
+        "width": 2.830000000000001,
+        "height": 1.2,
+        "depth": 0.08,
+        "frame": 0.06,
+        "divider": 0.02,
+        "color": "#7f7f7a",
+        "frameMaterialId": "local-material-ba1cc100-5880-49be-aa4d-ffdbdee61df0",
+        "frameDetail": "detailed",
+        "separatorDetail": "detailed",
+        "rebatedSashes": true,
+        "frameTextureScale": 0.1,
+        "cill": {
+          "detail": "detailed",
+          "projection": 0.078
+        },
+        "layout": {
+          "kind": "split",
+          "axis": "x",
+          "ratio": 0.32578616352201256,
+          "frameDivider": true,
+          "dividerWidth": 0.06,
+          "children": [
+            {
+              "kind": "split",
+              "axis": "y",
+              "ratio": 0.5,
+              "children": [
+                {
+                  "kind": "split",
+                  "axis": "x",
+                  "ratio": 0.5,
+                  "children": [
+                    {
+                      "kind": "pane",
+                      "opening": "fixed"
+                    },
+                    {
+                      "kind": "pane",
+                      "opening": "fixed"
+                    }
+                  ]
+                },
+                {
+                  "kind": "split",
+                  "axis": "x",
+                  "ratio": 0.5,
+                  "children": [
+                    {
+                      "kind": "pane",
+                      "opening": "fixed"
+                    },
+                    {
+                      "kind": "pane",
+                      "opening": "fixed"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "kind": "split",
+              "axis": "x",
+              "ratio": 0.49999999999999994,
+              "frameDivider": true,
+              "dividerWidth": 0.06,
+              "children": [
+                {
+                  "kind": "split",
+                  "axis": "y",
+                  "ratio": 0.5,
+                  "children": [
+                    {
+                      "kind": "split",
+                      "axis": "x",
+                      "ratio": 0.5,
+                      "children": [
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        },
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        }
+                      ]
+                    },
+                    {
+                      "kind": "split",
+                      "axis": "x",
+                      "ratio": 0.5,
+                      "children": [
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        },
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "kind": "split",
+                  "axis": "y",
+                  "ratio": 0.5,
+                  "children": [
+                    {
+                      "kind": "split",
+                      "axis": "x",
+                      "ratio": 0.5,
+                      "children": [
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        },
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        }
+                      ]
+                    },
+                    {
+                      "kind": "split",
+                      "axis": "x",
+                      "ratio": 0.5,
+                      "children": [
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        },
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "frameMitres": {
+          "left": -1.0000000000000024,
+          "right": 1.0000000000000024
+        }
+      },
+      "localBounds": {
+        "minX": -1.5330000000000008,
+        "maxX": 1.5330000000000008,
+        "minZ": -0.23999999999999996,
+        "maxZ": 0.158
+      },
+      "previewUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%202.830000000000001%201.2%22%3E%3Crect%20x%3D%220%22%20y%3D%220%22%20width%3D%222.830000000000001%22%20height%3D%221.2%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.091%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.5016666666666667%22%20y%3D%220.091%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.61%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.5016666666666667%22%20y%3D%220.61%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.0143333333333335%22%20y%3D%220.091%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.4250000000000003%22%20y%3D%220.091%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.0143333333333335%22%20y%3D%220.61%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.4250000000000003%22%20y%3D%220.61%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.937666666666667%22%20y%3D%220.091%22%20width%3D%220.39066666666666683%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%222.348333333333334%22%20y%3D%220.091%22%20width%3D%220.39066666666666683%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.937666666666667%22%20y%3D%220.61%22%20width%3D%220.39066666666666683%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%222.348333333333334%22%20y%3D%220.61%22%20width%3D%220.39066666666666683%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.9233333333333336%22%20y%3D%220.06%22%20width%3D%220.06%22%20height%3D%221.08%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.59%22%20width%3D%220.8013333333333335%22%20height%3D%220.02%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.4816666666666667%22%20y%3D%220.091%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.4816666666666667%22%20y%3D%220.61%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%221.8466666666666671%22%20y%3D%220.06%22%20width%3D%220.06%22%20height%3D%221.08%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%221.0143333333333335%22%20y%3D%220.59%22%20width%3D%220.8013333333333335%22%20height%3D%220.02%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%221.4050000000000002%22%20y%3D%220.091%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%221.4050000000000002%22%20y%3D%220.61%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%221.937666666666667%22%20y%3D%220.59%22%20width%3D%220.8013333333333337%22%20height%3D%220.02%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%222.328333333333334%22%20y%3D%220.091%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%222.328333333333334%22%20y%3D%220.61%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3C%2Fsvg%3E"
     },
     {
       "id": "custom-window-5e92b417-417c-4a37-8016-25b4ce796aa0",
@@ -6044,6 +6786,84 @@
       "previewUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%200.4%201.8%22%3E%3Crect%20x%3D%220%22%20y%3D%220%22%20width%3D%220.4%22%20height%3D%221.8%22%20fill%3D%22%23ffffff%22%2F%3E%3Crect%20x%3D%220.06%22%20y%3D%220.06%22%20width%3D%220.28%22%20height%3D%221.6800000000000002%22%20fill%3D%22%23a8cfdf%22%2F%3E%3C%2Fsvg%3E"
     },
     {
+      "id": "custom-window-fd1b49fb-e01b-4735-a01b-cc13e094f6a8",
+      "name": "2600x1200 Bay Window · left",
+      "category": "My windows",
+      "objectType": "window",
+      "wallMount": "window",
+      "shape": "box",
+      "color": "#7f7f7a",
+      "width": 0.5399999999999999,
+      "height": 1.2,
+      "depth": 0.08,
+      "windowDesign": {
+        "version": 1,
+        "width": 0.5399999999999999,
+        "height": 1.2,
+        "depth": 0.08,
+        "frame": 0.06,
+        "divider": 0.02,
+        "color": "#7f7f7a",
+        "frameMaterialId": "local-material-ba1cc100-5880-49be-aa4d-ffdbdee61df0",
+        "frameDetail": "detailed",
+        "separatorDetail": "detailed",
+        "rebatedSashes": true,
+        "frameTextureScale": 0.1,
+        "cill": {
+          "detail": "detailed",
+          "projection": 0.078
+        },
+        "layout": {
+          "kind": "split",
+          "axis": "y",
+          "ratio": 0.5,
+          "children": [
+            {
+              "kind": "split",
+              "axis": "x",
+              "ratio": 0.5,
+              "children": [
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                },
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                }
+              ]
+            },
+            {
+              "kind": "split",
+              "axis": "x",
+              "ratio": 0.5,
+              "children": [
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                },
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                }
+              ]
+            }
+          ]
+        },
+        "frameMitres": {
+          "left": 0,
+          "right": 0.9999999999999994
+        }
+      },
+      "localBounds": {
+        "minX": -0.26999999999999996,
+        "maxX": 0.3879999999999999,
+        "minZ": -0.23999999999999996,
+        "maxZ": 0.158
+      },
+      "previewUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%200.5399999999999999%201.2%22%3E%3Crect%20x%3D%220%22%20y%3D%220%22%20width%3D%220.5399999999999999%22%20height%3D%221.2%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.091%22%20width%3D%220.16899999999999996%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.2799999999999999%22%20y%3D%220.091%22%20width%3D%220.16899999999999996%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.61%22%20width%3D%220.16899999999999996%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.2799999999999999%22%20y%3D%220.61%22%20width%3D%220.16899999999999996%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.59%22%20width%3D%220.35799999999999993%22%20height%3D%220.02%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.25999999999999995%22%20y%3D%220.091%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.25999999999999995%22%20y%3D%220.61%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3C%2Fsvg%3E"
+    },
+    {
       "category": "Furniture",
       "catalogueDetails": {
         "manufacturer": "House Designer",
@@ -6247,7 +7067,7 @@
       }
     },
     {
-      "id": "local-material-f6c6a819-dcbb-45b9-a4f7-382c0978bcf4",
+      "id": "local-material-f6c6a819-dcbb-45b9-a4f7-382c0978bcf4-house-2",
       "manufacturer": "My materials",
       "folder": "Paint",
       "productName": "Satin White wood paint",
@@ -6270,8 +7090,8 @@
     }
   ],
   "sunPosition": {
-    "azimuth": -0.8086497862079112,
-    "elevation": 0.4258302234165902
+    "azimuth": -2.896613990462929,
+    "elevation": 0.9900964408776463
   },
   "surfaceAssignments": [
     {
@@ -10395,15 +11215,15 @@
   "threeDView": {
     "camera": {
       "position": {
-        "x": 10.014153503797566,
-        "y": 1.1662960700002525,
-        "z": 5.899574563726419
+        "x": 13.524166403473014,
+        "y": 0.7738886100101453,
+        "z": 7.0313907788353225
       },
       "quaternion": {
-        "w": 0.7353073277538915,
-        "x": -0.03866445768926196,
-        "y": -0.6756965408890006,
-        "z": -0.035529960507516736
+        "w": 0.6659612490839718,
+        "x": -0.0023537401409989282,
+        "y": 0.7459779643157224,
+        "z": 0.00263654721851419
       }
     },
     "floorViewId": "8d986497-0c08-42f6-8fcf-b83f2aa35c4e",
@@ -10418,9 +11238,9 @@
   "twoDView": {
     "viewportsByFloorId": {
       "8d986497-0c08-42f6-8fcf-b83f2aa35c4e": {
-        "scale": 0.45,
-        "x": 83.43227514399871,
-        "y": 267.77340469047226
+        "scale": 1.9349176319999994,
+        "x": -1926.7687856738569,
+        "y": -72.83699137066537
       }
     }
   },

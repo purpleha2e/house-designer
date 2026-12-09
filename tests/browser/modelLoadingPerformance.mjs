@@ -83,7 +83,7 @@ try {
     window.houseDesignerEngineLog.clear();document.querySelector('[aria-label="Project menu"]').click()})()`)
   await pause(100)
   const started = Date.now()
-  await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Load').click()`)
+  await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Open from device...').click()`)
   let readyMs, settled, lastPrint = 0
   for (let i = 0; i < 1200; i++) {
     await pause(500); settled = await status()

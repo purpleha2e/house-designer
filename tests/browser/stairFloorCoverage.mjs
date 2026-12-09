@@ -25,7 +25,7 @@ try {
   await browser.wait('!!window.perfScene?.()')
   await browser.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
   await browser.wait(`!!document.querySelector('.project-menu-dropdown button')`)
-  await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Load').click()`)
+  await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Open from device...').click()`)
   await browser.wait(`document.querySelector('[aria-label="2D editing floor"]')?.value==='ground' &&
     !!perfScene()?.scene.getObjectByName('model-transform-flight')`)
   const point = await browser.evaluate(`(()=>{const stage=recoveryKonva.stages[0],r=stage.container().getBoundingClientRect();
@@ -78,7 +78,7 @@ try {
   await menuAction('Save to device')
   await browser.wait(`typeof savedStairs==='string'`)
   assert.ok(Math.abs(await browser.evaluate(`JSON.parse(savedStairs).floors[0].models[0].stairFloorCoverage`) - .905 / definition.depth * 100) < .000001)
-  await menuAction('Load')
+  await menuAction('Open from device...')
   await browser.wait(`!!perfScene() && !coverageSlider() && (${preciseGeometry})`,30000)
   assert.deepEqual(browser.errors,[])
   console.log('PASS stair Properties slider, millimetre distance, bevel pitch and saved geometry')

@@ -77,7 +77,7 @@ try {
     await evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(el=>el.textContent.trim()===${JSON.stringify(name)}).click()`)
     await pause(400)
   }
-  await menu('Load')
+  await menu('Open from device...')
   await waitFor('document.body.textContent.includes("creation")')
   await evaluate(`document.querySelector('[aria-label="Roof tools"]').click()`)
   await waitFor(`!!document.querySelector('[aria-label="Roof shape"]')`)
@@ -188,14 +188,14 @@ try {
   await waitForCreatedSurface()
   // Loading the saved project must retain both the settings and visible shape.
   await evaluate(`${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{getFile:async()=>new File([${JSON.stringify(JSON.stringify(saved))}],'roundtrip.house.json')}]`)
-  await menu('Load')
+  await menu('Open from device...')
   await waitFor('document.body.textContent.includes("roundtrip")')
   await waitForCreatedSurface()
   console.log('Full app creates the exact roof preview on the chosen floor and preserves the editing floor through Save and Load')
   // A canopy needs only its mounting wall. Measure the 3D roof in world
   // coordinates so a centreline offset or a second eave extension is visible.
   await evaluate(`${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{getFile:async()=>new File([${JSON.stringify(JSON.stringify(project))}],'canopy.house.json')}]`)
-  await menu('Load')
+  await menu('Open from device...')
   await waitFor('document.body.textContent.includes("canopy")')
   if (!await evaluate(`!!document.querySelector('[aria-label="Roof shape"]')`)) {
     await evaluate(`document.querySelector('[aria-label="Roof tools"]').click()`)
@@ -218,7 +218,7 @@ try {
   await menu('Save')
   await waitFor('window.savedCreationProject.floors[0].roofs[0]?.leanToProjection===1.25')
   await evaluate(`${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{getFile:async()=>new File([JSON.stringify(window.savedCreationProject)],'reopened-canopy.house.json')}]`)
-  await menu('Load')
+  await menu('Open from device...')
   await waitFor('document.body.textContent.includes("reopened-canopy")')
   await checkCanopy('roof-top', 1.25)
   assert.equal(await evaluate(`roofCreateStage().find('.roof-footprint').length`), 0)
@@ -277,7 +277,7 @@ try {
   upperRoofs.floors.find(f=>f.id===floor.id).roofs.push({ ...roof, id:'overlapping-roof' })
   upperRoofs.floors.push({ ...floor, id:'loft', name:'Loft', elevation:6, roofs:[], walls:[] })
   await evaluate(`${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{getFile:async()=>new File([${JSON.stringify(JSON.stringify(upperRoofs))}],'overlapping.house.json')}]`)
-  await menu('Load')
+  await menu('Open from device...')
   await waitFor(`document.querySelector('${editingFloor} option[value="loft"]') !== null`)
   assert.deepEqual(await evaluate(`[...document.querySelector('${editingFloor}').options].map(o=>o.value)`),
     [ground.id,floor.id,'roof:' + floor.id,'loft'])

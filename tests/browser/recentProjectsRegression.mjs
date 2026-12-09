@@ -64,7 +64,7 @@ try {
   const load = async (name, contents = `JSON.stringify(makeProject(${JSON.stringify(name)}))`) => {
     const text = await browser.evaluate(contents)
     await openMenu()
-    await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Load').click()`)
+    await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Open from device...').click()`)
     await selectFile(name + '.json', text)
     await browser.wait(`!!document.querySelector('.viewport-caption')?.textContent.includes(${JSON.stringify(name)})`)
     await openMenu()
@@ -122,7 +122,7 @@ try {
 
   console.log('refresh and fresh contents passed');
   // Invalid loads neither replace the model nor pollute the recent list.
-  await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Load').click()`)
+  await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Open from device...').click()`)
   await selectFile('Invalid.json', '{}')
   await browser.wait(`document.querySelector('.editor-dialog[open]')?.textContent.includes('Invalid.json')`)
   await browser.evaluate(`document.querySelector('.editor-dialog button').click()`)
@@ -138,7 +138,7 @@ try {
 
   console.log('invalid and missing files passed');
   // Normal Load stores a copy that Recent can reopen without a file handle.
-  await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Load').click()`)
+  await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Open from device...').click()`)
   await selectFile('Portable.json', await browser.evaluate(`JSON.stringify(makeProject('Portable'))`))
   await browser.wait(`!!document.querySelector('.viewport-caption')?.textContent.includes('Portable')`)
   await openMenu()

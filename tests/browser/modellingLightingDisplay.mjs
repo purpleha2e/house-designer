@@ -18,8 +18,8 @@ try {
   await browser.call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/browser/editorRegression.html?lightingModel=modelling` })
   await browser.wait('!!window.perfScene?.() && !!document.querySelector(\'[aria-label="Project menu"]\')')
   await browser.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
-  await browser.wait(`[...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Load')`)
-  await browser.evaluate(`[...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Load').click()`)
+  await browser.wait(`[...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Open from device...')`)
+  await browser.evaluate(`[...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Open from device...').click()`)
   const ready = `(() => {
     const s = window.perfScene?.(), data = s?.scene.userData;
     return data?.modellingLighting?.state === 'ready' && !data.modellingLighting.pending &&

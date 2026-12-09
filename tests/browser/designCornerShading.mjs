@@ -23,7 +23,7 @@ try {
   await browser.call('Page.navigate',{url:`http://127.0.0.1:${process.argv[2]??5173}/?lightingModel=design`})
   await browser.wait(`!!document.querySelector('[aria-label="Project menu"]')`)
   await browser.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
-  await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Load').click()`)
+  await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Open from device...').click()`)
   await browser.wait(`document.querySelector('[aria-label="2D editing floor"]')?.value==='room'`)
   await browser.evaluate(`(async()=>{
     const {getEditorFiber,getEditorState}=await import('/tests/browser/rendererTestModules.ts')

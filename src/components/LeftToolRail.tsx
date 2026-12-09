@@ -2,6 +2,7 @@ import { useMeasurementUnits } from '../editorSettings'
 import { useState, type ReactNode } from 'react'
 import { PlanFloorSelect } from './PlanFloorSelect'
 import { MaterialLibraryTree } from './MaterialLibraryTree'
+import { ObjectRollout, type ObjectRolloutLibrary } from './ObjectRollout'
 import { useMaterialFolders } from '../materials/useMaterialFolders'
 import type {
   FloorLevel,
@@ -12,7 +13,7 @@ import type {
 } from '../types'
 import { MAX_WALL_HEIGHT_METERS } from '../wallGeometry'
 
-export type RailPanel = 'align' | 'floor' | 'materials' | 'wall'
+export type RailPanel = 'align' | 'floor' | 'materials' | 'objects' | 'wall'
 type WallMaterialMode = 'full' | 'lower'
 type ModelAlignDirection = 'bottom' | 'left' | 'right' | 'top'
 
@@ -51,6 +52,7 @@ type LeftToolRailProps = {
   isSplittingWall: boolean
   isRoofMode: boolean
   materials: SurfaceMaterialProduct[]
+  objectLibrary: ObjectRolloutLibrary
   openPanel: RailPanel | null
   selectedSurface: SelectableSurface | null
   selectedModelCount: number
@@ -61,6 +63,7 @@ type LeftToolRailProps = {
   onAddEmptyFloor: () => void
   onAddFloor: () => void
   onAddCeilingLoftFloor: () => void
+  onAddObject: (id: string) => void
   addLoftFloorDisabledReason: string | null
   onApplyMaterial: (options: {
     coverageHeight?: number
@@ -75,6 +78,7 @@ type LeftToolRailProps = {
   onDeleteFloor: () => void
   onInternalWallThicknessChange: (thickness: number) => void
   onOpenModelSelector: () => void
+  onOpenKitchenDesigner: () => void
   onOpenMaterialEditor?: () => void
   onPanelChange: (panel: RailPanel | null) => void
   onRoofModeChange: (isRoofMode: boolean) => void
@@ -141,11 +145,9 @@ function IconSvg({
 function WallIcon() {
   return (
     <IconSvg>
-      <g fill="currentColor" stroke="none">
-        <path d="M2 2.5h4.25v4H2z M7.25 2.5h9.5v4h-9.5z M17.75 2.5H22v4h-4.25z" />
-        <path d="M2 7.5h9.5v4H2z M12.5 7.5H22v4h-9.5z" />
-        <path d="M2 12.5h4.25v4H2z M7.25 12.5h9.5v4h-9.5z M17.75 12.5H22v4h-4.25z" />
-        <path d="M2 17.5h9.5v4H2z M12.5 17.5H22v4h-9.5z" />
+      <g strokeWidth="1.6">
+        <path d="M6 4.5h16v3.75h-4V12h4v3.75h-4v3.75H2v-3.75h4V12H2V8.25h4Z" />
+        <path d="M6 8.25h12M6 12h12M6 15.75h12M14 4.5v3.75M10 8.25V12M14 12v3.75M10 15.75v3.75" />
       </g>
     </IconSvg>
   )
@@ -154,19 +156,9 @@ function WallIcon() {
 function FloorIcon() {
   return (
     <IconSvg>
-      <g transform="translate(2 2) scale(.5)" fill="currentColor" stroke="none">
-        <path d="M0 0h4L0 4z M0 5.5 5.5 0h1L10.5 4 0 14.5z
-                 M8.5 0h10l4.5 4.5-5 5z M20.5 0h8l-4 4z
-                 M19 10.5 29.5 0h2L36 4.5 24 16.5z M33.5 0H40v6.5z" />
-        <path d="m6.5 10 5-5 17 17-5 5z M31.5 10l5-5 3.5 3.5v10z
-                 m-7 7 6-6 5 5-6 6z M0 16.5l5.5-5.5 5 5-7 7L0 19.5z
-                 M0 21.5l2.5 2.5L0 26.5z" />
-        <path d="m24.5 28 12-12 3.5 3.5v3l-10.5 10.5z
-                 M0 28.5l11.5-11.5 5 5-13 13L0 31.5z
-                 m11.5 0 6-6 11 11-6 6z M0 33.5 2.5 36 0 38.5z
-                 M0 40l10.5-10.5 5 5L10 40z M12 40l4.5-4.5L21 40z
-                 M24 40l11-11 5 5-6 6z M36 28l4-4v8z M36 40l4-4v4z" />
-      </g>
+      <path d="M12 2 22 7l-10 5L2 7Z" />
+      <path d="m7 9.5-5 2.5 10 5 10-5-5-2.5M7 14.5 2 17l10 5 10-5-5-2.5" />
+      <path d="m4.5 13.25 5-2.5m-2.5 3.75 10-5m-7.5 6.25 10-5" strokeWidth="1.2" />
     </IconSvg>
   )
 }
@@ -174,10 +166,8 @@ function FloorIcon() {
 function RoofIcon() {
   return (
     <IconSvg>
-      <path d="M3 14 12 5l9 9" />
-      <path d="M6 13h12" />
-      <path d="M7 13v6h10v-6" />
-      <path d="M12 5v14" />
+      <path d="M8.5 8H6L2 19h12l4-11h-6.5M18 8l4 11h-5.25" />
+      <path d="M8.5 5.25h3v5.5h-3Z" />
     </IconSvg>
   )
 }
@@ -195,14 +185,14 @@ function ModelIcon() {
 function MaterialIcon() {
   return (
     <IconSvg>
-      <path d="M6 4h12v16H6z" />
-      <path d="M6 8h12" />
-      <path d="M6 12h12" />
-      <path d="M6 16h12" />
-      <path d="M10 4v4" />
-      <path d="M14 8v4" />
-      <path d="M10 12v4" />
-      <path d="M14 16v4" />
+      <path d="M6.5 15.75 4.5 17.75 2 15.25 3.75 13.5 2 11.75 3.75 10 2 8.25
+               3.75 6.5 2 4.75 4.5 2.25 6.25 4 8 2.25 9.75 4 11.5 2.25 13.25 4
+               15 2.25 17.5 4.75 16 6.25" />
+      <path d="M9 6.25 10.75 8 12.5 6.25 14.25 8 16 6.25 17.75 8 19.5 6.25
+               22 8.75 20.25 10.5 22 12.25 20.25 14 22 15.75 20.25 17.5 22 19.25
+               19.5 21.75 17.75 20 16 21.75 14.25 20 12.5 21.75 10.75 20 9 21.75
+               6.5 19.25 8.25 17.5 6.5 15.75 8.25 14 6.5 12.25 8.25 10.5 6.5 8.75Z" />
+      <path d="M8.25 10.5h12m-12 3.5h12m-12 3.5h12M10.75 8v12m3.5-12v12m3.5-12v12" />
     </IconSvg>
   )
 }
@@ -275,6 +265,7 @@ export function LeftToolRail({
   isRoofMode,
   isRoofView = false,
   materials,
+  objectLibrary,
   openPanel,
   selectedSurface,
   selectedModelCount,
@@ -284,12 +275,14 @@ export function LeftToolRail({
   onAddEmptyFloor,
   onAddFloor,
   onAddCeilingLoftFloor,
+  onAddObject,
   addLoftFloorDisabledReason,
   onApplyMaterial,
   onAlignModels,
   onDeleteFloor,
   onInternalWallThicknessChange,
   onOpenModelSelector,
+  onOpenKitchenDesigner,
   onOpenMaterialEditor,
   onPanelChange,
   onRoofModeChange,
@@ -498,7 +491,7 @@ export function LeftToolRail({
         >
           <RoofIcon />
         </IconButton>
-        <IconButton label="Add object" onClick={onOpenModelSelector}>
+        <IconButton active={openPanel === 'objects'} label="Add object" onClick={() => togglePanel('objects')}>
           <ModelIcon />
         </IconButton>
         <IconButton
@@ -508,17 +501,12 @@ export function LeftToolRail({
         >
           <MaterialIcon />
         </IconButton>
-        <IconButton
-          active={openPanel === 'align'}
-          disabled={selectedModelCount < 2}
-          label="Align"
-          onClick={() => togglePanel('align')}
-        >
-          <AlignIcon />
-        </IconButton>
       </nav>
 
-      {openPanel ? (
+      <ObjectRollout open={openPanel === 'objects'} {...objectLibrary} onOpenBrowser={onOpenModelSelector}
+        onOpenKitchenDesigner={onOpenKitchenDesigner} onAddObject={onAddObject} />
+
+      {openPanel && openPanel !== 'objects' ? (
         <aside className={`left-tool-flyout${openPanel === 'materials' ? ' materials-flyout' : ''}`} aria-label={`${openPanel} tools`}>
           {openPanel === 'wall' ? (
             <>
@@ -832,18 +820,23 @@ export function LeftToolRail({
 }
 
 type EditToolbarProps = {
+  canAlign: boolean
   canCopy: boolean
   canPaste: boolean
   canRedo: boolean
   canUndo: boolean
+  isAlignOpen: boolean
   onCopy: () => void
   onCut: () => void
   onPaste: () => void
   onRedo: () => void
+  onToggleAlign: () => void
   onUndo: () => void
 }
 
-export function EditToolbar({ canCopy, canPaste, canRedo, canUndo, onCopy, onCut, onPaste, onRedo, onUndo }: EditToolbarProps) {
+export function EditToolbar({
+  canAlign, canCopy, canPaste, canRedo, canUndo, isAlignOpen, onCopy, onCut, onPaste, onRedo, onToggleAlign, onUndo,
+}: EditToolbarProps) {
   return <div className="edit-toolbar" role="group" aria-label="Edit actions">
     <IconButton disabled={!canUndo} label="Undo" onClick={onUndo}>
       <UndoIcon />
@@ -859,6 +852,9 @@ export function EditToolbar({ canCopy, canPaste, canRedo, canUndo, onCopy, onCut
     </IconButton>
     <IconButton disabled={!canPaste} label="Paste" onClick={onPaste}>
       <PasteIcon />
+    </IconButton>
+    <IconButton active={isAlignOpen} disabled={!canAlign} label="Align" onClick={onToggleAlign}>
+      <AlignIcon />
     </IconButton>
   </div>
 }

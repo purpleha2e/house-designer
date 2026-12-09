@@ -38,7 +38,7 @@ export type WindowExclusion = NonNullable<FloorLevel['assistantWindowExclusion']
 
 export type DesignProposal = {
   version: 1; id: string; projectId: string; sourceRevision: string; floorId: string; floorName: string;
-  method?: 'agent' | 'room-redesign' | 'stair-placement' | 'extension' | 'coordinated' | 'model-variants' | 'plan-import' | 'opening-fit' | 'floor-alignment';
+  method?: 'agent' | 'room-redesign' | 'stair-placement' | 'extension' | 'coordinated' | 'model-variants' | 'plan-import' | 'opening-fit' | 'floor-alignment' | 'kitchen-layout';
   coordinated?: ToolArguments<'compose_two_storey_layout'>;
   extensionBasis?: ExtensionBasis;
   redesign?: RoomRedesign;

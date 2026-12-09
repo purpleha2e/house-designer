@@ -15,6 +15,7 @@ function placement(model: ModelDefinition) {
   if (isOpeningModel(model)) return 'Wall opening'
   if (model.placement === 'wall-mounted') return 'Wall'
   if (model.placement === 'ceiling-mounted') return 'Ceiling'
+  if (model.placement === 'any-surface') return 'Any surface'
   if (canMountObjectOnWall(model)) return 'Floor or wall'
   return 'Floor'
 }

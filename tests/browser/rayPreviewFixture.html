@@ -1,0 +1,94 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>* { margin: 0 } canvas { display: block }</style>
+<canvas id="preview"></canvas>
+<script type="module">
+import { BoxGeometry, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, PerspectiveCamera, Scene } from 'three'
+import { createRayPreview } from '@habreno/ray-preview'
+
+const scene = new Scene()
+function box(size, position, color = 0xdddddd) {
+  const mesh = new Mesh(new BoxGeometry(...size), new MeshStandardMaterial({ color }))
+  mesh.position.set(...position)
+  scene.add(mesh)
+  return mesh
+}
+// Camera inside a closed room. A lamp 15 cm beyond the 1 cm rear wall
+// should contribute zero, including through indirect paths.
+const rear = box([4.1, 3.1, .01], [0, 1.5, -2])
+const opaqueWall = rear.material
+box([4.1, 3.1, .1], [0, 1.5, 2])
+box([.1, 3.1, 4.1], [-2, 1.5, 0], 0xd02b19)
+box([.1, 3.1, 4.1], [2, 1.5, 0])
+const floor = box([4.1, .1, 4.1], [0, 0, 0])
+box([4.1, .1, 4.1], [0, 3, 0])
+const stool = box([.9, .18, .8], [0, .76, -.5], 0x95613e)
+const camera = new PerspectiveCamera(65, 1.5, .02, 50)
+camera.position.set(0, 1.5, 1.8)
+camera.lookAt(0, 1, -1)
+camera.updateMatrixWorld()
+const status = window.rayStats = { builds: 0, transformUpdates: 0, lightUpdates: 0 }
+const input = { lamps: [], azimuth: 0, elevation: 1, sunPower: 0, sunColor: 0xffffff, sky: [0,0,0] }
+const lamp = z => ({ kind: 'point', position: [0,2,z], target: [0,1,z], color: '#ffffff', power: 65, distance: 12, falloff: 2 })
+input.lamps = [lamp(-2.15)]
+const fail = reason => window.rayError = String(reason)
+try {
+  const preview = await createRayPreview(document.querySelector('canvas'), {
+    original: m => m, cameraHidden: () => false, glazing: () => false, include: () => true, blocker: () => false,
+    weights: '/render-models/oidn/rt_hdr_calb_cnrm.tza',
+  }, status, fail)
+  await preview.syncScene(scene, camera, input)
+  window.editRayRoom = async action => {
+    status.stage = 'updating'
+    if (action === 'lamp') input.lamps = [lamp(0)]
+    if (action === 'off') input.lamps = []
+    if (action === 'move') { stool.position.x = 1.1; await preview.syncScene(scene, camera, input) }
+    if (action === 'sun') { input.azimuth = 1.4; input.sunPower = 1.5; input.sky = [.5,.6,.8] }
+    if (action === 'window') {
+      rear.material = new MeshPhysicalMaterial({ transmission: 1, roughness: 0, ior: 1.5, thickness: 0 })
+      camera.position.set(0,1.5,0)
+      camera.lookAt(2,1.5,0)
+      await preview.syncScene(scene, camera, input)
+    }
+    if (action === 'bounce') {
+      input.sky = [0,0,0]
+      input.sunPower = 0
+      rear.material = opaqueWall
+      input.lamps = [{ ...lamp(0), kind: 'spot', position: [0,2,0], target: [0,0,0], angle: .35, penumbra: .1 }]
+      camera.position.set(0,1.2,1)
+      camera.lookAt(0,3,.1)
+      await preview.syncScene(scene, camera, input)
+    }
+    if (action === 'blackFloor') {
+      floor.material = new MeshStandardMaterial({ color: 0, roughness: 1, metalness: 0 })
+      await preview.syncScene(scene, camera, input)
+    }
+    if (action === 'softShadow') {
+      scene.clear()
+      box([3,3,.01],[0,0,-.005])
+      window.shadowEdge = box([2,2,.001],[-1,0,1],0)
+      camera.position.set(0,0,.15)
+      camera.lookAt(0,0,0)
+      input.lamps = [{ ...lamp(2), kind: 'spot', position:[0,0,2], target:[0,0,0], angle:.65, penumbra:.1 }]
+      await preview.syncScene(scene, camera, input)
+    }
+    if (action === 'widerEmitter') input.lamps = input.lamps.map(light => ({ ...light, diameter: .12 }))
+    if (action === 'contact') {
+      input.lamps = input.lamps.map(light => ({ ...light, diameter: .06 }))
+      window.shadowEdge.position.z = .25
+      await preview.syncScene(scene, camera, input)
+    }
+    if (action === 'sunLeft' || action === 'sunRight') {
+      input.lamps = []
+      input.sunPower = 1
+      input.azimuth = Math.PI/2 + (action === 'sunLeft' ? -.25 : .25)
+      input.elevation = .1
+    }
+  }
+  function frame() {
+    if (window.rayError) return
+    try { preview.draw(camera, 144, 96, 1, input); requestAnimationFrame(frame) } catch (error) { fail(error.stack) }
+  }
+  frame()
+} catch (error) { fail(error.stack) }
+</script>

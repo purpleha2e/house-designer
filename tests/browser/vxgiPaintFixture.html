@@ -1,0 +1,56 @@
+<!doctype html>
+<style>body { margin: 0 }</style>
+<canvas style="width:720px;height:420px"></canvas>
+<script type="module">
+import { BoxGeometry, Color, DataTexture, DirectionalLight, Mesh, MeshStandardMaterial, PerspectiveCamera, RepeatWrapping, Scene, TextureLoader, Vector2 } from 'three'
+import paint from '../../materials/Satin-white-painted-wood.material.json'
+import { openVxgiViewport } from '../../src/vxgiViewport.js'
+
+try {
+  const texture = await new TextureLoader().loadAsync(paint.pbr.normalTextureUrl)
+  texture.wrapS = texture.wrapT = RepeatWrapping
+  texture.repeat.set(2, 2)
+  texture.rotation = Math.PI / 2
+  const scene = new Scene()
+  scene.background = new Color('#27313a')
+  const pixels = document.createElement('canvas')
+  pixels.width = texture.image.width
+  pixels.height = texture.image.height
+  const context = pixels.getContext('2d')
+  context.drawImage(texture.image, 0, 0)
+  const data = new DataTexture(context.getImageData(0, 0, pixels.width, pixels.height).data, pixels.width, pixels.height)
+  data.rotation = texture.rotation
+  data.repeat.copy(texture.repeat)
+  data.wrapS = data.wrapT = RepeatWrapping
+  data.flipY = texture.flipY
+  data.generateMipmaps = texture.generateMipmaps
+  data.minFilter = texture.minFilter
+  data.magFilter = texture.magFilter
+  data.needsUpdate = true
+  // Image paint, the same map with zero bump, a byte-backed normal, and flat paint.
+  for (const [index, normalStrength, map] of [[0,.3,texture], [1,0,texture], [2,.3,data], [3,0,null]]) {
+    const panel = new Mesh(new BoxGeometry(.84, 2.2, .05), new MeshStandardMaterial({
+      color: 0xffffff, roughness: .3, normalMap: map, normalScale: new Vector2(normalStrength, -normalStrength),
+    }))
+    panel.position.x = (index - 1.5) * .9
+    scene.add(panel)
+  }
+  const sun = new DirectionalLight(0xfff8ee, 1.3)
+  sun.userData.houseDesignerRole = 'sun-light'
+  sun.castShadow = true
+  scene.add(sun, sun.target)
+  const camera = new PerspectiveCamera(38, 720/420,.05,30)
+  camera.position.set(0,0,3.35)
+  camera.lookAt(0,0,0)
+  const canvas = document.querySelector('canvas')
+  const renderer = await openVxgiViewport(scene,canvas,()=>false,error=>{window.paintError=error})
+  window.paintSweep = async (x,y) => {
+    sun.position.set(x,y,10)
+    const start = await renderer.render(camera,720,420,1.414,false,0)
+    for(let i=0;i<5;i++) await renderer.render(camera,720,420,1.414,false,0)
+    return start
+  }
+  await window.paintSweep(0,1.8)
+  window.paintReady = true
+} catch(error) { window.paintError=error.stack }
+</script>

@@ -1,0 +1,138 @@
+.bricklaying-progress {
+  --bricklaying-duration: 4.4s;
+  --bricklaying-course-left: 13px;
+  --bricklaying-brick-width: 38px;
+  --bricklaying-joint: 3px;
+  display: block;
+  position: relative;
+  width: 148px;
+  height: 70px;
+  overflow: hidden;
+}
+
+.bricklaying-base, .bricklaying-top {
+  position: absolute;
+  display: flex;
+  gap: var(--bricklaying-joint);
+}
+
+.bricklaying-base {
+  left: var(--bricklaying-course-left);
+  top: 50px;
+}
+
+.bricklaying-brick {
+  width: var(--bricklaying-brick-width);
+  height: 16px;
+  border-radius: 2px;
+  background: linear-gradient(#f5b18a 0 3px, #d9815d 3px, #b55a43);
+  box-shadow: inset -3px -2px 0 #80332444, inset 1px 0 0 #ffe0bc88;
+}
+
+.bricklaying-base .bricklaying-brick:nth-child(2) {
+  background: linear-gradient(#ffc19b 0 3px, #e08e66 3px, #bf6649);
+}
+
+.bricklaying-mortar {
+  position: absolute;
+  top: 45px;
+  left: var(--bricklaying-course-left);
+  width: 120px;
+  height: 5px;
+  background: linear-gradient(#e6dcd0, #b9ada2);
+  clip-path: polygon(0 36%, 8% 18%, 15% 26%, 23% 5%, 42% 23%, 53% 12%, 71% 21%, 87% 10%, 100% 36%, 99% 100%, 0 100%);
+  transform-origin: left center;
+  animation: bricklaying-spread var(--bricklaying-duration) linear infinite;
+}
+
+.bricklaying-trowel {
+  position: absolute;
+  top: 24px;
+  left: 0;
+  width: 66px;
+  height: 25px;
+  animation: bricklaying-sweep var(--bricklaying-duration) linear infinite;
+}
+
+.bricklaying-blade {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 39px;
+  height: 15px;
+  clip-path: polygon(0 85%, 5% 68%, 91% 0, 100% 10%, 96% 76%, 15% 100%);
+  background: linear-gradient(162deg, #758a9b 27%, #f2f7fa 48%, #a8bbc9 66%, #5c788d 84%);
+}
+
+.bricklaying-handle {
+  position: absolute;
+  left: 33px;
+  top: 9px;
+  width: 13px;
+  height: 3px;
+  transform-origin: left center;
+  transform: rotate(-24deg);
+  border-radius: 2px;
+  background: #a8bfce;
+}
+
+.bricklaying-handle::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  top: -3px;
+  width: 22px;
+  height: 9px;
+  border-radius: 5px 4px 4px 5px;
+  background: linear-gradient(#e9aa70, #a5593d);
+  box-shadow: inset 2px 0 #f3bd8c;
+}
+
+.bricklaying-top {
+  top: 31px;
+  left: calc(var(--bricklaying-course-left) + (var(--bricklaying-brick-width) + var(--bricklaying-joint)) / 2);
+}
+
+.bricklaying-top .bricklaying-brick {
+  animation: var(--bricklaying-placement) var(--bricklaying-duration) infinite;
+}
+
+.bricklaying-top .bricklaying-brick:first-child {
+  --bricklaying-placement: bricklaying-place-first;
+}
+
+.bricklaying-top .bricklaying-brick:last-child {
+  --bricklaying-placement: bricklaying-place-second;
+}
+
+@keyframes bricklaying-sweep {
+  0%, 4% { opacity: 0; transform: translate(-15px, -7px) rotate(-6deg); }
+  9% { opacity: 1; transform: translate(-9px, 0); }
+  30% { opacity: 1; transform: translate(105px, 0); }
+  36%, 100% { opacity: 0; transform: translate(133px, -17px) rotate(-15deg); }
+}
+
+@keyframes bricklaying-spread {
+  0%, 9% { opacity: 1; transform: scaleX(0); }
+  30%, 90% { opacity: 1; transform: scaleX(1); }
+  98%, 100% { opacity: 0; transform: scaleX(1); }
+}
+
+@keyframes bricklaying-place-first {
+  0%, 35% { opacity: 0; transform: translate(25px, -27px) rotate(8deg); }
+  40% { opacity: 1; transform: translate(16px, -23px) rotate(6deg); }
+  51%, 90% { opacity: 1; transform: translate(0); }
+  98%, 100% { opacity: 0; transform: translate(0); }
+}
+
+@keyframes bricklaying-place-second {
+  0%, 55% { opacity: 0; transform: translate(25px, -27px) rotate(8deg); }
+  60% { opacity: 1; transform: translate(16px, -23px) rotate(6deg); }
+  71%, 90% { opacity: 1; transform: translate(0); }
+  98%, 100% { opacity: 0; transform: translate(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bricklaying-mortar, .bricklaying-top .bricklaying-brick { animation-name: none; }
+  .bricklaying-trowel { display: none; }
+}

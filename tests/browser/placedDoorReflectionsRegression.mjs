@@ -28,7 +28,7 @@ try {
   await call('Page.navigate', { url: `http://127.0.0.1:${process.argv[2] ?? 5180}/tests/browser/editorRegression.html` })
   await wait('!!document.querySelector(\'[aria-label="Project menu"]\')')
   await evaluate('document.querySelector(\'[aria-label="Project menu"]\').click()')
-  await evaluate("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Load').click()")
+  await evaluate("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Open from device...').click()")
   await wait("!!handle('authored')?.envMap && !!handle('override') && perfScene().scene.userData.progressiveStartup?.phase === 'full'")
   assert.deepEqual(await evaluate(`(() => {
     const m = handle('authored')

@@ -5,13 +5,14 @@ import { OrbitControls } from '@react-three/drei'
 import type { ModelDefinition } from '../models/modelLibrary'
 import type { SurfaceMaterialProduct } from '../types'
 import { copyKitchenUnitStyle, createKitchenUnitDesign, getKitchenUnitConstruction, getKitchenUnitDimensions, getKitchenUnitLayouts,
-  getKitchenUnitMaterialRegions, getKitchenUnitSize, kitchenDoorStyles, kitchenHandleFinishes, kitchenHandleStyles, kitchenUnitDefinition, kitchenUnitLayouts, kitchenUnitTypes,
+  getKitchenUnitMaterialIds, getKitchenUnitMaterialRegions, getKitchenUnitSize, kitchenDoorStyles, kitchenHandleFinishes, kitchenHandleStyles, kitchenUnitDefinition, kitchenUnitLayouts, kitchenUnitTypes,
   validateKitchenUnitDesign, type KitchenUnitDesign, type KitchenUnitType } from '../kitchenUnitDesign'
 import { BuilderDialog, BuilderSaveActions } from './ObjectBuilder'
 import { KitchenUnitMesh } from './KitchenUnitMesh'
 import { MaterialChoice } from './MaterialChoice'
 import { ParametricModelMaterials } from './ThreeDView'
-import { PbrEnvironmentProvider } from './PbrEnvironment'
+import { StudioPreviewEnvironment } from './StudioPreviewEnvironment'
+import { kitchenAppearancesMatch } from '../kitchenUnitTemplates'
 
 const colours = [
   { key: 'frontColor', label: 'Front colour' },
@@ -20,17 +21,29 @@ const colours = [
   { key: 'worktopColor', label: 'Worktop colour' },
 ] as const
 
-function KitchenUnitPreview({ design }: { design: KitchenUnitDesign }) {
+function KitchenUnitPreview({ design, materials }: { design: KitchenUnitDesign; materials: SurfaceMaterialProduct[] }) {
   const { width, depth, height } = getKitchenUnitSize(design)
   const aspect = useThree(state => state.size.width / Math.max(1, state.size.height))
   const scale = .73 * Math.min(1, aspect / .86) / Math.max(width, depth, height)
-  const worktop = design.worktopMaterialId
   return <group scale={scale}><group position={[0, -height / 2, -depth / 2]}>
     <KitchenUnitMesh design={design}>
       {root => <ParametricModelMaterials root={root} regions={getKitchenUnitMaterialRegions(design)}
-        materials={worktop ? { hd_worktop: worktop } : undefined} />}
+        materials={getKitchenUnitMaterialIds(design)} products={materials} />}
     </KitchenUnitMesh>
   </group></group>
+}
+
+export function KitchenUnitPreviewCanvas({ design, materials }: { design: KitchenUnitDesign | null; materials: SurfaceMaterialProduct[] }) {
+  return <div className="object-builder-viewport" aria-label="Kitchen unit 3D preview">
+    <Canvas shadows camera={{ position: [.8, .63, 1.45], fov: 43 }} frameloop="demand">
+      <color attach="background" args={['#eff3f5']} />
+      <ObjectPreviewLighting />
+      <StudioPreviewEnvironment intensity={.65}>
+        {design && <KitchenUnitPreview design={design} materials={materials} />}
+      </StudioPreviewEnvironment>
+      <OrbitControls makeDefault enablePan={false} />
+    </Canvas>
+  </div>
 }
 
 export function KitchenUnitBuilder({ definition, materials, models, onClose, onSave }: {
@@ -47,13 +60,17 @@ export function KitchenUnitBuilder({ definition, materials, models, onClose, onS
   const validation = validateKitchenUnitDesign(design)
   const size = getKitchenUnitSize(design)
   const mm = (value: number) => Math.round(value * 1000)
-  const worktop = design.worktopMaterialId
   const unitType = design.unitType ?? 'base'
   const baseUnit = unitType === 'base'
-  const layouts = getKitchenUnitLayouts(unitType)
+  const layouts = getKitchenUnitLayouts(unitType, design.fittedCorner)
   const { plinthHeight, worktopThickness } = getKitchenUnitConstruction(design)
   const hasWorktop = worktopThickness > 0
   const hasPlinth = plinthHeight > 0
+  const finishes = [
+    { key: 'frontMaterialId', part: 'Front panel', color: design.frontColor, visible: true },
+    { key: 'plinthMaterialId', part: 'Plinth', color: design.plinthColor, visible: hasPlinth },
+    { key: 'worktopMaterialId', part: 'Worktop', color: design.worktopColor, visible: hasWorktop },
+  ] as const
   const changingType = definition && (definition.kitchenUnitDesign?.unitType ?? 'base') !== unitType
   const styleSources = models
     .filter(model => model.kitchenUnitDesign && model.id !== definition?.id)
@@ -69,6 +86,7 @@ export function KitchenUnitBuilder({ definition, materials, models, onClose, onS
     const next = createKitchenUnitDesign(nextType)
     setDesign(current => ({ ...current, unitType: nextType,
       layout: getKitchenUnitLayouts(nextType).includes(current.layout) ? current.layout : next.layout,
+      fittedCorner: undefined, endFiller: undefined,
       depth: current.depth === previous.depth ? next.depth : current.depth,
       height: current.height === previous.height ? next.height : current.height,
     }))
@@ -81,7 +99,10 @@ export function KitchenUnitBuilder({ definition, materials, models, onClose, onS
     setError('')
     try {
       const id = definition && !changingType ? definition.id : `custom-kitchen-unit-${crypto.randomUUID()}`
-      await onSave(kitchenUnitDefinition(id, name, design), place)
+      const original = definition?.kitchenUnitDesign
+      const next = original?.styleId && !kitchenAppearancesMatch(original, design)
+        ? { ...design, styleId: undefined, styleName: undefined } : design
+      await onSave(kitchenUnitDefinition(id, name, next), place)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not save the kitchen unit.')
       setBusy(false)
@@ -113,7 +134,7 @@ export function KitchenUnitBuilder({ definition, materials, models, onClose, onS
             {!layouts.includes(design.layout) && <option value={design.layout} disabled>{kitchenUnitLayouts[design.layout]} (existing)</option>}
             {layouts.map(id => <option key={id} value={id}>{kitchenUnitLayouts[id]}</option>)}
           </select></label>
-          {design.layout !== 'glass-front' && <label>Door style<select value={design.doorStyle} onChange={event => update('doorStyle', event.target.value as KitchenUnitDesign['doorStyle'])}>
+          {design.layout !== 'glass-front' && <label>Panel style<select value={design.doorStyle} onChange={event => update('doorStyle', event.target.value as KitchenUnitDesign['doorStyle'])}>
             {Object.entries(kitchenDoorStyles).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
           </select></label>}
           <label>Handles<select value={design.handleStyle} onChange={event => update('handleStyle', event.target.value as KitchenUnitDesign['handleStyle'])}>
@@ -136,31 +157,26 @@ export function KitchenUnitBuilder({ definition, materials, models, onClose, onS
               title="Rounds the upper front edge. Use 0 for a square edge."
               onChange={event => update('frontRollRadius', Number(event.target.value) / 1000)} />
           </label>}
-          {(baseUnit ? colours : colours.slice(0, 2)).map(({ key, label }) => <label key={key}>{label}
-            <input type="color" value={design[key]} disabled={(key === 'plinthColor' && !hasPlinth) || (key === 'worktopColor' && (!hasWorktop || !!worktop))}
+          {(baseUnit ? colours : colours.slice(0, unitType === 'tall' ? 3 : 2)).map(({ key, label }) => <label key={key}>{label}
+            <input type="color" value={design[key]} disabled={(key === 'frontColor' && !!design.frontMaterialId) ||
+              (key === 'plinthColor' && (!hasPlinth || !!design.plinthMaterialId)) ||
+              (key === 'worktopColor' && (!hasWorktop || !!design.worktopMaterialId))}
               onChange={event => update(key, event.target.value)} />
           </label>)}
         </div>
-        {hasWorktop && <div className="object-builder-material"><span>Worktop material</span>
-          <MaterialChoice label="Worktop" value={worktop ?? ''} materials={materials}
-            original={{ color: design.worktopColor, label: 'Worktop colour' }}
-            onChange={id => update('worktopMaterialId', id || undefined)} />
-        </div>}
-        <p>{baseUnit
-          ? 'Overall height includes the plinth and worktop. Set plinth height or worktop thickness to 0 to omit that part.'
-          : 'Place the unit on a wall, then drag it up or down in 3D or set Height above floor in Properties.'}</p>
+        {finishes.filter(finish => finish.visible).map(({ key, part, color }) =>
+          <div className="object-builder-material" key={key}>
+            <span>{part} material</span>
+            <MaterialChoice label={part} value={design[key] ?? ''} materials={materials}
+              original={{ color, label: `${part} colour` }} onChange={id => update(key, id || undefined)} />
+          </div>)}
+        <p>{unitType === 'wall'
+          ? 'Place the unit on a wall, then drag it up or down in 3D or set Height above floor in Properties.'
+          : baseUnit ? 'Overall height includes the plinth and worktop. Set plinth height or worktop thickness to 0 to omit that part.'
+            : 'Overall height includes the plinth.'}</p>
       </fieldset>
-      <div className="object-builder-preview">
-        <div className="object-builder-viewport" aria-label="Kitchen unit 3D preview">
-          <Canvas shadows camera={{ position: [.8, .63, 1.45], fov: 43 }} frameloop="demand">
-            <color attach="background" args={['#eff3f5']} />
-            <ObjectPreviewLighting />
-            <PbrEnvironmentProvider intensity={.48}>
-              {!validation && <KitchenUnitPreview design={design} />}
-            </PbrEnvironmentProvider>
-            <OrbitControls makeDefault enablePan={false} />
-          </Canvas>
-        </div>
+      <div className="object-builder-preview kitchen-builder-preview">
+        <KitchenUnitPreviewCanvas design={validation ? null : design} materials={materials} />
         {!validation && <p>Overall {mm(size.width)} × {mm(size.depth)} × {mm(size.height)} mm</p>}
       </div>
     </div>

@@ -4,17 +4,154 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { S3 } from '@aws-sdk/client-s3'
 import { createWorkspaceService } from '../server/workspace-service.ts'
 import { createLocalWorkspaceObjects } from '../server/workspace-store.ts'
+import { workspaceSpacesFromEnvironment } from '../server/workspace-spaces.ts'
 import sharp from 'sharp'
 import { createFloorPlanTracer } from '../server/floor-plan-trace.ts'
-import { requestFloorPlanTrace } from '../src/assistant/assistantClient.ts'
+import { requestFloorPlanTrace, requestKitchenLayout } from '../src/assistant/assistantClient.ts'
+import { createOpenAiKitchenPlanner, createOpenAiKitchenReviewer } from '../server/openai-kitchen-layout.ts'
+import { kitchenAiEndpoint, kitchenAiInputBytes, kitchenAiRequestIssue, type KitchenAiRequest } from '../src/assistant/kitchenAi.ts'
 
 const origin = 'http://editor.example.test'
 const password = 'correct horse battery staple'
 const project = JSON.stringify({ floors: [{ id: 'ground', walls: [] }] })
 const material = JSON.stringify({ id: 'local-material-test', manufacturer: 'My materials',
   category: 'wall-covering', productName: 'Private brick', pbr: { baseColor: '#a53c25', roughness: .7 } })
+
+test('Spaces uses private objects and namespaces every key by workspace', async context => {
+  assert.equal(workspaceSpacesFromEnvironment({}), undefined)
+  assert.throws(() => workspaceSpacesFromEnvironment({ WORKSPACE_SPACES_BUCKET: 'private-houses' }))
+  const objects = workspaceSpacesFromEnvironment({
+    WORKSPACE_SPACES_BUCKET: 'private-houses', WORKSPACE_SPACES_REGION: 'lon1',
+    WORKSPACE_SPACES_KEY: 'test-key', WORKSPACE_SPACES_SECRET: 'test-secret',
+  })!
+  const owner = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', file = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+  const location = { Bucket: 'private-houses', Key: `workspaces/${owner}/${file}` }
+  const contents = Buffer.from(project)
+  const put = context.mock.method(S3.prototype, 'putObject', async () => ({}))
+  const get = context.mock.method(S3.prototype, 'getObject', async () => ({ Body: { transformToByteArray: async () => contents } }))
+  const remove = context.mock.method(S3.prototype, 'deleteObject', async () => ({}))
+  await objects.put(owner, file, contents)
+  assert.deepEqual(put.mock.calls[0].arguments[0], { ...location, ACL: 'private', Body: contents, ContentType: 'application/octet-stream' })
+  assert.deepEqual(await objects.get(owner, file), contents)
+  await objects.delete(owner, file)
+  assert.deepEqual(get.mock.calls[0].arguments[0], location)
+  assert.deepEqual(remove.mock.calls[0].arguments[0], location)
+  await assert.rejects(objects.get('another/account', file), /Invalid internal object key/)
+  assert.equal(get.mock.callCount(), 1)
+})
+
+test('the workspace asks OpenAI to choose an editor-validated kitchen option', async () => {
+  const input: KitchenAiRequest = {
+    brief: 'Keep the worktop running under the window.', style: 'Willow',
+    room: { name: 'Kitchen', outline: [{ x: 0, y: 0 }, { x: 4, y: 0 }, { x: 4, y: 4 }, { x: 0, y: 4 }] },
+    zones: [{ minX: 0, minY: 0, maxX: 4, maxY: .65 }],
+    windows: [{ start: { x: 1, y: 0 }, end: { x: 2.2, y: 0 }, sill: 1.05 }],
+    choices: [1, 2].map(id => ({ id, shape: id === 2 ? 'u-shaped' : 'straight', underWindow: id === 2,
+      ...(id === 2 && { aisleMm: 1200 }),
+      cabinets: [{ type: 'Double-door base', widthMm: 600, back: { x: id, y: 0 }, heading: 0 }] })),
+  }
+  const result = { choice: 2, message: 'The second run keeps the worktop below the window.',
+    usage: { inputTokens: 512, outputTokens: 54 } }
+  let choice = result.choice
+  const provider = createOpenAiKitchenPlanner({ apiKey: 'test-key', model: 'test-model' }, async (url, init) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses')
+    const request = JSON.parse(String(init?.body))
+    assert.equal(request.store, false)
+    assert.equal(request.model, 'test-model')
+    assert.equal(request.text.format.strict, true)
+    assert.deepEqual(request.text.format.schema.properties.choice.anyOf[0].enum, [1, 2])
+    assert.deepEqual(JSON.parse(request.input), input)
+    return Response.json({ status: 'completed', usage: { input_tokens: 512, output_tokens: 54 }, output: [{ type: 'message', content: [
+      { type: 'output_text', text: JSON.stringify({ choice, message: result.message }) },
+    ] }] })
+  })
+  const f = await fixture({ kitchenPlanner: provider })
+  try {
+    const submit = (data: unknown) => f.api('/assistant/kitchen', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
+    assert.equal((await submit({ ...input, choices: [] })).status, 400)
+    const response = await submit(input)
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), result)
+    choice = 3
+    assert.equal((await submit(input)).status, 502)
+  } finally { await f.cleanup() }
+})
+
+test('the kitchen client sends one bounded request even with many fitted choices', async t => {
+  const input: KitchenAiRequest = {
+    brief: 'Fit a straight kitchen under the window.', room: { name: 'Kitchen',
+      outline: [{ x: 0, y: 0 }, { x: 18, y: 0 }, { x: 18, y: 4 }, { x: 0, y: 4 }] },
+    style: 'Willow', windows: [], zones: [],
+    choices: Array.from({ length: 12 }, (_, index) => ({
+      id: index + 1, shape: 'straight', underWindow: true,
+      cabinets: Array.from({ length: 60 }, (_, index) => ({
+        type: 'Double-door wall cabinet', widthMm: 300, back: { x: index * .3, y: 0 }, heading: 0,
+      })),
+    })),
+  }
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    requests++
+    assert.equal(url, kitchenAiEndpoint)
+    assert.ok(Buffer.byteLength(String(init.body)) <= kitchenAiInputBytes)
+    const { choices } = JSON.parse(String(init.body)) as KitchenAiRequest
+    assert.ok(choices.length >= 1 && choices.length < input.choices.length)
+    return Response.json({ choice: choices.at(-1)?.id, message: 'A continuous cabinet run.' })
+  })
+  const result = await requestKitchenLayout(input, new AbortController().signal)
+  assert.equal(requests, 1)
+  assert.ok(result.choice)
+})
+
+test('measured kitchen requests accept a detailed room within the byte budget', () => {
+  const outline = Array.from({ length: 192 }, (_, index) => {
+    const angle = index * 2 * Math.PI / 192
+    return { x: Math.round(4000 * Math.cos(angle)) / 1000, y: Math.round(4000 * Math.sin(angle)) / 1000 }
+  })
+  const input: KitchenAiRequest = { brief: 'Run cabinets along both walls.', style: 'Willow', room: { name: 'Kitchen', outline },
+    zones: [], windows: [], choices: [], walls: [{ id: 1, start: { x: 0, y: 0 }, end: { x: 4, y: 0 }, freeMm: [[20, 3980]] }],
+    requirements: { shape: 'auto', tall: true, uppers: true, underWindow: false, twoWalls: true } }
+  assert.ok(Buffer.byteLength(JSON.stringify(input)) < kitchenAiInputBytes)
+  assert.equal(kitchenAiRequestIssue(input), undefined)
+  assert.match(kitchenAiRequestIssue({ ...input, walls: [{ ...input.walls![0], freeMm: [[-20, 3980]] }] }) ?? '', /usable wall lengths/)
+})
+
+test('kitchen visual review accepts one small JPEG and returns its separate OpenAI usage', async () => {
+  let calls = 0
+  const reviewer = createOpenAiKitchenReviewer({ apiKey: 'test-key', model: 'gpt-6.2-sol' }, async (url, init) => {
+    calls++
+    assert.equal(url, 'https://api.openai.com/v1/responses')
+    const request = JSON.parse(String(init?.body))
+    assert.equal(request.store, false)
+    const [text, image] = request.input[0].content
+    assert.deepEqual(JSON.parse(text.text), { brief: 'Keep the window clear.', layout: 'Straight kitchen' })
+    assert.equal(image.type, 'input_image')
+    assert.equal(image.detail, 'low')
+    const { width, height, format } = await sharp(Buffer.from(image.image_url.split(',')[1], 'base64')).metadata()
+    assert.deepEqual([width, height, format], [512, 384, 'jpeg'])
+    return Response.json({ status: 'completed', usage: { input_tokens: 417, output_tokens: 34 }, output: [{ type: 'message', content: [
+      { type: 'output_text', text: JSON.stringify({ message: 'The cabinets leave the window clear.' }) },
+    ] }] })
+  })
+  const f = await fixture({ kitchenReviewer: reviewer })
+  try {
+    const image = async (width: number) => 'data:image/jpeg;base64,' + (await sharp({ create: {
+      width, height: 384, channels: 3, background: '#476755',
+    } }).jpeg().toBuffer()).toString('base64')
+    const submit = (image: string) => f.api('/assistant/kitchen/review', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image, brief: 'Keep the window clear.', layout: 'Straight kitchen' }) })
+    assert.equal((await submit(await image(513))).status, 400)
+    assert.equal((await submit('data:image/jpeg;base64,eA==')).status, 400)
+    const response = await submit(await image(512))
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { message: 'The cabinets leave the window clear.', usage: { inputTokens: 417, outputTokens: 34 } })
+    assert.equal(calls, 1)
+  } finally { await f.cleanup() }
+})
 
 test('floor plan tracing validates the image and sends it in a single structured request', async () => {
   const trace = { walls: [{ start: { x: .1, y: .1 }, end: { x: .9, y: .1 }, kind: 'external' }],
@@ -140,10 +277,13 @@ test('saving a cloud design overwrites its stable ID without duplicate storage a
     const { asset } = await (await f.upload(cookie)).json()
     const updated = JSON.stringify({ floors: [{ id: 'upper', walls: [] }] })
     const path = `/assets/${asset.id}?${new URLSearchParams({ name: 'saved.house.json', kind: 'project' })}`
-    const response = await f.api(path, { method: 'PUT', body: updated }, cookie)
+    const headers = { 'If-Match': `"${asset.sha256}"` }
+    const response = await f.api(path, { method: 'PUT', body: updated, headers }, cookie)
     assert.equal(response.status, 200)
     assert.equal((await response.json()).asset.id, asset.id)
     assert.equal(await (await f.api(`/assets/${asset.id}`, {}, cookie)).text(), updated)
+    assert.equal((await f.api(path, { method: 'PUT', body: project, headers }, cookie)).status, 412)
+    assert.equal(await (await f.api(`/assets/${asset.id}`, {}, cookie)).text(), updated, 'a stale overwrite leaves the newer design intact')
     const list = await (await f.api('/assets', {}, cookie)).json()
     assert.equal(list.assets.length, 1)
     assert.equal(list.workspace.usedBytes, Buffer.byteLength(updated))
@@ -156,6 +296,24 @@ test('saving a cloud design overwrites its stable ID without duplicate storage a
     assert.equal(await (await f.api(`/assets/${asset.id}`, {}, cookie)).text(), updated)
     assert.equal((await f.api(`/assets/${asset.id}`, { method: 'DELETE' }, cookie)).status, 200)
     assert.equal((await (await f.api('/assets', {}, cookie)).json()).workspace.usedBytes, 0)
+  } finally { await f.cleanup() }
+})
+
+test('concurrent saves cannot create two projects with the same name in a workspace', async () => {
+  const f = await fixture()
+  try {
+    const { cookie } = await f.register()
+    const results = await Promise.all([
+      f.upload(cookie, project, 'project', 'Springfield.json'),
+      f.upload(cookie, project, 'project', 'springfield.JSON'),
+    ])
+    assert.deepEqual(results.map(response => response.status).sort(), [201, 409])
+    const response = await f.api('/assets', {}, cookie)
+    const { assets, workspace } = await response.json()
+    assert.equal(assets.length, 1)
+    assert.equal(workspace.usedBytes, Buffer.byteLength(project))
+    const other = await f.register('another@example.test')
+    assert.equal((await f.upload(other.cookie, project, 'project', 'Springfield.json')).status, 201)
   } finally { await f.cleanup() }
 })
 
@@ -257,6 +415,54 @@ test('registration creates a persistent private workspace and an HttpOnly server
   } finally { await f.cleanup() }
 })
 
+test('the local catalogue account can reopen a private workspace on the same computer', async () => {
+  const email = 'admin@housedesigner.local'
+  const localOrigin = 'http://localhost:4173'
+  const cataloguePassword = 'test catalogue password'
+  let verified = 0
+  const f = await fixture({ allowedOrigins: [origin, localOrigin], verifyCatalogueAdmin: async supplied => {
+    verified++
+    return supplied === cataloguePassword ? { id: 'catalogue-admin', email, name: 'Catalogue administrator' } : null
+  } })
+  const login = (password: string, loopbackOrigin = localOrigin, localProxy = true) =>
+    f.api('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }),
+      headers: { Origin: loopbackOrigin, ...(localProxy && { 'X-Habreno-Loopback': '1' }) } })
+  try {
+    assert.equal((await login(cataloguePassword, origin)).status, 401)
+    assert.equal((await login(cataloguePassword, localOrigin, false)).status, 401)
+    assert.equal(verified, 0)
+    assert.equal((await login('wrong password')).status, 401)
+    const first = await login(cataloguePassword)
+    assert.equal(first.status, 200)
+    const session = await first.json()
+    assert.equal(session.user.email, email)
+    assert.match(first.headers.get('set-cookie')!, /HttpOnly/)
+    const cookie = first.headers.get('set-cookie')!.split(';')[0]
+    assert.equal((await f.upload(cookie)).status, 201)
+    await f.restart()
+    const second = await login(cataloguePassword)
+    assert.equal(second.status, 200)
+    assert.equal((await second.json()).workspace.id, session.workspace.id)
+    assert.equal((await f.api('/assets', {}, second.headers.get('set-cookie')!.split(';')[0]).then(response => response.json())).assets.length, 1)
+  } finally { await f.cleanup() }
+})
+
+test('a matching catalogue email cannot take over a password-based workspace', async () => {
+  const email = 'admin@housedesigner.local'
+  const localOrigin = 'http://localhost:4173'
+  const f = await fixture({ allowedOrigins: [origin, localOrigin],
+    verifyCatalogueAdmin: async () => ({ id: 'catalogue-admin', email, name: 'Catalogue administrator' }) })
+  try {
+    const registered = await f.register(email)
+    const signIn = (suppliedPassword: string) => f.api('/auth/login', {
+      method: 'POST', body: JSON.stringify({ email, password: suppliedPassword }),
+      headers: { Origin: localOrigin, 'X-Habreno-Loopback': '1' },
+    })
+    assert.equal((await signIn('catalogue password')).status, 401)
+    assert.equal((await (await signIn(password)).json()).workspace.id, registered.value.workspace.id)
+  } finally { await f.cleanup() }
+})
+
 test('private material and object bytes are inaccessible to other accounts even with a known asset ID', async () => {
   const f = await fixture()
   try {
@@ -308,7 +514,10 @@ test('concurrent uploads cannot overrun a workspace allowance and deletion relea
   const f = await fixture({ quotaBytes: Buffer.byteLength(project) + 1 })
   try {
     const { cookie } = await f.register()
-    const responses = await Promise.all([f.upload(cookie), f.upload(cookie)])
+    const responses = await Promise.all([
+      f.upload(cookie, project, 'project', 'first.json'),
+      f.upload(cookie, project, 'project', 'second.json'),
+    ])
     assert.deepEqual(responses.map(response => response.status).sort(), [201, 413])
     const listing = await (await f.api('/assets', {}, cookie)).json()
     assert.equal(listing.assets.length, 1)

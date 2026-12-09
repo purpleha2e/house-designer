@@ -28,7 +28,7 @@ try {
    await b.evaluate('window.projectFileFixture=undefined')
    await b.call('Page.setInterceptFileChooserDialog',{enabled:true})
   }
-  await b.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()==='Load').click()`)
+  await b.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()==='Open from device...').click()`)
   if(savedProject) {
    const {root}=await b.call('DOM.getDocument')
    const {nodeId}=await b.call('DOM.querySelector',{nodeId:root.nodeId,selector:'input[type=file]'})

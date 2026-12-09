@@ -6,12 +6,15 @@ import { ASSISTANT_PROMPT_LIMIT, mockProvider, type ConversationTurn } from '../
 import type { RevisionGuidance } from '../assistant/layoutPlanner.ts'
 import type { DesignOption, DesignProposal, FloorEdits, PlanningResult } from '../assistant/proposal.ts'
 import type { SceneSnapshot, SceneSource } from '../assistant/scene.ts'
-import type { FloorLevel } from '../types.ts'
+import type { FloorLevel, Point } from '../types.ts'
 import { bounds, transformedFrame } from '../assistant/planGeometry.ts'
 import { extensionDesignSteps, readDimensionedExtension, requestsExtensionLayout, requestsSecondStorey } from '../assistant/extensionBrief.ts'
 import { FloorPlanImport } from './FloorPlanImport.tsx'
 import { buildImportedOpeningFit } from '../assistant/floorPlanImport.ts'
 import { modelsById } from '../models/modelLibrary.ts'
+import { isKitchenLayoutRequest, requestedKitchenFloor, type KitchenAreaOverlay } from '../assistant/kitchenLayout'
+import type { KitchenStyle } from '../kitchenUnitTemplates'
+import { KitchenLayoutPanel } from './KitchenLayoutPanel'
 import './DesignAssistant.css'
 
 type ProposalSet = { options: DesignOption[]; floors: FloorLevel[]; revision: string; floorChoice: 'current' | 'upstairs'; extensionBrief?: string }
@@ -28,6 +31,18 @@ type Props = {
   captureSource: () => SceneSource
   onPreview: Preview
   onApply: (proposal: DesignProposal, edits: FloorEdits, floors: FloorLevel[]) => boolean
+  kitchen?: {
+    projectId: string
+    selectedRoomSignature: string | null
+    getProjectStyles: () => KitchenStyle[]
+    onOpenDesigner: () => void
+    onDrawZones: (roomSignature: string) => void
+    onAreaOverlay: (overlay: KitchenAreaOverlay | null) => void
+    drawingZones: boolean
+    onSelectFloor: (floorId: string) => void
+    onFocus: (floor: FloorLevel, eye: Point, target: Point) => void
+    onCapture: (modelId: string, signal: AbortSignal) => Promise<string>
+  }
 }
 
 const localExample = 'Design the upstairs with three bedrooms, a good-sized bathroom and an airy landing.'
@@ -74,6 +89,8 @@ export function DesignAssistant(props: Props) {
   const [report, setReport] = useState<AgentReport | null>(null)
   const [retryRequest, setRetryRequest] = useState<RetryRequest | null>(null)
   const [importOpen, setImportOpen] = useState(false)
+  const [kitchenRequest, setKitchenRequest] = useState<string | null>(null)
+  const kitchenAutoPreview = useRef(false)
   const [alignFloorId, setAlignFloorId] = useState<string | null>(null)
   const [openingFit, setOpeningFit] = useState<{ option: DesignOption; floors: FloorLevel[]; revision: string } | null>(null)
   const pending = useRef<AbortController | null>(null)
@@ -119,6 +136,12 @@ export function DesignAssistant(props: Props) {
 
   const submit = async (text: string, originalBrief?: string, retriedHistory?: ConversationTurn[]) => {
     if (!text || pending.current) return
+    if (props.kitchen && isKitchenLayoutRequest(text)) {
+      setHistory(turns => [...turns.slice(-23), { role: 'user', text }])
+      openKitchen(text)
+      setPrompt('')
+      return
+    }
     const controller = new AbortController()
     pending.current = controller
     setBusy('planning')
@@ -249,6 +272,17 @@ export function DesignAssistant(props: Props) {
     }
   }
 
+  function openKitchen(request: string) {
+    kitchenAutoPreview.current = !!request.trim()
+    const requestedFloor = requestedKitchenFloor(request, floors)
+    if (requestedFloor && requestedFloor.id !== props.activeFloorId) props.kitchen?.onSelectFloor(requestedFloor.id)
+    setProposals(null)
+    setRetryRequest(null)
+    setReport(null)
+    props.onPreview(null, floors, revision)
+    setKitchenRequest(request)
+  }
+
   const apply = async () => {
     if (!current || pending.current) return
     const controller = new AbortController()
@@ -294,6 +328,24 @@ export function DesignAssistant(props: Props) {
 
   if (!open) return null
   const activeFloor = floors.find(floor => floor.id === props.activeFloorId)
+  if (kitchenRequest !== null && activeFloor && props.kitchen) return <KitchenLayoutPanel key={activeFloor.id}
+    request={kitchenRequest} floor={activeFloor} floors={floors} revision={revision}
+    consumeAutoPreview={() => {
+      const pending = kitchenAutoPreview.current
+      kitchenAutoPreview.current = false
+      return pending
+    }}
+    projectId={props.kitchen.projectId} selectedRoomSignature={props.kitchen.selectedRoomSignature}
+    projectStyles={props.kitchen.getProjectStyles()}
+    onPreview={option => props.onPreview(option, floors, revision)}
+    onApply={option => props.onApply(option.proposal, option.edits, floors)}
+    onFocus={props.kitchen.onFocus} onCapture={props.kitchen.onCapture} onOpenDesigner={props.kitchen.onOpenDesigner}
+    onDrawZones={props.kitchen.onDrawZones} drawingZones={props.kitchen.drawingZones} onAreaOverlay={props.kitchen.onAreaOverlay}
+    onBack={message => {
+      setKitchenRequest(null)
+      if (message) append(message)
+    }} />
+  if (props.kitchen?.drawingZones) return null
   const closeOpeningFit = () => {
     setOpeningFit(null)
     props.onPreview(null, floors, revision)
@@ -341,6 +393,7 @@ export function DesignAssistant(props: Props) {
       <button type="button" className="design-assistant-close" onClick={props.onClose} aria-label="Collapse AI Design Assistant">×</button>
     </header>
     <div className="design-assistant-import-action">
+      {props.kitchen && <button type="button" disabled={!!busy || !activeFloor} onClick={() => openKitchen('')}>Kitchen Assistant</button>}
       <button type="button" disabled={!!busy || !activeFloor || import.meta.env.VITE_STATIC_EDITOR === '1'}
         title={import.meta.env.VITE_STATIC_EDITOR === '1' ? 'AI tracing requires a workspace server.' : undefined} onClick={() => {
         setProposals(null)

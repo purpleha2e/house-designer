@@ -8,7 +8,6 @@ type PbrMaterial = Material & {
 type EnvironmentMappedMaterial = Material & {
   envMap: Texture | null
   envMapIntensity: number
-  metalness: number
 }
 
 function clampUnitInterval(value: number, fallback: number) {
@@ -63,21 +62,21 @@ export function applyImportedPbrEnvironment(
   environmentMap: Texture | null,
   intensity: number,
 ) {
+  if (!('metalness' in material) || typeof material.metalness !== 'number' ||
+    material.metalness < importedMetalIblThreshold) return false
+  return applyPbrEnvironment(material, environmentMap, intensity)
+}
+
+export function applyPbrEnvironment(material: Material, environmentMap: Texture | null, intensity: number) {
   if (
     !('envMap' in material) ||
     !('envMapIntensity' in material) ||
-    typeof material.envMapIntensity !== 'number' ||
-    !('metalness' in material) ||
-    typeof material.metalness !== 'number'
+    typeof material.envMapIntensity !== 'number'
   ) {
     return false
   }
 
   const environmentMappedMaterial = material as EnvironmentMappedMaterial
-  if (environmentMappedMaterial.metalness < importedMetalIblThreshold) {
-    return false
-  }
-
   const nextIntensity = Number.isFinite(intensity) ? Math.max(0, intensity) : 0
   const mapChanged = environmentMappedMaterial.envMap !== environmentMap
   const intensityChanged =

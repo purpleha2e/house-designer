@@ -17,7 +17,8 @@ import { NodeIO } from '@gltf-transform/core'
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions'
 import { getMaterialVariationMetadata } from './material-variation-metadata.mjs'
 import { readModelMaterialNames } from './model-material-names.mjs'
-import { isObjectCatalogueId, readObjectCatalogue, readObjectCatalogueEntry } from '../src/models/objectCatalogue.ts'
+import { isObjectCatalogueId, readModelPlacement, readObjectCatalogue, readObjectCatalogueEntry,
+  readObjectCatalogueFolder, readObjectCatalogueFolders } from '../src/models/objectCatalogue.ts'
 import { changeMaterialCatalogue, emptyMaterialCatalogue, getMaterialCatalogueFolder, readMaterialCatalogueLayout } from '../src/materials/materialCatalogueLayout.ts'
 import { normalizeMaterialFolder } from '../src/materials/materialFolderPath.ts'
 import { normalizeMaterialLabel, parseSurfaceCategory } from '../src/materials/materialCatalogueMetadata.ts'
@@ -34,6 +35,7 @@ const ROOT_DIR = resolve(import.meta.dirname, '..')
 const STORAGE_DIR = resolve(ROOT_DIR, process.env.ASSET_PORTAL_STORAGE_DIR ?? 'manufacturer-assets')
 const DB_PATH = join(STORAGE_DIR, 'portal-db.json')
 const CATALOGUE_PATH = join(STORAGE_DIR, 'catalogue-layout.json')
+const CATALOGUE_FOLDERS_PATH = join(STORAGE_DIR, 'catalogue-folders.json')
 const MATERIAL_CATALOGUE_PATH = join(STORAGE_DIR, 'material-catalogue.json')
 const defaultAdminPassword = 'admin'
 const configuredAdminPassword = process.env.ASSET_PORTAL_ADMIN_PASSWORD
@@ -1042,6 +1044,10 @@ async function readCatalogueLayout() {
   return readObjectCatalogue(await readJson(CATALOGUE_PATH, {}))
 }
 
+async function readCatalogueFolders() {
+  return readObjectCatalogueFolders(await readJson(CATALOGUE_FOLDERS_PATH, []))
+}
+
 function isPublishedAsset(asset, layout) {
   return layout[`portal-${asset.assetKind}-${asset.id}`]?.published ?? (asset.published !== false)
 }
@@ -1062,8 +1068,34 @@ async function handleCatalog(response) {
   sendJson(response, 200, {
     manufacturers,
     catalogueLayout,
+    catalogueFolders: await readCatalogueFolders(),
     materialCatalogue: await readMaterialCatalogue(),
   })
+}
+
+async function handleCatalogueFolderCreate(request, response) {
+  if (!await getCurrentUser(request)) return sendError(response, 401, 'Not signed in')
+  const payload = await readJsonBody(request).catch(() => null)
+  const path = readObjectCatalogueFolder(payload?.path)
+  if (!path) return sendError(response, 400, 'Enter a valid catalogue folder path.')
+
+  const write = catalogueWrites.catch(() => undefined).then(async () => {
+    const folders = await readCatalogueFolders()
+    const lower = path.toLowerCase()
+    if (folders.some(folder => folder.toLowerCase() === lower || folder.toLowerCase().startsWith(lower + '/'))) return null
+    const parent = folders.filter(folder => lower.startsWith(folder.toLowerCase() + '/')).sort((a, b) => b.length - a.length)[0]
+    const next = [...folders, parent ? parent + path.slice(parent.length) : path]
+    const temporary = `${CATALOGUE_FOLDERS_PATH}.${createId()}.tmp`
+    try {
+      await writeJson(temporary, next)
+      await rename(temporary, CATALOGUE_FOLDERS_PATH)
+    } finally { await rm(temporary, { force: true }) }
+    return next
+  })
+  catalogueWrites = write
+  const catalogueFolders = await write
+  if (!catalogueFolders) return sendError(response, 409, 'This folder already exists.')
+  sendJson(response, 201, { catalogueFolders })
 }
 
 async function readMaterialCatalogue() {
@@ -1374,7 +1406,7 @@ async function handleUpload(request, response, publishingKind) {
       modelBehavior: fields.modelBehavior ?? '',
       objectType: fields.objectType ?? '',
       openingWidth: fields.openingWidth ?? '',
-      placement: ['floor', 'wall-mounted', 'ceiling-mounted'].includes(fields.placement) ? fields.placement : '',
+      placement: readModelPlacement(fields.placement) ?? '',
       productName: fields.productName ?? '',
       productUrl: fields.productUrl ?? '',
       realWorldHeightMeters: fields.realWorldHeightMeters ?? '',
@@ -1462,6 +1494,11 @@ async function route(request, response) {
 
     if (request.method === 'PATCH' && pathname === '/api/portal/catalogue-layout') {
       await handleCatalogueUpdate(request, response)
+      return
+    }
+
+    if (request.method === 'POST' && pathname === '/api/portal/catalogue-folders') {
+      await handleCatalogueFolderCreate(request, response)
       return
     }
 

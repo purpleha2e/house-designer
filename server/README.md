@@ -1,7 +1,7 @@
 # Asset Portal
 
 The separate Node.js account/private-workspace service is described in
-[Accounts and workspaces](../docs/accounts-and-workspaces.md). `npm run dev:all`
+[Accounts and workspaces](accounts-and-workspaces.md). `npm run dev:all`
 starts both services and the editor. Its local development accounts are separate
 from catalogue administrator accounts.
 

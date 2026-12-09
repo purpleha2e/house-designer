@@ -1,0 +1,46 @@
+{
+  "sunlight": {
+    "fps": 25.53248672979189,
+    "p95": 48.400000005960464,
+    "worst": 49.20000000298023,
+    "frames": 115,
+    "updates": 115
+  },
+  "furniture": {
+    "fps": 4.8941092721092305,
+    "p95": 213.29999999701977,
+    "worst": 214.5,
+    "frames": 23,
+    "updates": 21
+  },
+  "status": {
+    "state": "ready",
+    "detail": "",
+    "live": true,
+    "firstFrameMs": 18095,
+    "frames": 743,
+    "voxelBuilds": 1,
+    "lightUpdates": 271,
+    "transformUpdates": 22
+  },
+  "model": "sofa",
+  "lightSwitchMs": 362,
+  "firstFrameMs": 18095,
+  "navigation": {
+    "fps": 54.6907339346378,
+    "p95": 30.599999994039536,
+    "worst": 54.6000000089407,
+    "minimumSecond": 45,
+    "frames": 437,
+    "rebuilds": 0,
+    "renderSize": [
+      1687,
+      949
+    ],
+    "viewport": [
+      1920,
+      1080
+    ],
+    "gpu": "rdna-1"
+  }
+}

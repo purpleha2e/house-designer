@@ -2,7 +2,8 @@ import type { SurfaceFinish, SurfaceMaterialProduct } from './types'
 import { materialVariationFromMetadata } from './materials/proceduralVariation.ts'
 import type { ModelDefinition, ModelObjectType } from './models/modelLibrary'
 import { discoverHdMaterialRegions, normalizeArtworkMaterialRegions } from './modelMaterialOverrides.ts'
-import { readObjectCatalogue, readObjectCatalogueEntry, type ObjectCatalogue } from './models/objectCatalogue.ts'
+import { applyCataloguePlacement, readModelPlacement, readObjectCatalogue, readObjectCatalogueEntry,
+  readObjectCatalogueFolders, type ObjectCatalogue } from './models/objectCatalogue.ts'
 import { materialMapSlots } from './materials/localMaterials.ts'
 import { readMaterialCatalogueLayout, type MaterialCatalogueLayout } from './materials/materialCatalogueLayout.ts'
 import { normalizeMaterialFolder } from './materials/materialFolderPath.ts'
@@ -49,6 +50,7 @@ type PortalCatalogGroup = {
 type PortalCatalogResponse = {
   manufacturers: PortalCatalogGroup[]
   catalogueLayout?: unknown
+  catalogueFolders?: unknown
   materialCatalogue?: unknown
 }
 
@@ -56,6 +58,7 @@ export type RuntimePortalCatalog = {
   materials: SurfaceMaterialProduct[]
   models: ModelDefinition[]
   catalogueLayout?: ObjectCatalogue
+  catalogueFolders?: string[]
   materialCatalogue?: MaterialCatalogueLayout
 }
 
@@ -331,8 +334,7 @@ export function importedModelDefinition({
     materialRegions: objectType === 'stairs' && !taggedRegions?.length ? undefined : taggedRegions,
     objectType,
     openingWidth: parsePositiveNumber(metadata.openingWidth),
-    placement: !wallMount && (metadata.placement === 'wall-mounted' || metadata.placement === 'ceiling-mounted' || metadata.placement === 'floor')
-      ? metadata.placement : undefined,
+    placement: wallMount ? undefined : readModelPlacement(metadata.placement),
     previewUrl,
     shape: 'box',
     sourceUrl,
@@ -398,7 +400,8 @@ export function createRuntimePortalCatalog(data: PortalCatalogResponse): Runtime
   for (const [id, entry] of Object.entries(catalogueLayout)) {
     if (entry.model?.id === id) models.push(entry.model)
   }
-  return { materials, models,
+  return { materials, models: models.map(model => applyCataloguePlacement(model, catalogueLayout[model.id])),
     ...(data.catalogueLayout === undefined ? {} : { catalogueLayout }),
+    ...(data.catalogueFolders === undefined ? {} : { catalogueFolders: readObjectCatalogueFolders(data.catalogueFolders) }),
     ...(data.materialCatalogue === undefined ? {} : { materialCatalogue: readMaterialCatalogueLayout(data.materialCatalogue) }) }
 }

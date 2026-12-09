@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Box3, CapsuleGeometry, Mesh, MeshPhysicalMaterial, Raycaster, Vector3 } from 'three'
-import { copyKitchenUnitStyle, createKitchenUnitDesign, getKitchenHandleFinish, getKitchenUnitLayouts, getKitchenUnitSize,
+import { copyKitchenUnitStyle, createKitchenUnitDesign, getKitchenHandleFinish, getKitchenUnitLayouts, getKitchenUnitMaterialIds, getKitchenUnitSize,
   kitchenUnitDefinition, validateKitchenUnitDesign } from '../src/kitchenUnitDesign.ts'
 import { createKitchenUnitGeometry } from '../src/kitchenUnitGeometry.ts'
 import { getModelLibraryRoot } from '../src/models/modelLibrarySections.ts'
@@ -170,20 +170,29 @@ test('copying kitchen styles keeps cabinet dimensions and applies trim only betw
   const source = { ...createKitchenUnitDesign(), layout: 'three-drawers' as const, doorStyle: 'raised-panel' as const,
     handleStyle: 'rounded-bar' as const, handleFinish: 'brushed-gold' as const, frontColor: '#003300', cabinetColor: '#ccddcc',
     plinthColor: '#443322', plinthHeight: .12, plinthInset: .07, worktopThickness: .04,
-    frontRollRadius: .02, frontOverhang: .03, sideOverhang: .01, worktopMaterialId: 'granite' }
+    frontRollRadius: .02, frontOverhang: .03, sideOverhang: .01, worktopMaterialId: 'granite',
+    frontMaterialId: 'oak', plinthMaterialId: 'walnut' }
   assert.deepEqual(copyKitchenUnitStyle(base, source), { ...source, width: base.width, depth: base.depth, height: base.height })
 
   const wall = createKitchenUnitDesign('wall')
   assert.deepEqual(copyKitchenUnitStyle(wall, source), { ...wall, doorStyle: source.doorStyle,
-    handleStyle: source.handleStyle, handleFinish: source.handleFinish, frontColor: source.frontColor, cabinetColor: source.cabinetColor })
+    handleStyle: source.handleStyle, handleFinish: source.handleFinish, frontColor: source.frontColor, cabinetColor: source.cabinetColor,
+    frontMaterialId: 'oak' })
   assert.deepEqual(copyKitchenUnitStyle(source, wall), { ...source, layout: wall.layout, doorStyle: wall.doorStyle,
-    handleStyle: wall.handleStyle, handleFinish: wall.handleFinish, frontColor: wall.frontColor, cabinetColor: wall.cabinetColor })
+    handleStyle: wall.handleStyle, handleFinish: wall.handleFinish, frontColor: wall.frontColor, cabinetColor: wall.cabinetColor,
+    frontMaterialId: undefined })
+  assert.deepEqual(getKitchenUnitMaterialIds(kitchenUnitDefinition('unit', 'Wood kitchen', source).kitchenUnitDesign!),
+    { hd_fronts: 'oak', hd_plinth: 'walnut', hd_worktop: 'granite' })
+  assert.deepEqual(getKitchenUnitMaterialIds(source, { hd_fronts: 'paint' }),
+    { hd_fronts: 'paint', hd_plinth: 'walnut', hd_worktop: 'granite' })
+  assert.equal(validateKitchenUnitDesign({ ...source, frontMaterialId: '' }), 'Choose a valid front panel material.')
+  assert.equal(validateKitchenUnitDesign({ ...source, plinthMaterialId: 12 }), 'Choose a valid plinth material.')
 })
 
 test('the glass wall unit has a transparent framed door and two shelves inside a hollow cabinet', () => {
   const design = { ...createKitchenUnitDesign('wall'), layout: 'glass-front' as const }
   assert.deepEqual(getKitchenUnitLayouts('wall'), ['single-door', 'double-door', 'glass-front'])
-  assert.deepEqual(getKitchenUnitLayouts('base'), ['single-door', 'double-door', 'drawer-and-doors', 'three-drawers'])
+  assert.deepEqual(getKitchenUnitLayouts('base'), ['single-door', 'double-door', 'drawer-and-doors', 'three-drawers', 'blind-left', 'blind-right'])
   assert.equal(validateKitchenUnitDesign(design), null)
   assert.ok(validateKitchenUnitDesign({ ...design, unitType: 'base' }))
   assert.equal(validateKitchenUnitDesign({ ...design, layout: 'three-drawers' }), null)
@@ -213,4 +222,20 @@ test('front profiles differ and worktop, plinth and handles can be omitted', () 
   assert.ok(firstHit('shaker').distance > firstHit('raised-panel').distance)
   assert.deepEqual(kitchenUnitDefinition('unit', 'Handleless drawers', design).materialRegions?.map(region => region.id),
     ['hd_cabinet', 'hd_fronts'])
+})
+
+test('a raised drawer has a continuous moulded return and a flat raised centre inside its frame', () => {
+  const design = { ...createKitchenUnitDesign(), layout: 'three-drawers' as const, doorStyle: 'raised-panel' as const,
+    plinthHeight: 0, worktopThickness: 0, handleStyle: 'none' as const }
+  const group = createKitchenUnitGeometry(design)
+  group.updateMatrixWorld(true)
+  const firstFront = (x: number) => new Raycaster(new Vector3(x, .15, 1), new Vector3(0, 0, -1))
+    .intersectObject(group, true)[0]
+  const centre = firstFront(0), shoulder = firstFront(.218), edge = firstFront(.24)
+  assert.equal(shoulder.object.name, 'raised-panel')
+  assert.equal(edge.object.name, 'raised-panel')
+  assert.ok(centre.point.z - shoulder.point.z > .004)
+  assert.ok(edge.point.z - shoulder.point.z > .003)
+  assert.equal(firstFront(.285).object.name, 'stile')
+  assert.ok(centre.uv && shoulder.uv && centre.uv.distanceTo(shoulder.uv) > .1)
 })

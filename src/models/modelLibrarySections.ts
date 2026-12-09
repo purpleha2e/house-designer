@@ -1,5 +1,5 @@
 import type { ModelDefinition, ModelObjectType } from './modelLibrary'
-import { localModelIdPrefix, normalizeObjectFolder, type ObjectCatalogueEntry } from './objectCatalogue.ts'
+import { localModelIdPrefix, normalizeObjectFolder, type ObjectCatalogue, type ObjectCatalogueEntry } from './objectCatalogue.ts'
 
 export type ModelLibrarySection = 'objects' | 'openings'
 export type ModelLibraryRoot = 'public' | 'mine'
@@ -40,6 +40,38 @@ export function getModelTypeLabel(model: ModelDefinition) {
 export function getModelCatalogueFolder(model: ModelDefinition, entry?: ObjectCatalogueEntry) {
   const folder = entry?.folder || model.catalogueFolder
   return (typeof folder === 'string' && folder.length <= 240 ? normalizeObjectFolder(folder) : '') || getModelTypeLabel(model)
+}
+
+export type ModelLibraryFolder = {
+  name: string
+  path: string
+  children: Map<string, ModelLibraryFolder>
+  models: ModelDefinition[]
+}
+
+export const compareModelLibraryFolders = (left: ModelLibraryFolder, right: ModelLibraryFolder) =>
+  left.name.localeCompare(right.name)
+
+export function buildModelLibraryFolders(models: ModelDefinition[], catalogue: ObjectCatalogue, savedFolders: string[] = []) {
+  const root: ModelLibraryFolder = { name: '', path: '', children: new Map(), models: [] }
+  function ensureFolder(path: string) {
+    let parent = root
+    for (const name of normalizeObjectFolder(path).split('/')) {
+      const key = name.toLowerCase()
+      const existing = parent.children.get(key)
+      const folder: ModelLibraryFolder = existing ?? {
+        name, path: parent.path ? parent.path + '/' + name : name, children: new Map(), models: [],
+      }
+      if (!existing) parent.children.set(key, folder)
+      parent = folder
+    }
+    return parent
+  }
+  for (const path of savedFolders) ensureFolder(path)
+  for (const model of models) {
+    ensureFolder(getModelCatalogueFolder(model, catalogue[model.id])).models.push(model)
+  }
+  return [...root.children.values()].sort(compareModelLibraryFolders)
 }
 
 export function normalizeModelTag(tag: string) {

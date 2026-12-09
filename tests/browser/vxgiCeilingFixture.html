@@ -1,0 +1,269 @@
+<!doctype html>
+<style>body { margin: 0; display: grid; grid-template-columns: repeat(3, 320px) }</style>
+<canvas></canvas><canvas></canvas><canvas></canvas><canvas id="alcove"></canvas>
+<script type="module">
+import { BackSide, BoxGeometry, Color, DataTexture, DirectionalLight, DoubleSide, Float32BufferAttribute, FrontSide, Group, Mesh, MeshStandardMaterial, Path, PerspectiveCamera, PointLight, RepeatWrapping, Scene, Shape, ShapeGeometry, Vector3 } from 'three'
+import { createCeilingShadeMap } from '../../src/materials/ceilingShading.ts'
+import { openVxgiViewport } from '../../src/vxgiViewport.js'
+
+function rectangle(path, halfSize) {
+  path.moveTo(-halfSize, -halfSize)
+  path.lineTo(halfSize, -halfSize)
+  path.lineTo(halfSize, halfSize)
+  path.lineTo(-halfSize, halfSize)
+  path.closePath()
+  return path
+}
+async function renderExistingFixtures() {
+  const camera = new PerspectiveCamera(58, 320 / 220, .05, 40)
+  camera.position.set(0, 1.4, 1.3)
+  camera.lookAt(0, 0, 0)
+  const scene = new Scene()
+  scene.background = new Color(0x9ca9bd)
+  const floor = new Mesh(new BoxGeometry(8, .2, 8), new MeshStandardMaterial({ color: 0xb4b4b4, roughness: 1 }))
+  floor.position.y = -.1
+  floor.castShadow = true
+  scene.add(floor)
+  const sun = new DirectionalLight(0xffffff, 4)
+  sun.userData.houseDesignerRole = 'sun-light'
+  sun.position.set(0, 10, .3)
+  sun.castShadow = true
+  scene.add(sun, sun.target)
+  const outline = rectangle(new Shape(), 4)
+  const solid = new ShapeGeometry(outline)
+  outline.holes.push(rectangle(new Path(), 1.5))
+  const withOpening = new ShapeGeometry(outline)
+  const lid = new Mesh(solid, new MeshStandardMaterial({ colorWrite: false, depthWrite: false }))
+  lid.position.y = 2.5
+  lid.rotation.x = -Math.PI / 2
+  lid.castShadow = true
+  lid.visible = false
+  lid.userData.houseDesignerSunShadowBlocker = true
+  const results = []
+  for (const [index, canvas] of [...document.querySelectorAll('canvas:not(#alcove)')].entries()) {
+    if (index === 1) scene.add(lid)
+    if (index === 2) lid.geometry = withOpening
+    canvas.style.cssText = 'width:320px;height:220px'
+    const renderer = await openVxgiViewport(scene, canvas, () => false, error => { window.vxgiError = error })
+    sun.position.set(0, 10, .9)
+    const first = await renderer.render(camera, 320, 220, 1, true)
+    sun.position.set(0, 10, 1.1)
+    const relit = await renderer.render(camera, 320, 220, 1, false)
+    for (let i = 0; i < 6; i++) await renderer.render(camera, 320, 220, 1, false)
+    results.push({ first, relit })
+  }
+  const canvas = document.querySelector('#alcove')
+  canvas.style.cssText = 'width:320px;height:220px'
+  const alcove = new Scene()
+  alcove.background = scene.background
+  const back = new BoxGeometry(4, 2.4, .12)
+  const position = back.getAttribute('position')
+  back.setAttribute('hdRoomMaskUv', new Float32BufferAttribute(Array.from({ length: position.count }, () => [2, 0, 0]).flat(), 3))
+  const paintNormal = new DataTexture(new Uint8Array([
+    112, 128, 254, 255, 144, 128, 254, 255, 112, 128, 254, 255, 144, 128, 254, 255,
+  ]), 2, 2)
+  paintNormal.wrapS = paintNormal.wrapT = RepeatWrapping
+  paintNormal.rotation = Math.PI / 2
+  paintNormal.needsUpdate = true
+  const wall = new Mesh(back, new MeshStandardMaterial({ color: 0xffffff, normalMap: paintNormal }))
+  wall.position.set(0, 1.2, -1)
+  const ceilingMap = createCeilingShadeMap([{ x: -2, y: -1 }, { x: 2, y: -1 }, { x: 2, y: 2 }, { x: -2, y: 2 }])
+  const ceiling = new Mesh(new BoxGeometry(4, .1, 3), new MeshStandardMaterial({
+    color: 0xffffff, side: DoubleSide, lightMap: ceilingMap, lightMapIntensity: 0,
+  }))
+  ceiling.position.set(0, 2.45, .5)
+  const dimSun = new DirectionalLight(0xffffff, .078)
+  dimSun.position.set(0, 4, 6)
+  dimSun.userData.houseDesignerRole = 'sun-light'
+  alcove.add(wall, ceiling, dimSun, dimSun.target)
+  camera.position.set(0, 1.2, 2.7)
+  camera.lookAt(0, 1.5, -1)
+  const alcoveRenderer = await openVxgiViewport(alcove, canvas, () => false, error => { window.vxgiError = error })
+  window.renderAlcove = async strength => {
+    const first = await alcoveRenderer.render(camera, 320, 220, 1, false, strength)
+    for (let i = 0; i < 9; i++) await alcoveRenderer.render(camera, 320, 220, 1, false, strength)
+    return first
+  }
+  window.renderOvercastAlcove = async () => {
+    dimSun.userData.daylightSkyMode = 'overcast'
+    return window.renderAlcove(.42)
+  }
+  await window.renderAlcove(0)
+  window.vxgiCeiling = results
+}
+
+async function renderRoomCeiling() {
+  const ceilingCanvas = document.querySelector('canvas')
+  ceilingCanvas.style.cssText = 'width:320px;height:220px'
+  const room = new Scene()
+  const shell = new Group()
+  const roomX = 20
+  const furniture = new URLSearchParams(location.search).has('furniture')
+  shell.position.x = roomX
+  const floor = new Mesh(new BoxGeometry(4, .1, 4), new MeshStandardMaterial({ color: 0xe9a470 }))
+  floor.position.y = -.05
+  const shape = new ShapeGeometry(rectangle(new Shape(), furniture ? .85 : 2))
+  const finish = new Mesh(shape, new MeshStandardMaterial({ side: BackSide }))
+  finish.rotation.x = -Math.PI / 2
+  finish.position.y = furniture ? .76 : 2.38
+  const blocker = new Mesh(shape, new MeshStandardMaterial({ colorWrite: false, depthWrite: false }))
+  blocker.rotation.x = finish.rotation.x
+  blocker.position.y = furniture ? .8 : 2.4
+  blocker.visible = false
+  blocker.castShadow = true
+  if (furniture) blocker.userData.houseDesignerSunShadowBlocker = true
+  else blocker.userData.houseDesignerRole = 'room-ceiling-shadow-blocker'
+  blocker.userData.houseDesignerSunShadowBlocker = true
+  const roomSun = new DirectionalLight(0xffffff, furniture ? 0 : 3)
+  roomSun.position.set(roomX, 6, 0)
+  roomSun.target.position.x = roomX
+  roomSun.castShadow = true
+  roomSun.userData.houseDesignerRole = 'sun-light'
+  if (furniture) {
+    const table = new Group()
+    table.name = 'model-transform-table'
+    table.add(finish, blocker)
+    shell.add(floor, table)
+  } else shell.add(floor, finish, blocker)
+  const live = new URLSearchParams(location.search).has('live')
+  if (live) {
+    roomSun.userData.daylightSkyStrength = 0
+    const pick = new Mesh(shape, new MeshStandardMaterial({ color: 0, side: BackSide, transparent: true, opacity: 0, depthWrite: false }))
+    pick.rotation.copy(finish.rotation)
+    pick.position.y = finish.position.y - .01
+    shell.add(pick)
+  }
+  room.add(shell, roomSun, roomSun.target)
+  const view = new PerspectiveCamera(45, 320 / 220, .05, 40)
+  view.position.set(roomX, furniture ? .32 : 1.2, .7)
+  view.lookAt(roomX, finish.position.y, 0)
+  const renderer = await openVxgiViewport(room, ceilingCanvas, () => false, error => { window.vxgiError = error }, () => true, live)
+  const draw = async force => {
+    const result = await renderer.render(view, 320, 220, 1, force)
+    for (let i = 0; i < (live ? 24 : 5); i++) await renderer.render(view, 320, 220, 1, false)
+    return result
+  }
+  await draw(true)
+  window.moveRoomSun = async () => {
+    roomSun.userData.indirectPreview = true
+    if (furniture) roomSun.intensity = 3
+    else roomSun.position.x = roomX + 14
+    return draw(false)
+  }
+  window.releaseRoomSun = async () => {
+    roomSun.userData.indirectPreview = false
+    return draw(false)
+  }
+}
+
+async function renderRoomLightShadows() {
+  const canvas = document.querySelector('canvas')
+  canvas.style.cssText = 'width:320px;height:220px'
+  const scene = new Scene()
+  const paint = new MeshStandardMaterial({ color: 0xffffff, roughness: 1 })
+  const wall = new Mesh(new BoxGeometry(4, 2.4, .2), paint)
+  wall.position.set(0, 1.2, 0)
+  const slab = new Mesh(new BoxGeometry(4, .2, 4), paint)
+  slab.position.set(0, 2.5, 2)
+  slab.castShadow = true
+  const upstairsLamp = new PointLight(0xffffff, 20, 10, 1)
+  upstairsLamp.position.set(0, 3.4, 1.5)
+  scene.add(wall, slab, upstairsLamp)
+
+  const camera = new PerspectiveCamera(45, 320 / 220, .05, 40)
+  camera.position.set(0, 1.2, 2.7)
+  camera.lookAt(0, 1.2, .1)
+  let shadows = true
+  const renderer = await openVxgiViewport(scene, canvas, () => false, error => { window.vxgiError = error }, () => shadows)
+  window.setRoomLightShadows = async enabled => {
+    shadows = enabled
+    const frame = await renderer.render(camera, 320, 220, 1, false)
+    for (let i = 0; i < 5; i++) await renderer.render(camera, 320, 220, 1, false)
+    return frame
+  }
+  await window.setRoomLightShadows(true)
+  window.roomLightShadowsReady = true
+}
+
+async function renderGrazingSun() {
+  const scene = new Scene()
+  const paint = new MeshStandardMaterial({ color: 0xffffff, roughness: 1, shadowSide: FrontSide })
+  const wall = new Mesh(new BoxGeometry(8, 2.8, .2), paint)
+  wall.position.y = 1.4
+  const post = new Mesh(new BoxGeometry(.14, .58, .16), paint)
+  post.position.set(-1.5, 1.36, .9)
+  post.castShadow = true
+  const sun = new DirectionalLight(0xffffff, 3.5)
+  sun.position.set(-7, 3.5, 2)
+  sun.target.position.y = 1.4
+  sun.castShadow = true
+  sun.userData.houseDesignerRole = 'sun-light'
+  sun.shadow.normalBias = .015
+  sun.shadow.mapSize.set(512, 512)
+  Object.assign(sun.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12 })
+  sun.shadow.camera.updateProjectionMatrix()
+  scene.add(wall, post, sun, sun.target)
+
+  const camera = new PerspectiveCamera(46, 320 / 220, .05, 40)
+  camera.position.set(0, 1.4, 4)
+  camera.lookAt(0, 1.4, .1)
+  camera.updateMatrixWorld()
+  const canvases = [...document.querySelectorAll('canvas')].slice(0, 2)
+  for (const [index, canvas] of canvases.entries()) {
+    wall.castShadow = index === 1
+    const renderer = await openVxgiViewport(scene, canvas, () => false, error => { window.vxgiError = error })
+    for (let frame = 0; frame < 12; frame++) await renderer.render(camera, 320, 220, 1, frame === 0, 0)
+  }
+  const project = (x, y) => {
+    const point = new Vector3(x, y, .1).project(camera)
+    return [Math.round(160 * (point.x + 1)), Math.round(110 * (1 - point.y))]
+  }
+  window.grazingSunReady = { lit: project(1.3, 2.13), shaded: project(1.3, .52) }
+}
+
+async function renderWallJunction() {
+  const scene = new Scene()
+  const material = new MeshStandardMaterial({ color: 0xb4b4b4, roughness: 1 })
+  const wall = new Mesh(new BoxGeometry(4, 2.4, .16), material)
+  wall.position.set(0, 1.2, -2)
+  const side = new Mesh(new BoxGeometry(.16, 2.4, 4), material)
+  side.position.set(2, 1.2, 0)
+  const floor = new Mesh(new BoxGeometry(4, .1, 4), material)
+  floor.position.y = -.05
+  const sun = new DirectionalLight(0xffffff, 6)
+  sun.position.set(0, 8, -.18)
+  sun.castShadow = true
+  sun.userData.houseDesignerRole = 'sun-light'
+  wall.castShadow = side.castShadow = floor.castShadow = true
+  scene.add(wall, side, floor, sun, sun.target)
+  const camera = new PerspectiveCamera(48, 320 / 220, .05, 40)
+  camera.position.set(0, 1.2, 2.4)
+  camera.lookAt(.35, 1.2, -2)
+  camera.updateMatrixWorld()
+  const project = x => {
+    const point = new Vector3(x, 1.2, -1.92).project(camera)
+    return Math.round(160 * (point.x + 1))
+  }
+  const [control, corrected] = document.querySelectorAll('canvas')
+  for (const canvas of [control, corrected]) {
+    if (canvas === corrected) {
+      const vertices = wall.geometry.attributes.position.count
+      // The adjoining interior face is at x=1.92 in wall-local space.
+      wall.geometry.setAttribute('hdGICorner0', new Float32BufferAttribute(Array.from({ length: vertices }, () => [-1, 0, -1.92]).flat(), 3))
+      wall.geometry.setAttribute('hdGICorner1', new Float32BufferAttribute(new Float32Array(vertices * 3), 3))
+    }
+    const renderer = await openVxgiViewport(scene, canvas, () => false, error => { window.vxgiError = error })
+    for (let frame = 0; frame < 8; frame++) await renderer.render(camera, 320, 220, 1, frame === 0, 0)
+  }
+  window.junctionReady = { near: project(1.895), centre: project(.35) }
+}
+
+try {
+  const query = new URLSearchParams(location.search)
+  if (query.has('room-ceiling')) await renderRoomCeiling()
+  else if (query.has('room-light-shadows')) await renderRoomLightShadows()
+  else if (query.has('grazing-sun')) await renderGrazingSun()
+  else if (query.has('wall-junction')) await renderWallJunction()
+  else await renderExistingFixtures()
+} catch (error) { window.vxgiError = error.stack }
+</script>

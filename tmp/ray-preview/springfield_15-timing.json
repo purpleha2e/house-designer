@@ -1,0 +1,22 @@
+{
+  "project": "springfield_15.json",
+  "firstSampleMs": 39380,
+  "finishedMs": 45937,
+  "switchFirstSampleMs": 728,
+  "switchToFinishedMs": 5710,
+  "stage": "complete",
+  "builds": 1,
+  "transformUpdates": 0,
+  "lightUpdates": 0,
+  "samples": 24,
+  "error": "",
+  "presented": true,
+  "adapter": "amd rdna-1",
+  "completedFrames": 1,
+  "buildMs": 5105,
+  "meshes": 1260,
+  "triangles": 938684,
+  "targetSamples": 24,
+  "firstFrameMs": 38110,
+  "renderMs": 5913
+}

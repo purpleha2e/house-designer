@@ -2,11 +2,12 @@ import type { ModelDefinition } from './models/modelLibrary'
 import type { PlacedModel } from './types'
 
 export const kitchenDoorStyles = { slab: 'Slab', shaker: 'Shaker', 'raised-panel': 'Raised panel' } as const
-export const kitchenUnitTypes = { base: 'Base unit', wall: 'Wall unit' } as const
+export const kitchenUnitTypes = { base: 'Base unit', wall: 'Wall unit', tall: 'Tall unit' } as const
 export const kitchenUnitLayouts = {
   'single-door': 'Single door', 'double-door': 'Double doors',
   'drawer-and-doors': 'Drawer + doors', 'three-drawers': 'Three drawers',
   'glass-front': 'Glass front with two shelves',
+  'blind-left': 'Blind corner · left return', 'blind-right': 'Blind corner · right return',
 } as const
 export const kitchenHandleStyles = { bar: 'Bar', 'rounded-bar': 'Rounded bar', knob: 'Knob', none: 'Handleless' } as const
 export const kitchenHandleFinishes = {
@@ -33,6 +34,8 @@ export type KitchenUnitDesign = {
   frontRollRadius?: number
   frontOverhang: number
   sideOverhang: number
+  fittedCorner?: true
+  endFiller?: { side: -1 | 1; width: number }
   layout: KitchenUnitLayout
   doorStyle: keyof typeof kitchenDoorStyles
   handleStyle: keyof typeof kitchenHandleStyles
@@ -41,12 +44,17 @@ export type KitchenUnitDesign = {
   frontColor: string
   plinthColor: string
   worktopColor: string
+  frontMaterialId?: string
+  plinthMaterialId?: string
   worktopMaterialId?: string
+  styleId?: string
+  styleName?: string
 }
 
 export function createKitchenUnitDesign(unitType: KitchenUnitType = 'base'): KitchenUnitDesign {
   return {
-    unitType, width: .6, depth: unitType === 'wall' ? .35 : .6, height: unitType === 'wall' ? .72 : .9,
+    unitType, width: .6, depth: unitType === 'wall' ? .35 : .6,
+    height: unitType === 'wall' ? .72 : unitType === 'tall' ? 2.1 : .9,
     plinthHeight: .15, plinthInset: .055,
     worktopThickness: .03, frontOverhang: .025, sideOverhang: 0,
     layout: 'double-door', doorStyle: 'shaker', handleStyle: 'bar', handleFinish: 'bronze',
@@ -54,10 +62,11 @@ export function createKitchenUnitDesign(unitType: KitchenUnitType = 'base'): Kit
   }
 }
 
-export function getKitchenUnitLayouts(unitType: KitchenUnitType = 'base'): KitchenUnitLayout[] {
-  return unitType === 'wall'
-    ? ['single-door', 'double-door', 'glass-front']
-    : ['single-door', 'double-door', 'drawer-and-doors', 'three-drawers']
+export function getKitchenUnitLayouts(unitType: KitchenUnitType = 'base', fittedCorner?: true): KitchenUnitLayout[] {
+  if (unitType === 'wall') return fittedCorner
+    ? ['single-door', 'double-door', 'glass-front', 'blind-left', 'blind-right'] : ['single-door', 'double-door', 'glass-front']
+  if (unitType === 'tall') return ['single-door', 'double-door']
+  return ['single-door', 'double-door', 'drawer-and-doors', 'three-drawers', 'blind-left', 'blind-right']
 }
 
 export function copyKitchenUnitStyle(design: KitchenUnitDesign, source: KitchenUnitDesign): KitchenUnitDesign {
@@ -70,8 +79,12 @@ export function copyKitchenUnitStyle(design: KitchenUnitDesign, source: KitchenU
     handleFinish: source.handleFinish,
     cabinetColor: source.cabinetColor,
     frontColor: source.frontColor,
+    ...(source.frontMaterialId !== undefined || design.frontMaterialId !== undefined
+      ? { frontMaterialId: source.frontMaterialId } : {}),
     ...(copyBaseDetails && {
       plinthColor: source.plinthColor,
+      ...(source.plinthMaterialId !== undefined || design.plinthMaterialId !== undefined
+        ? { plinthMaterialId: source.plinthMaterialId } : {}),
       plinthHeight: source.plinthHeight,
       plinthInset: source.plinthInset,
       worktopColor: source.worktopColor,
@@ -105,14 +118,19 @@ const kitchenUnitDimensions = [
 
 export function getKitchenUnitDimensions(unitType: KitchenUnitType = 'base') {
   if (unitType === 'base') return kitchenUnitDimensions
-  const [width, depth, height] = kitchenUnitDimensions
+  const [width, depth, height, plinthHeight, plinthInset] = kitchenUnitDimensions
+  if (unitType === 'tall') return [width, depth, { ...height, min: 1.2 }, plinthHeight, plinthInset] as const
   return [width, { ...depth, min: .15 }, { ...height, label: 'Cabinet height', min: .24 }] as const
 }
 
 export function getKitchenUnitConstruction(design: KitchenUnitDesign) {
   return design.unitType === 'wall'
     ? { plinthHeight: 0, worktopThickness: 0 }
-    : { plinthHeight: design.plinthHeight, worktopThickness: design.worktopThickness }
+    : { plinthHeight: design.plinthHeight, worktopThickness: design.unitType === 'tall' ? 0 : design.worktopThickness }
+}
+
+export function getKitchenCornerBlankWidth(design: KitchenUnitDesign) {
+  return design.fittedCorner ? Math.min(design.width - .2, getKitchenUnitSize(design).depth + .05) : design.width / 2
 }
 
 export function validateKitchenUnitDesign(value: unknown) {
@@ -125,7 +143,10 @@ export function validateKitchenUnitDesign(value: unknown) {
     }
   }
   const radius = design.frontRollRadius ?? 0
-  if (design.unitType !== 'wall' && (!Number.isFinite(radius) || radius < 0 || radius > .12 ||
+  const filler = design.endFiller
+  if (filler !== undefined && (!filler || (filler.side !== -1 && filler.side !== 1) ||
+    !Number.isFinite(filler.width) || filler.width <= 0 || filler.width > .05)) return 'A cabinet filler must be up to 50 mm wide.'
+  if ((design.unitType ?? 'base') === 'base' && (!Number.isFinite(radius) || radius < 0 || radius > .12 ||
     (design.worktopThickness > 0 && radius > design.worktopThickness))) {
     return 'The front roll radius must be between 0 and the worktop thickness.'
   }
@@ -133,15 +154,27 @@ export function validateKitchenUnitDesign(value: unknown) {
   const bodyHeight = design.height - plinthHeight - worktopThickness
   if (bodyHeight < .24) return 'Leave at least 240 mm for the cabinet above the plinth and below the worktop.'
   if (!Object.hasOwn(kitchenDoorStyles, design.doorStyle) || !Object.hasOwn(kitchenUnitLayouts, design.layout) ||
-    !Object.hasOwn(kitchenHandleStyles, design.handleStyle)) return 'Choose a valid front layout, door style and handle.'
+    !Object.hasOwn(kitchenHandleStyles, design.handleStyle)) return 'Choose a valid front layout, panel style and handle.'
   // Saved wall units may still use drawer layouts from before the wall-specific choices.
   if (design.layout === 'glass-front' && design.unitType !== 'wall') return 'Choose a wall unit for a glass front.'
+  if (design.layout === 'blind-left' || design.layout === 'blind-right') {
+    if (design.unitType === 'wall') {
+      if (!design.fittedCorner || design.width < .6 || design.width < design.depth + .25)
+        return 'Leave at least 200 mm for the door beside the fitted wall corner.'
+    } else if ((design.unitType ?? 'base') !== 'base' || design.width < .8)
+      return 'Choose a base unit at least 800 mm wide for a blind corner.'
+  }
+  if (design.unitType === 'tall' && !getKitchenUnitLayouts('tall').includes(design.layout)) return 'Choose a single or double door for a tall unit.'
+  if (design.styleId !== undefined && (typeof design.styleId !== 'string' || !design.styleId.trim() ||
+    typeof design.styleName !== 'string' || !design.styleName.trim())) return 'Choose a valid kitchen style.'
   if (design.handleFinish !== undefined && !Object.hasOwn(kitchenHandleFinishes, design.handleFinish)) return 'Choose a valid handle finish.'
   for (const color of [design.cabinetColor, design.frontColor, design.plinthColor, design.worktopColor]) {
     if (!/^#[0-9a-f]{6}$/i.test(color)) return 'Choose valid colours for the kitchen unit.'
   }
-  if (design.worktopMaterialId !== undefined && (typeof design.worktopMaterialId !== 'string' || !design.worktopMaterialId.trim())) {
-    return 'Choose a valid worktop material.'
+  for (const [part, id] of [
+    ['front panel', design.frontMaterialId], ['plinth', design.plinthMaterialId], ['worktop', design.worktopMaterialId],
+  ] as const) {
+    if (id !== undefined && (typeof id !== 'string' || !id.trim())) return `Choose a valid ${part} material.`
   }
   return null
 }
@@ -152,8 +185,13 @@ export function getKitchenHandleFinish(design: KitchenUnitDesign) {
 
 export function getKitchenUnitSize(design: KitchenUnitDesign) {
   const { worktopThickness } = getKitchenUnitConstruction(design)
-  return { width: design.width + (worktopThickness ? design.sideOverhang * 2 : 0),
+  const filler = getKitchenEndFiller(design)
+  return { width: design.width + (filler?.width ?? 0) + (worktopThickness ? design.sideOverhang * 2 : 0),
     depth: design.depth + (worktopThickness ? design.frontOverhang : 0), height: design.height }
+}
+
+export function getKitchenEndFiller(design: KitchenUnitDesign) {
+  return design.unitType === 'tall' ? undefined : design.endFiller
 }
 
 export function getKitchenUnitBounds(design: KitchenUnitDesign) {
@@ -178,6 +216,15 @@ export function getKitchenUnitMaterialRegions(design: KitchenUnitDesign) {
     (region.id !== 'hd_worktop' || worktopThickness > 0) &&
     (region.id !== 'hd_plinth' || plinthHeight > 0) &&
     (region.id !== 'hd_handles' || design.handleStyle !== 'none'))
+}
+
+export function getKitchenUnitMaterialIds(design: KitchenUnitDesign, overrides?: Record<string, string>): Record<string, string> {
+  return {
+    ...(design.frontMaterialId && { hd_fronts: design.frontMaterialId }),
+    ...(design.plinthMaterialId && { hd_plinth: design.plinthMaterialId }),
+    ...(design.worktopMaterialId && { hd_worktop: design.worktopMaterialId }),
+    ...overrides,
+  }
 }
 
 export function kitchenUnitDefinition(id: string, name: string, design: KitchenUnitDesign): ModelDefinition {

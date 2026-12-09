@@ -67,8 +67,8 @@ try {
     return find(root[key].stateNode.current)
   }`)
   await clickButton(`document.querySelector('[aria-label="Project menu"]')`)
-  await wait(`!!(${button('Load')})`)
-  await clickButton(button('Load'))
+  await wait(`!!(${button('Open from device...')})`)
+  await clickButton(button('Open from device...'))
   await wait(`(()=>{[...document.querySelectorAll('dialog button')].find(button=>/discard changes and open/i.test(button.textContent))?.click();
     const f=editorProps('FloorplanCanvas')?.activeFloor;return f?.id==='ground' && f.rooms.length===1 && f.walls[0].openings?.length===2})()`)
   const before = await browser.evaluate(`editorProps('FloorplanCanvas').activeFloor`)

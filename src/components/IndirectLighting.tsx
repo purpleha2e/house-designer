@@ -62,7 +62,7 @@ import {isRoofAssemblyPending} from '../roofAssemblyClient'
 
 type Sample = { region: IndirectRegion; position: Vector3; probe?: number; pass: number; reflection?: boolean }
 export type IndirectLocalLight = { position: [number, number, number]; target: [number, number, number];
-  kind: 'point' | 'spot'; color: string; power: number; distance: number; falloff: number; angle: number; penumbra: number }
+  kind: 'point' | 'spot'; color: string; power: number; distance: number; falloff: number; angle: number; penumbra: number; diameter?: number }
 const NO_LOCAL_LIGHTS: IndirectLocalLight[] = []
 
 /** Progressive world-space GI with bounded capture batches and portable completed lighting. */

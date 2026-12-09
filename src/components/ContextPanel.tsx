@@ -11,6 +11,7 @@ import type {
   Wall,
 } from '../types'
 import { modelLibrary, modelsById, type ModelDefinition } from '../models/modelLibrary'
+import { isLightSwitch } from '../models/lightSwitch'
 import { prepareDormerInteriors } from '../dormerInterior'
 import { createDormerStructuralAssembly } from '../dormerPlacement'
 import { DORMER_INTERIOR_MATERIAL_REGION, getDormerWallAssignment } from '../dormerMaterials'
@@ -578,18 +579,22 @@ export function ContextPanel({
           const part = stairParts.find(part => region.id === `stairs_${part}`)
           const kitchen = selectedModel.definition.kitchenUnitDesign
           const door = selectedModel.definition.doorDesign
+          const kitchenFinishes: Record<string, { materialId?: string; color: string; label: string }> | undefined = kitchen && {
+            hd_fronts: { materialId: kitchen.frontMaterialId, color: kitchen.frontColor, label: 'Front panel colour' },
+            hd_plinth: { materialId: kitchen.plinthMaterialId, color: kitchen.plinthColor, label: 'Plinth colour' },
+            hd_worktop: { materialId: kitchen.worktopMaterialId, color: kitchen.worktopColor, label: 'Worktop colour' },
+            hd_handles: getKitchenHandleFinish(kitchen),
+          }
           const original = part && selectedModel.definition.stairDesign
             ? getStairFinish(selectedModel.definition.stairDesign, part)
-            : kitchen && region.id === 'hd_worktop' ? { materialId: kitchen.worktopMaterialId, color: kitchen.worktopColor }
-              : kitchen && region.id === 'hd_handles' ? getKitchenHandleFinish(kitchen)
-                : door && region.id === 'hd_oak' ? { materialId: door.oakMaterialId, color: '#c99e68', label: 'Natural oak grain' }
+            : kitchenFinishes?.[region.id] ?? (door && region.id === 'hd_oak' ? { materialId: door.oakMaterialId, color: '#c99e68', label: 'Natural oak grain' }
                   : door && region.id === 'hd_frame' ? { materialId: door.frameMaterialId === undefined
                     ? selectedModel.model.materialOverrides?.hd_oak ?? door.oakMaterialId : door.frameMaterialId ?? undefined,
                   color: '#c99e68', label: door.frameMaterialId === undefined ? 'Match leaf finish' : 'Natural oak grain' }
                   : door && region.id === 'hd_handle' ? { ...kitchenHandleFinishes[door.handleFinish], materialId: door.handleMaterialId }
                   : door && (region.id === 'hd_letterbox' || region.id === 'hd_knocker') ? { ...kitchenHandleFinishes[door.handleFinish],
                     materialId: (region.id === 'hd_letterbox' ? door.letterbox : door.knocker)?.materialId ??
-                      selectedModel.model.materialOverrides?.hd_door_fittings ?? selectedModel.model.materialOverrides?.hd_handle } : undefined
+                      selectedModel.model.materialOverrides?.hd_door_fittings ?? selectedModel.model.materialOverrides?.hd_handle } : undefined)
           return <div className="context-field context-model-material" key={`${selectedModel.model.id}:${region.id}`}>
             <dt>{region.label}</dt>
             <dd>{renderModelMaterial(region.id, region.label, original)}</dd>
@@ -774,6 +779,14 @@ export function ContextPanel({
         ) : null}
         {selectedModel ? (
           <>
+            {isLightSwitch(selectedModel.definition) && <div className="context-field">
+              <dt>Controls light</dt><dd><select aria-label="Controls light" value={selectedModel.model.linkedLightId ?? ''}
+                onChange={event=>onUpdateModel(selectedModel.model.id,{linkedLightId:event.currentTarget.value || undefined})}>
+                <option value="">Unassigned</option>
+                {activeFloor.models.filter(m=>modelsById.get(m.modelId)?.isLight).map(m=>
+                  <option key={m.id} value={m.id}>{modelsById.get(m.modelId)!.name} ({m.position.x.toFixed(1)}, {m.position.y.toFixed(1)} m)</option>)}
+              </select></dd>
+            </div>}
             {selectedModelIsLight ? (
               <>
                 <div className="context-field">
@@ -840,6 +853,17 @@ export function ContextPanel({
                         })
                       }
                     />
+                  </dd>
+                </div>
+                <div className="context-field">
+                  <dt>Emitter diameter ({units.symbol})</dt>
+                  <dd>
+                    <input type="number" aria-label="Path-traced emitter diameter" title="Width of the light source for path-traced shadows"
+                      min={0} step="any" value={units.inputValue(selectedModel.model.lightDiameter ?? 0.06)}
+                      onChange={event => {
+                        const value = event.currentTarget.valueAsNumber
+                        if (Number.isFinite(value) && value >= 0) onUpdateModel(selectedModel.model.id, { lightDiameter: units.metres(value) })
+                      }} />
                   </dd>
                 </div>
                 <div className="context-field">

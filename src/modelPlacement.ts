@@ -9,10 +9,10 @@ import { isPlanDoor } from './doorPlan.ts'
 import { getWallPolygon } from './wallGeometry.ts'
 import type { ModelDefinition } from './models/modelLibrary'
 import type { DetectedRoom } from './wallTopology.ts'
-import { getStairCeilingProfile } from './stairSlabOpenings.ts'
-import { pointInPolygon } from './assistant/planGeometry.ts'
+import { getModelHorizontalBounds, getStairCeilingProfile, getStairOpeningPolygon } from './stairSlabOpenings.ts'
+import { area, covers, intersection, pointInPolygon, polygon, union } from './assistant/planGeometry.ts'
 import { migrateArtworkMaterial } from './modelMaterialOverrides.ts'
-import { withKitchenUnitBackOrigin } from './kitchenUnitDesign.ts'
+import { getKitchenUnitBounds, getKitchenUnitConstruction, withKitchenUnitBackOrigin } from './kitchenUnitDesign.ts'
 import { normalizeDoorAngles } from './doorDesign.ts'
 import { constrainModelDrag, getFootprintOffsetOverlap, MODEL_CONTACT_EPSILON, planAabbsOverlap, type OrientedFootprint,
   type PlanAabb } from './modelDragCollision.ts'
@@ -24,6 +24,30 @@ export type ModelPlacement = Pick<
   'height' | 'position' | 'roofAttachment' | 'rotation' | 'wallAttachment' | 'wallOpeningBottom'
 > & {
   floorId: string
+}
+
+export function getSurfacePlacementFootprint(position: Point, definition: ModelDefinition) {
+  return getStairOpeningPolygon(position, 0, definition.width, definition.depth, 1, getModelHorizontalBounds(definition))
+}
+
+/** The plan can measure generated worktops directly. Imported surfaces are picked in 3D. */
+export function getPlanSurfacePlacementHeight(position: Point, definition: ModelDefinition,
+  models: PlacedModel[], definitions: ReadonlyMap<string, ModelDefinition>) {
+  const footprint = polygon(getSurfacePlacementFootprint(position, definition))
+  const worktops = models.flatMap(model => {
+    const kitchen = definitions.get(model.modelId)?.kitchenUnitDesign
+    if (!kitchen || !getKitchenUnitConstruction(kitchen).worktopThickness) return []
+    const cabinet = withKitchenUnitBackOrigin(model, kitchen)
+    const outline = getStairOpeningPolygon(cabinet.position, cabinet.rotation + (cabinet.flipped ? Math.PI : 0),
+      kitchen.width, kitchen.depth, cabinet.scale, getKitchenUnitBounds(kitchen), cabinet.widthScale, cabinet.depthScale, cabinet.mirrored)
+    return [{ height: kitchen.height * cabinet.scale, outline, shape: polygon(outline) }]
+  })
+  const touching = worktops.filter(worktop => area(intersection(footprint, worktop.shape)) > .00001)
+  if (!touching.length) return 0
+  const top = touching.sort((a, b) => b.height - a.height)[0]
+  if (!touching.some(worktop => worktop.height === top.height && pointInPolygon(position, worktop.outline))) return null
+  const sharedSurface = union(touching.filter(worktop => worktop.height === top.height).map(worktop => worktop.shape))
+  return covers(sharedSurface, footprint, .0002) ? top.height : null
 }
 
 const WINDOW_SILL_HEIGHT_METERS = 0.9
@@ -215,7 +239,7 @@ type WallMountedObjectPlacement = NonNullable<ReturnType<typeof fitWallMountedOb
 export function canMountObjectOnWall(definition: ModelDefinition) {
   return !definition.wallMount && !definition.roofMount &&
     (definition.placement === 'wall-mounted' ||
-      (definition.objectType === 'decor' && definition.placement !== 'ceiling-mounted'))
+      (definition.objectType === 'decor' && definition.placement !== 'ceiling-mounted' && definition.placement !== 'any-surface'))
 }
 
 export function isWallMountedDecoration(definition: ModelDefinition, model: Pick<PlacedModel, 'wallAttachment'>) {
@@ -935,8 +959,12 @@ export function normalizeFloor(
   floor: FloorLevel,
   modelsById: ModelsById,
 ): FloorLevel {
+  const kitchenZones = Array.isArray(floor.kitchenZones) ? floor.kitchenZones.filter(box => box &&
+    [box.minX, box.minY, box.maxX, box.maxY].every(Number.isFinite) &&
+    box.minX < box.maxX && box.minY < box.maxY).slice(0, 64) : []
   return migrateDormerWindows(syncWallOpenings({
     ...floor,
+    ...(floor.kitchenZones !== undefined && { kitchenZones: kitchenZones.length ? kitchenZones : undefined }),
     models: Array.isArray(floor.models)
       ? floor.models.map((model) => {
           const definition = modelsById.get(model.modelId)
@@ -947,6 +975,9 @@ export function normalizeFloor(
 
           const normalized = {
             ...model,
+            ...(model.lightDiameter !== undefined && {
+              lightDiameter: Number.isFinite(model.lightDiameter) && model.lightDiameter >= 0 ? model.lightDiameter : undefined,
+            }),
             ...(model.stairFloorCoverage !== undefined && { stairFloorCoverage: Number.isFinite(model.stairFloorCoverage)
               ? Math.max(0, Math.min(100, model.stairFloorCoverage)) : 0 }),
             ...(definition?.doorDesign && model.doorLeafAngles !== undefined ? { doorLeafAngles: normalizeDoorAngles(model.doorLeafAngles) } : {}),

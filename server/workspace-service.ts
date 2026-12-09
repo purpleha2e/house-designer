@@ -1,13 +1,17 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createWorkspaceStore, WorkspaceError, type PrivateAsset, type WorkspaceStore } from './workspace-store.ts'
+import { createWorkspaceStore, localCatalogueAdminEmail, WorkspaceError, type PrivateAsset, type WorkspaceStore, type WorkspaceUser } from './workspace-store.ts'
+import { workspaceSpacesFromEnvironment } from './workspace-spaces.ts'
 import { validateLocalMaterial } from '../src/materials/localMaterials.ts'
 import { createOpenAiAssistant, validAssistantInput, type ServerAssistantProvider } from './design-assistant.ts'
 import { parseAgentRequest } from './design-agent-input.ts'
 import { agentSettingsFromEnvironment, streamDesignAgent, type AgentSettings } from './design-agent-service.ts'
-import { createFloorPlanTracer, validatedFloorPlanImage, type FloorPlanTracer } from './floor-plan-trace.ts'
+import { createFloorPlanTracer, validatedAssistantJpeg, type FloorPlanTracer } from './floor-plan-trace.ts'
 import { floorPlanTraceTiming, isFloorPlanReference } from '../src/assistant/floorPlanTrace.ts'
+import { createOpenAiKitchenPlanner, createOpenAiKitchenReviewer, type KitchenAiPlanner, type KitchenAiReviewer } from './openai-kitchen-layout.ts'
+import { kitchenAiEndpoint, kitchenAiInputBytes, kitchenReviewEndpoint, kitchenReviewImageSize, kitchenReviewInputBytes,
+  kitchenAiRequestIssue, validKitchenAiRequest, validKitchenReviewRequest } from '../src/assistant/kitchenAi.ts'
 
 const prefix = '/api/workspace'
 const cookieName = 'hd_workspace_session'
@@ -74,13 +78,16 @@ function validateUpload(url: URL, contents: Buffer) {
 /** Loopback-only development service. Hosted sign-in will use a managed
  * identity provider; local development accounts are never production users. */
 export async function createWorkspaceService({ directory, quotaBytes, maxUploadBytes = 100 * 1024 * 1024,
-  allowedOrigins = defaultOrigins, now = Date.now, sessionMilliseconds, objects, store: suppliedStore, assistant, agent = {}, floorPlanModel, floorPlanTracer,
-}: Parameters<typeof createWorkspaceStore>[0] & { maxUploadBytes?: number; allowedOrigins?: string[]; store?: WorkspaceStore; assistant?: ServerAssistantProvider; agent?: AgentSettings; floorPlanModel?: string; floorPlanTracer?: FloorPlanTracer }) {
+  allowedOrigins = defaultOrigins, now = Date.now, sessionMilliseconds, objects, storage = 'device', store: suppliedStore, assistant, agent = {}, floorPlanModel, floorPlanTracer, kitchenPlanner, kitchenReviewer,
+  verifyCatalogueAdmin,
+}: Parameters<typeof createWorkspaceStore>[0] & { maxUploadBytes?: number; allowedOrigins?: string[]; storage?: 'device' | 'spaces'; store?: WorkspaceStore; assistant?: ServerAssistantProvider; agent?: AgentSettings; floorPlanModel?: string; floorPlanTracer?: FloorPlanTracer; kitchenPlanner?: KitchenAiPlanner; kitchenReviewer?: KitchenAiReviewer; verifyCatalogueAdmin?: (password: string) => Promise<WorkspaceUser | null> }) {
   if (!Number.isSafeInteger(maxUploadBytes) || maxUploadBytes <= 0 || maxUploadBytes > 250 * 1024 * 1024) throw Error('Invalid upload limit')
   const store = suppliedStore ?? await createWorkspaceStore({ directory, quotaBytes, now, sessionMilliseconds, objects })
   const attempts = new Map<string, { count: number; reset: number }>()
   let assistantRequests = 0
   const traceFloorPlan = floorPlanTracer ?? (agent.credentials && createFloorPlanTracer(agent.credentials.apiKey, floorPlanModel))
+  const designKitchen = kitchenPlanner ?? (agent.credentials && createOpenAiKitchenPlanner(agent.credentials))
+  const reviewKitchen = kitchenReviewer ?? (agent.credentials && createOpenAiKitchenReviewer(agent.credentials))
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store')
     response.setHeader('X-Content-Type-Options', 'nosniff')
@@ -95,6 +102,43 @@ export async function createWorkspaceService({ directory, quotaBytes, maxUploadB
       }
       if (method === 'GET' && path === `${prefix}/health`) {
         json(response, 200, { ok: true, mode: 'local-development' }); return
+      }
+      if (method === 'POST' && (path === kitchenAiEndpoint || path === kitchenReviewEndpoint)) {
+        const review = path === kitchenReviewEndpoint
+        if (!request.headers.origin || !allowedOrigins.includes(request.headers.origin) ||
+            !request.headers['content-type']?.toLowerCase().startsWith('application/json')) {
+          throw new WorkspaceError(403, 'Use the editor to make a kitchen request.')
+        }
+        if (!(review ? reviewKitchen : designKitchen)) throw new WorkspaceError(503, 'Connect OpenAI in the workspace server to use kitchen AI.')
+        const input = parseJson(await body(request, review ? kitchenReviewInputBytes : kitchenAiInputBytes))
+        if (assistantRequests >= 2) throw new WorkspaceError(429, 'The assistant is busy. Try again shortly.')
+        assistantRequests++
+        const controller = new AbortController()
+        const disconnect = () => controller.abort()
+        response.once('close', disconnect)
+        try {
+          let result
+          if (review) {
+            if (!validKitchenReviewRequest(input)) throw new WorkspaceError(400, 'The kitchen review needs one JPEG and a short brief.')
+            const image = await validatedAssistantJpeg(input, kitchenReviewImageSize)
+            if (!image) throw new WorkspaceError(400, 'Use a kitchen JPEG of up to 512 pixels per side.')
+            controller.signal.throwIfAborted()
+            result = await reviewKitchen!({ ...input, image }, controller.signal)
+          } else {
+            if (!validKitchenAiRequest(input)) throw new WorkspaceError(400, kitchenAiRequestIssue(input)!)
+            result = await designKitchen!(input, controller.signal)
+          }
+          if (!controller.signal.aborted) json(response, 200, result)
+        } catch (error) {
+          if (error instanceof WorkspaceError) throw error
+          if (!controller.signal.aborted) throw new WorkspaceError(502, error instanceof Error && error.name === 'TimeoutError'
+            ? 'OpenAI took too long to respond. Try again.'
+            : error instanceof Error && error.name !== 'SyntaxError' ? error.message : 'OpenAI did not return a usable kitchen response.')
+        } finally {
+          response.removeListener('close', disconnect)
+          assistantRequests--
+        }
+        return
       }
       if (method === 'POST' && path === `${prefix}/assistant/floor-plan`) {
         if (!request.headers.origin || !allowedOrigins.includes(request.headers.origin) ||
@@ -112,7 +156,7 @@ export async function createWorkspaceService({ directory, quotaBytes, maxUploadB
           const input = parseJson(await body(request, 3_025_000))
           const reference = input.reference
           if (reference !== undefined && !isFloorPlanReference(reference)) throw new WorkspaceError(400, 'Invalid lower-floor reference.')
-          const image = await validatedFloorPlanImage(input)
+          const image = await validatedAssistantJpeg(input)
           if (!image) throw new WorkspaceError(400, 'Choose a valid floor plan image.')
           if (controller.signal.aborted) return
           if (request.headers.accept?.includes('application/x-ndjson')) {
@@ -185,13 +229,24 @@ export async function createWorkspaceService({ directory, quotaBytes, maxUploadB
           throw new WorkspaceError(429, 'Too many sign-in attempts. Try again later.')
         }
         const input = parseJson(await body(request, 8192))
-        const session = path.endsWith('/register') ? await store.register(input) : await store.login(input)
+        const registering = path.endsWith('/register')
+        const catalogueLogin = verifyCatalogueAdmin && storage === 'device' && !registering &&
+          request.headers['x-habreno-loopback'] === '1' && request.headers.origin && defaultOrigins.includes(request.headers.origin) &&
+          typeof input.email === 'string' && input.email.trim().toLowerCase() === localCatalogueAdminEmail &&
+          typeof input.password === 'string' && input.password.length <= 128
+        const session = registering ? await store.register(input) : await store.login(input).catch(async error => {
+          if (catalogueLogin && error instanceof WorkspaceError && error.status === 401) {
+            const account = await verifyCatalogueAdmin(input.password as string)
+            if (account) return store.loginCatalogueAdmin(account)
+          }
+          throw error
+        })
         // A new login replaces this browser's previous session.
         if (token) store.logout(token)
         const secure = allowedOrigins.every(origin => origin.startsWith('https:')) ? '; Secure' : ''
         response.setHeader('Set-Cookie', `${cookieName}=${session.token}; Path=${prefix}; HttpOnly; SameSite=Strict; Max-Age=${Math.floor((session.expiresAt - now()) / 1000)}${secure}`)
-        json(response, path.endsWith('/register') ? 201 : 200,
-          { user: session.user, workspace: store.workspace(session.user.id), mode: 'local-development', maxUploadBytes })
+        json(response, registering ? 201 : 200,
+          { user: session.user, workspace: store.workspace(session.user.id), mode: 'local-development', storage, maxUploadBytes })
         return
       }
       if (method === 'POST' && path === `${prefix}/auth/logout`) {
@@ -201,7 +256,7 @@ export async function createWorkspaceService({ directory, quotaBytes, maxUploadB
       }
       const user = store.session(token)
       if (method === 'GET' && path === `${prefix}/session`) {
-        json(response, 200, { user, workspace: user ? store.workspace(user.id) : null, mode: 'local-development', maxUploadBytes }); return
+        json(response, 200, { user, workspace: user ? store.workspace(user.id) : null, mode: 'local-development', storage, maxUploadBytes }); return
       }
       if (!user) throw new WorkspaceError(401, 'Sign in to use your private workspace.')
       if (method === 'GET' && path === `${prefix}/assets`) {
@@ -213,7 +268,11 @@ export async function createWorkspaceService({ directory, quotaBytes, maxUploadB
       }
       const assetMatch = path.match(/^\/api\/workspace\/assets\/([a-f0-9-]{36})$/)
       if (assetMatch && method === 'PUT') {
-        const asset = await store.replaceProject(user.id, assetMatch[1], validateUpload(url, await body(request, maxUploadBytes)))
+        const expected = request.headers['if-match']
+        if (expected !== undefined && (typeof expected !== 'string' || !/^"[a-f0-9]{64}"$/.test(expected))) {
+          throw new WorkspaceError(400, 'The design version is invalid. Open the design and try again.')
+        }
+        const asset = await store.replaceProject(user.id, assetMatch[1], validateUpload(url, await body(request, maxUploadBytes)), expected?.slice(1, -1))
         json(response, 200, { asset, workspace: store.workspace(user.id) }); return
       }
       if (assetMatch && method === 'GET') {
@@ -240,8 +299,30 @@ export async function createWorkspaceService({ directory, quotaBytes, maxUploadB
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.env.NODE_ENV === 'production') throw Error('This local account service cannot be used for production sign-in. Configure the hosted identity and storage service first.')
   const port = Number(process.env.WORKSPACE_PORT ?? 5175)
+  const objects = workspaceSpacesFromEnvironment(process.env)
+  const directory = resolve(process.env.WORKSPACE_DATA_DIR ?? (objects ? '.workspace-spaces-data' : '.workspace-data'))
+  const portalPort = Number(process.env.ASSET_PORTAL_PORT ?? 5174)
+  // A development portal's built-in credential must never grant access to
+  // production or to private project files stored remotely.
+  const verifyCatalogueAdmin = objects ? undefined : async (password: string) => {
+    const result = await fetch(`http://localhost:${portalPort}/api/portal/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: localCatalogueAdminEmail, password }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(4000),
+    }).catch(() => null)
+    if (!result?.ok) return null
+    const { user } = await result.json().catch(() => ({}))
+    if (user?.role !== 'admin' || user.email !== localCatalogueAdminEmail ||
+        typeof user.id !== 'string' || !user.id || typeof user.name !== 'string') return null
+    return { id: user.id, email: user.email, name: user.name }
+  }
   const service = await createWorkspaceService({
-    directory: resolve(process.env.WORKSPACE_DATA_DIR ?? '.workspace-data'),
+    directory,
+    objects,
+    storage: objects ? 'spaces' : 'device',
+    verifyCatalogueAdmin,
     quotaBytes: Number(process.env.WORKSPACE_QUOTA_BYTES ?? 100 * 1024 * 1024),
     maxUploadBytes: Number(process.env.WORKSPACE_MAX_UPLOAD_BYTES ?? 100 * 1024 * 1024),
     allowedOrigins: process.env.WORKSPACE_ALLOWED_ORIGINS?.split(',').map(origin => origin.trim()).filter(Boolean),
@@ -250,7 +331,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     agent: agentSettingsFromEnvironment(process.env),
     floorPlanModel: process.env.HOUSE_DESIGNER_FLOOR_PLAN_MODEL?.trim() || undefined,
   })
-  service.server.listen(port, '127.0.0.1', () => console.log(`Local account/workspace service: http://127.0.0.1:${port}\nDevelopment accounts and private files stay in ${resolve(process.env.WORKSPACE_DATA_DIR ?? '.workspace-data')}`))
+  service.server.listen(port, '127.0.0.1', () => console.log(
+    `Local account/workspace service: http://127.0.0.1:${port}\nAccounts and metadata: ${directory}\nPrivate files: ${objects ? 'DigitalOcean Spaces' : 'local disk'}`,
+  ))
   service.server.once('error', error => { console.error(error.message); service.store.close(); process.exitCode = 1 })
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => {
     service.server.close(() => { service.store.close() }); service.server.closeIdleConnections()

@@ -12,6 +12,7 @@ import { ambientLightingPreferences } from './ambientLighting'
 import { normalizeSunStrength } from './sunStrength'
 import type { ModelTransformPreview } from './modelTransformPreview'
 import { createLocalLightControl } from './localLightControl'
+import { pairNewLightSwitches } from './lightSwitchPlacement'
 import { installViewportInputPriority } from './viewportScheduling'
 import { editorPreparationTime, traceEditorPreparation } from './editorPreparationTrace'
 import {
@@ -25,6 +26,7 @@ import {
   type CSSProperties,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { Matrix4, Quaternion, Vector3 } from 'three'
 import { ContextPanel } from './components/ContextPanel'
 import {
   FloorplanCanvas,
@@ -34,6 +36,9 @@ import {
 } from './components/FloorplanCanvas'
 import { LeftToolRail, EditToolbar, type RailPanel } from './components/LeftToolRail'
 import { DesignAssistant } from './components/DesignAssistant'
+import type { ViewportFrameCapture } from './components/SceneRenderer'
+import { kitchenReviewImageSize } from './assistant/kitchenAi'
+import type { KitchenAreaOverlay, KitchenZoneSketch } from './assistant/kitchenLayout'
 import { makeSceneSource } from './assistant/scene'
 import { isFloorPlanImportModel } from './assistant/floorPlanOpeningDefaults.ts'
 import { materializeProposalFloors, type DesignOption, type DesignProposal, type FloorEdits } from './assistant/proposal'
@@ -43,7 +48,7 @@ import { usePortalSession } from './components/usePortalSession'
 import { MaterialCatalogueContext } from './materials/materialCatalogueContext'
 import { emptyMaterialCatalogue, type MaterialCatalogueChange, type MaterialCatalogueLayout } from './materials/materialCatalogueLayout'
 import { AccountDialog } from './components/AccountDialog'
-import { workspaceClient } from './workspace/workspaceClient'
+import { formatWorkspaceDesignDate, workspaceClient, workspaceEnabled, WorkspaceRequestError, type WorkspaceAsset } from './workspace/workspaceClient'
 import { collectLocalMaterialDefinitions, isLocalMaterial, loadPersonalMaterialLibrary, readLocalMaterial, removeLocalMaterial, remapHouseMaterialReferences,
   equalMaterialData, restoreHouseMaterials, saveLocalMaterial, subscribeLocalMaterials } from './materials/localMaterials'
 import { ModelSelector } from './components/ModelSelector'
@@ -51,16 +56,18 @@ import { CatalogueBuilderContext } from './components/ObjectBuilder'
 import { WindowBuilder } from './components/WindowBuilder'
 import { StairBuilder } from './components/StairBuilder'
 import { portalRequest, readPortalToken, setPortalToken } from './assetPortalClient'
-import { catalogueDesignPrefix, getModelBuilderType, localModelIdPrefix, personalCatalogueKey, readObjectCatalogue, type ObjectBuilderType, type ObjectCatalogue,
+import { applyCataloguePlacement, catalogueDesignPrefix, getModelBuilderType, localModelIdPrefix, personalCatalogueKey, readObjectCatalogue, type ObjectBuilderType, type ObjectCatalogue,
   type ObjectCatalogueEntry } from './models/objectCatalogue'
 import { PictureFrameBuilder } from './components/PictureFrameBuilder'
 import { KitchenUnitBuilder } from './components/KitchenUnitBuilder'
+import { KitchenDesigner } from './components/KitchenDesigner'
 import { DoorBuilder } from './components/DoorBuilder'
 import { GarageDoorBuilder } from './components/GarageDoorBuilder'
 import { getDoorMaterialIds, validateDoorDesign } from './doorDesign'
 import { loadDoorLibrary, registerDoorModels, removeDoorsFromLibrary, saveDoorToLibrary } from './doorLibrary'
 import { validatePictureFrameDesign } from './pictureFrameDesign'
 import { validateKitchenUnitDesign } from './kitchenUnitDesign'
+import { kitchenStylesFromUnits, saveKitchenStyle, updateUnitsUsingKitchenStyle, type KitchenStyle } from './kitchenUnitTemplates'
 import { loadPictureFrameLibrary, registerPictureFrameModels, removePictureFramesFromLibrary,
   savePictureFrameToLibrary } from './pictureFrameLibrary'
 import { loadKitchenUnitLibrary, registerKitchenUnitModels, removeKitchenUnitsFromLibrary,
@@ -501,7 +508,8 @@ function getSavedProjectModelDefinitions(floors: FloorLevel[]) {
       [model.modelId, model.bayWindow?.varietyId, model.dormerWindowModelId].filter((id): id is string => !!id))),
   )
   modelLibrary.filter(model => !model.id.startsWith(catalogueDesignPrefix) && !isFloorPlanImportModel(model.id) &&
-    (model.windowDesign || model.doorDesign || model.stairDesign || model.pictureFrameDesign || model.kitchenUnitDesign))
+    (model.windowDesign || model.doorDesign || model.stairDesign || model.pictureFrameDesign ||
+      model.kitchenUnitDesign && !model.kitchenUnitDesign.styleId))
     .forEach(model => modelIds.add(model.id))
 
   return Array.from(modelIds)
@@ -509,7 +517,7 @@ function getSavedProjectModelDefinitions(floors: FloorLevel[]) {
       const definition = modelsById.get(modelId)
 
       return definition && (modelId.startsWith('portal-model-') || modelId.startsWith(localModelIdPrefix) || definition.windowDesign || definition.doorDesign ||
-        definition.stairDesign || definition.pictureFrameDesign || definition.kitchenUnitDesign)
+        definition.stairDesign || definition.pictureFrameDesign || definition.kitchenUnitDesign || definition.placement === 'any-surface')
         ? [definition]
         : []
     })
@@ -669,6 +677,11 @@ function rotatePlanOffset(offset: Point, rotation: number): Point {
   }
 }
 
+function readPersonalObjectCatalogue() {
+  try { return readObjectCatalogue(JSON.parse(localStorage.getItem(personalCatalogueKey) ?? '{}')) }
+  catch { return {} }
+}
+
 export function App({ initialProjectSource }: { initialProjectSource: unknown }) {
   const recentProjects = useRecentProjects()
   const [localLightControl] = useState(createLocalLightControl)
@@ -692,7 +705,10 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   })
   useEffect(() => () => { pendingDecision.current?.({ action: 'cancel' }) }, [])
   const [loadFeedback, setLoadFeedback] = useState<{ error: boolean; message: string; offerFileInput?: boolean } | null>(null)
-  const [floors, setFloors] = useState<FloorLevel[]>(initialProject.floors)
+  const [floors, restoreFloors] = useState<FloorLevel[]>(initialProject.floors)
+  const setFloors = useCallback((edit: FloorLevel[] | ((previous: FloorLevel[]) => FloorLevel[])) => {
+    restoreFloors(previous => pairNewLightSwitches(previous, typeof edit === 'function' ? edit(previous) : edit, modelsById, createId))
+  }, [])
   const currentFloorsRef = useRef(floors)
   useLayoutEffect(() => { currentFloorsRef.current = floors }, [floors])
   // ThreeDView already coalesces reconciliation after the controls paint.
@@ -730,6 +746,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const threeDViewCameraRef = useRef<ThreeDViewCameraState>(
     initialProject.threeDView.camera,
   )
+  const kitchenFrameCapture = useRef<ViewportFrameCapture | null>(null)
   const [cameraRestoreRequest, setCameraRestoreRequest] = useState({
     revision: 0,
     state: initialProject.threeDView.camera,
@@ -798,7 +815,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const [stairBuilder, setStairBuilder] = useState<(BuilderRequest & { placement?: { floorId: string; model: PlacedModel } }) | null>(null)
   const [pictureFrameBuilder, setPictureFrameBuilder] = useState<BuilderRequest | null>(null)
   const [kitchenUnitBuilder, setKitchenUnitBuilder] = useState<BuilderRequest | null>(null)
-  const objectBuilderOpen = Boolean(windowBuilder || doorBuilder || stairBuilder || pictureFrameBuilder || kitchenUnitBuilder)
+  const [kitchenDesignerOpen, setKitchenDesignerOpen] = useState(false)
+  const objectBuilderOpen = Boolean(windowBuilder || doorBuilder || stairBuilder || pictureFrameBuilder || kitchenUnitBuilder || kitchenDesignerOpen)
   const catalogueBuilder = !!(windowBuilder ?? doorBuilder ?? stairBuilder ?? pictureFrameBuilder ?? kitchenUnitBuilder)?.catalogue
   type ModelSelectorOptions = { folder?: string }
   const [modelSelectorLocation, setModelSelectorLocation] =
@@ -806,18 +824,26 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const [recentObjectIds, setRecentObjectIds] = useState(readRecentObjectIds)
   useEffect(() => saveRecentObjectIds(recentObjectIds), [recentObjectIds])
   const [publicCatalogue, setPublicCatalogue] = useState<ObjectCatalogue>({})
+  const [publicObjectFolders, setPublicObjectFolders] = useState<string[]>([])
   const [materialCatalogue, setMaterialCatalogue] = useState(emptyMaterialCatalogue)
-  const [personalCatalogue, setPersonalCatalogue] = useState<ObjectCatalogue>(() => {
-    try { return readObjectCatalogue(JSON.parse(localStorage.getItem(personalCatalogueKey) ?? '{}')) }
-    catch { return {} }
-  })
+  const [personalCatalogue, setPersonalCatalogue] = useState<ObjectCatalogue>(readPersonalObjectCatalogue)
   const [pendingModelId, setPendingModelId] = useState<string | null>(null)
   const [catalogueAccountOpen, setCatalogueAccountOpen] = useState(false)
   const [isMaterialEditorOpen, setIsMaterialEditorOpen] = useState(false)
   const { session: portalSession, checking: checkingPortal } = usePortalSession(catalogueAccountOpen)
   const portalAdminToken = portalSession?.user.role === 'admin' ? portalSession.token : null
   const objectBrowserVisible = isModelSelectorOpen && !catalogueAccountOpen
-  const [isAccountOpen, setIsAccountOpen] = useState(false)
+  const [workspaceDialog, setWorkspaceDialog] = useState<'account' | 'open' | null>(null)
+  const isAccountOpen = workspaceDialog !== null
+  const workspaceSignedIn = useRef(false)
+  useEffect(() => {
+    if (!workspaceEnabled) return
+    const controller = new AbortController()
+    void workspaceClient.session(controller.signal).then(session => {
+      if (!controller.signal.aborted) workspaceSignedIn.current = !!session.user
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [])
   const [saveDestination, setSaveDestination] = useState<ProjectSaveDestination | null>(null)
   const [isSavingProject, setIsSavingProject] = useState(false)
   const deviceSavePickerRef = useRef<AbortController | null>(null)
@@ -828,6 +854,10 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const [editorSettings, setEditorSettings] = useState(readEditorSettings)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [assistantOpen, setAssistantOpen] = useState(false)
+  const [kitchenAreaOverlay, setKitchenAreaOverlay] = useState<KitchenAreaOverlay | null>(null)
+  const [kitchenZoneDraft, setKitchenZoneDraft] = useState<{
+    floorId: string; project: number; sketch: KitchenZoneSketch
+  } | null>(null)
   const [assistantPreview, setAssistantPreview] = useState<{ proposal: DesignProposal; previewFloors: FloorLevel[]; floors: FloorLevel[]; revision: string;
     stair?: FloorEdits['stair']; overlays?: FloorEdits['overlays']; modelDefinitions?: ModelDefinition[] } | null>(null)
   const [modelAssetVersion, setModelAssetVersion] = useState(0)
@@ -856,9 +886,9 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   }, [stillMaterials, personalMaterials, doorBuilder?.definition])
   const [availableModels, setAvailableModels] = useState(() => [...modelLibrary])
   const browsableModels = useMemo(() => availableModels.filter(model => !isFloorPlanImportModel(model.id) &&
-    !model.windowDesign?.rebatedSashes).map(model => {
+    !model.windowDesign?.rebatedSashes && !model.kitchenUnitDesign?.styleId).map(model => {
       const entry = (getModelLibraryRoot(model) === 'public' ? publicCatalogue : personalCatalogue)[model.id]
-      const source = entry?.model ?? model
+      const source = applyCataloguePlacement(entry?.model ?? model, entry)
       return entry?.name || entry?.tags ? { ...source, name: entry.name ?? source.name, tags: entry.tags ?? source.tags } : source
     }), [availableModels, publicCatalogue, personalCatalogue])
   const portalModelsRef = useRef<ModelDefinition[]>([])
@@ -911,9 +941,16 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       )
       registerRuntimeSurfaceMaterials(catalog.materials)
       setPublicCatalogue(catalog.catalogueLayout ?? {})
+      setPublicObjectFolders(catalog.catalogueFolders ?? [])
       setMaterialCatalogue(catalog.materialCatalogue ?? emptyMaterialCatalogue)
       portalModelsRef.current = catalog.models
       registerRuntimeModels(retainProjectModels(catalog.models, currentFloorsRef.current, modelsById, preserveSavedDefinitions))
+      const overrides = modelLibrary.flatMap(model => {
+        const next = applyCataloguePlacement(model, catalog.catalogueLayout?.[model.id])
+        return next === model ? [] : [next]
+      })
+      registerParametricModels(overrides)
+      setFloors(current => current.some(floor => floor.models.some(m => m.awaitingLightSwitch)) ? [...current] : current)
       setAvailableMaterials([...surfaceMaterialCatalog])
       setAvailableModels([...modelLibrary])
       setModelAssetVersion((version) => version + 1)
@@ -965,7 +1002,12 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     let cancelled = false
     void loadLocalModelLibrary().then(models => {
       if (cancelled) return
-      registerParametricModels(models.filter(model => !modelsById.has(model.id)))
+      const catalogue = readPersonalObjectCatalogue()
+      registerParametricModels(models.flatMap(model => {
+        const existing = modelsById.get(model.id)
+        const next = applyCataloguePlacement(existing ?? model, catalogue[model.id])
+        return next === existing ? [] : [next]
+      }))
       setAvailableModels([...modelLibrary])
     }).catch(error => console.warn('Could not read My objects:', error))
     return () => { cancelled = true }
@@ -1136,7 +1178,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     }
     localLightControl.restore(snapshot.floors.flatMap(floor => floor.models.filter(model => modelsById.get(model.modelId)?.isLight)
       .map(model => [model.id, model.lightEnabled !== false] as const)))
-    setFloors(snapshot.floors.map((floor) => normalizeFloor(floor, modelsById)))
+    restoreFloors(snapshot.floors.map((floor) => normalizeFloor(floor, modelsById)))
     setActiveFloorId(snapshot.activeFloorId)
     setThreeDNavigationFloorId(snapshot.threeDNavigationFloorId)
     setSelectedFloorViewId(snapshot.selectedFloorViewId)
@@ -1244,9 +1286,31 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     setHistoryVersion((version) => version + 1)
   }
 
+  const updateRoomLabel = (floorId: string, signature: string, updates: { name?: string; labelPosition?: Point }) => {
+    const room = currentFloorsRef.current.find(floor => floor.id === floorId)?.rooms.find(item => item.signature === signature)
+    if (!room || (updates.name ?? room.name) === room.name &&
+      (!updates.labelPosition || room.labelPosition?.x === updates.labelPosition.x && room.labelPosition.y === updates.labelPosition.y)) return
+    recordHistory()
+    setFloors(current => current.map(floor => floor.id === floorId ? {
+      ...floor, rooms: floor.rooms.map(item => item.signature === signature ? { ...item, ...updates } : item),
+    } : floor))
+  }
+
+  const renameRoomFromPlan = async (floorId: string, signature: string) => {
+    const room = currentFloorsRef.current.find(floor => floor.id === floorId)?.rooms.find(item => item.signature === signature)
+    if (!room) return
+    const generation = projectGeneration.current
+    const decision = await askEditor({
+      title: 'Rename room', message: 'Enter the name to show on the floor plan.',
+      input: { label: 'Room name', initialValue: room.name }, cancelLabel: 'Cancel', acceptLabel: 'Rename',
+    })
+    if (decision.action === 'accept' && generation === projectGeneration.current) {
+      updateRoomLabel(floorId, signature, { name: decision.value })
+    }
+  }
+
   useEffect(() => {
-    // Rooms are derived from wall topology, but room names are user metadata that
-    // must stay attached to the current floor state.
+    // Room labels are user metadata attached to the detected room.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setFloors((currentFloors) => {
       let changed = false
@@ -1791,7 +1855,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       return
     }
 
-    if (definition && (isOpeningModel(definition) || definition.placement === 'wall-mounted' || definition.placement === 'ceiling-mounted')) {
+    if (definition && (isOpeningModel(definition) || definition.placement === 'wall-mounted' ||
+      definition.placement === 'ceiling-mounted' || definition.placement === 'any-surface')) {
       setPendingModelId(modelId)
       setRoofViewFloorId(null)
       setWallTool(null)
@@ -1804,8 +1869,33 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   }
 
   const openObjectBrowser = (root?: ModelLibraryRoot, options?: ModelSelectorOptions) => {
+    setRailPanel(panel => panel === 'objects' ? null : panel)
     setModelSelectorLocation({ root, ...options })
     setIsModelSelectorOpen(true)
+  }
+
+  const openKitchenDesigner = () => {
+    setRailPanel(null)
+    setIsModelSelectorOpen(false)
+    setKitchenDesignerOpen(true)
+  }
+  const getProjectKitchenUnits = () =>
+    [...new Set(floors.flatMap(floor => floor.models.map(model => model.modelId)))].flatMap(id => {
+      const definition = modelsById.get(id)
+      return definition?.kitchenUnitDesign ? [definition] : []
+    })
+  const saveDesignerStyle = (style: KitchenStyle) => {
+    const saved = saveKitchenStyle(style)
+    const updates = updateUnitsUsingKitchenStyle(getProjectKitchenUnits(), saved)
+    if (updates.length) {
+      recordHistory()
+      registerKitchenUnitModels(updates)
+      setAvailableModels([...modelLibrary])
+      setSceneRevision(revision => revision + 1)
+    }
+    const updatedIds = new Set(updates.map(definition => definition.id))
+    const updatedCount = floors.reduce((count, floor) => count + floor.models.filter(model => updatedIds.has(model.modelId)).length, 0)
+    return { saved, updatedCount }
   }
 
   const reopenPortalSignIn = (expiredToken: string) => {
@@ -1852,6 +1942,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     const next = { ...personalCatalogue, [id]: { ...personalCatalogue[id], ...entry } }
     localStorage.setItem(personalCatalogueKey, JSON.stringify(next))
     setPersonalCatalogue(next)
+    const model = modelsById.get(id)
+    if (model && entry.placement) registerImportedModel(applyCataloguePlacement(model, entry))
   }
 
   const updatePublicCatalogue = async (id: string, entry: ObjectCatalogueEntry, token: string, finishes?: SurfaceMaterialProduct[]) => {
@@ -1859,7 +1951,19 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       method: 'PATCH', token, body: JSON.stringify({ id, entry, finishes }),
     })
     setPublicCatalogue(current => ({ ...current, [id]: result.entry }))
+    const model = modelsById.get(id)
+    if (model && result.entry.placement) {
+      const next = registerImportedModel(applyCataloguePlacement(model, result.entry))
+      portalModelsRef.current = portalModelsRef.current.map(item => item.id === id ? next : item)
+    }
     return result.entry
+  }
+
+  const createPublicObjectFolder = async (path: string, token: string) => {
+    const { catalogueFolders } = await portalRequest<{ catalogueFolders: string[] }>('/api/portal/catalogue-folders', {
+      method: 'POST', token, body: JSON.stringify({ path }),
+    })
+    setPublicObjectFolders(catalogueFolders)
   }
 
   const saveBuilderDefinition = async (definition: ModelDefinition, request: BuilderRequest,
@@ -2022,8 +2126,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   }
   const commitModelUpdate = (modelId: string, updates: Partial<PlacedModel>) => {
     recordHistory(`model:${modelId}`)
-    if (updates.doorLeafAngles && Object.keys(updates).length === 1) {
-      // A swinging leaf does not change the wall cutout or any room geometry.
+    if ((updates.doorLeafAngles || typeof updates.lightEnabled === 'boolean' || 'linkedLightId' in updates) && Object.keys(updates).length === 1) {
+      // A lamp switch or swinging leaf preserves the fitting and its wall cutout.
       setFloors(current => current.map(floor => floor.models.some(model => model.id === modelId)
         ? { ...floor, models: floor.models.map(model => model.id === modelId ? { ...model, ...updates } : model) }
         : floor))
@@ -2541,12 +2645,16 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   }
 
   const saveProject = async (destination: 'last' | 'device' | 'cloud' | 'download' = 'last') => {
-    if (isSavingProject || (destination === 'last' && !saveDestination)) return false
+    if (isSavingProject) return false
     const savingGeneration = projectGeneration.current
     let pickingDeviceFile = false
     try {
       setIsSavingProject(true)
       setLoadFeedback(null)
+      if (destination === 'last' && !saveDestination) {
+        // Native file pickers need the Save click's transient activation.
+        destination = workspaceSignedIn.current ? 'cloud' : 'device'
+      }
       const savingToDevice = destination === 'device' || (destination === 'last' && saveDestination?.kind === 'device')
       let deviceHandle = destination === 'last' && saveDestination?.kind === 'device' ? saveDestination.handle : undefined
       if (deviceHandle?.requestPermission) {
@@ -2586,26 +2694,79 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           .catch(error => console.warn('Could not update recent models after saving:', error))
       } else if (destination === 'cloud' || saveDestination?.kind === 'cloud') {
         const session = await workspaceClient.session()
+        workspaceSignedIn.current = !!session.user
+        if (projectGeneration.current !== savingGeneration) return false
         if (!session.user) {
-          setCloudSaveRequested(true); setIsAccountOpen(true); setLoadFeedback(null)
+          setCloudSaveRequested(true); setWorkspaceDialog('account'); setLoadFeedback(null)
           return false
         }
-        const previous = destination === 'last' && saveDestination?.kind === 'cloud' ? saveDestination : null
-        let name = previous?.name
-        if (!name) {
-          setLoadFeedback(null)
-          const decision = await askEditor({
-            title: 'Save to cloud', message: 'Choose a name for this design in your workspace.',
-            input: { label: 'Design name', initialValue: projectFileName },
-            cancelLabel: 'Cancel', acceptLabel: 'Save design',
-          })
-          if (decision.action !== 'accept' || projectGeneration.current !== savingGeneration) return false
-          name = decision.value
-          setLoadFeedback({ error: false, message: 'Saving model…' })
+        let asset: WorkspaceAsset
+        if (saveDestination?.kind === 'cloud') {
+          const file = new File([contents], saveDestination.name, { type: PROJECT_FILE_MIME_TYPE })
+          const saved = await workspaceClient.replaceProject(saveDestination.assetId, file)
+          asset = saved.asset
+        } else {
+          let initialValue = projectFileName
+          let message = 'Choose a name for this design in your workspace.'
+          let chooseName = true
+          for (;;) {
+            setLoadFeedback(null)
+            if (chooseName) {
+              const decision = await askEditor({
+                title: 'Save to cloud', message, input: { label: 'Design name', initialValue },
+                cancelLabel: 'Cancel', acceptLabel: 'Save design',
+              })
+              if (decision.action !== 'accept' || projectGeneration.current !== savingGeneration) return false
+              initialValue = decision.value
+            }
+            const fileName = /\.json$/i.test(initialValue) ? initialValue : `${initialValue}.json`
+            const { assets } = await workspaceClient.list()
+            if (projectGeneration.current !== savingGeneration) return false
+            const matches = assets.filter(item => item.kind === 'project' && item.name.toLowerCase() === fileName.toLowerCase())
+            if (!chooseName && !matches.length) {
+              chooseName = true
+              continue
+            }
+            let overwrite: WorkspaceAsset | undefined
+            if (matches.length) {
+              const prompt = matches.length === 1
+                ? `Replace ${matches[0].name}, created ${formatWorkspaceDesignDate(matches[0].createdAt)}, with the current design?`
+                : 'More than one design has this name. Choose the copy to replace.'
+              const confirmation = await askEditor({
+                title: 'Overwrite existing?',
+                message: chooseName ? prompt : `${message} ${prompt}`,
+                choice: matches.length > 1 ? {
+                  label: 'Design to replace',
+                  options: matches.map(item => ({ value: item.id, label: `Created ${formatWorkspaceDesignDate(item.createdAt)}` })),
+                } : undefined,
+                cancelLabel: 'Cancel', discardLabel: 'Use another name', acceptLabel: 'Overwrite', destructive: true,
+              })
+              if (confirmation.action === 'cancel' || projectGeneration.current !== savingGeneration) return false
+              if (confirmation.action === 'discard') {
+                message = 'Choose a different name to save a separate design.'
+                chooseName = true
+                continue
+              }
+              if (confirmation.action !== 'accept') return false
+              const selectedId = confirmation.value
+              overwrite = matches.length === 1 ? matches[0] : matches.find(item => item.id === selectedId)
+              if (!overwrite) return false
+            }
+            const file = new File([contents], overwrite?.name ?? fileName, { type: PROJECT_FILE_MIME_TYPE })
+            setLoadFeedback({ error: false, message: 'Saving model…' })
+            try {
+              const saved = overwrite ? await workspaceClient.replaceProject(overwrite.id, file, overwrite.sha256)
+                : await workspaceClient.upload(file, 'project')
+              asset = saved.asset
+              break
+            } catch (error) {
+              if (!(error instanceof WorkspaceRequestError) || ![409, 412].includes(error.status)) throw error
+              if (projectGeneration.current !== savingGeneration) return false
+              message = !overwrite && error.status === 409 ? 'A design with this name was just saved.' : error.message
+              chooseName = false
+            }
+          }
         }
-        const fileName = /\.json$/i.test(name) ? name : `${name}.json`
-        const file = new File([contents], fileName, { type: PROJECT_FILE_MIME_TYPE })
-        const { asset } = previous ? await workspaceClient.replaceProject(previous.assetId, file) : await workspaceClient.upload(file, 'project')
         savedName = asset.name
         if (projectGeneration.current === savingGeneration) {
           setSaveDestination({ kind: 'cloud', assetId: asset.id, name: asset.name }); setProjectFileName(asset.name)
@@ -2629,7 +2790,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     } finally { deviceSavePickerRef.current = null; setIsSavingProject(false) }
   }
 
-  const loadProject = async (readFile?: () => Promise<LoadedProjectFile | null>, recentId?: string) => {
+  const loadProject = async (readFile?: () => Promise<LoadedProjectFile | null>, recentId?: string, cloudProject?: WorkspaceAsset) => {
     closeEditorDialog({ action: 'cancel' })
     const request = ++projectLoadRequest.current
     setLoadFeedback({ error: false, message: 'Opening model…' })
@@ -2683,7 +2844,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       }
 
       if (Array.isArray(parsedProject.modelDefinitions)) {
-        registerRuntimeModels(mergeProjectModelDefinitions(portalModelsRef.current, parsedProject.modelDefinitions))
+        registerRuntimeModels(mergeProjectModelDefinitions(portalModelsRef.current, parsedProject.modelDefinitions.map(model =>
+          applyCataloguePlacement(model, (getModelLibraryRoot(model) === 'mine' ? personalCatalogue : publicCatalogue)[model.id]))))
       }
 
       const loadedFloors = normalizeLoadedFloors(parsedProject.floors)
@@ -2691,7 +2853,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
 
       localLightControl.restore(loadedFloors.flatMap(floor => floor.models.filter(model => modelsById.get(model.modelId)?.isLight)
         .map(model => [model.id, model.lightEnabled !== false] as const)))
-      setFloors(loadedFloors)
+      restoreFloors(loadedFloors)
       setProjectLoadRevision(++projectGeneration.current)
       traceEditorPreparation('project-replacement', projectGeneration.current, { request, floors: loadedFloors.length })
       setLoadedLightingCache(parsedProject.indirectLighting)
@@ -2749,9 +2911,11 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       setSelectedRoofId(null)
       setWallTool(null)
       setProjectFileName(loadedFile.fileName)
-      setSaveDestination({ kind: 'device', handle: loadedFile.handle })
+      setSaveDestination(cloudProject
+        ? { kind: 'cloud', assetId: cloudProject.id, name: cloudProject.name }
+        : { kind: 'device', handle: loadedFile.handle })
       setSceneRevision((currentRevision) => currentRevision + 1)
-      void rememberRecentProject(loadedFile, recentId).catch(error => console.warn('Could not save recent models:', error))
+      if (!cloudProject) void rememberRecentProject(loadedFile, recentId).catch(error => console.warn('Could not save recent models:', error))
     } catch (error) {
       if (request !== projectLoadRequest.current) return
       setLoadFeedback(null)
@@ -2774,7 +2938,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       })
       if (decision.action === 'cancel' || generation !== projectGeneration.current) return
       if (decision.action === 'accept') {
-        const saved = await saveProject(saveDestination ? 'last' : 'device')
+        const saved = await saveProject()
 
         if (!saved || generation !== projectGeneration.current) {
           return
@@ -2788,7 +2952,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     closeEditorDialog({ action: 'cancel' })
     setLoadFeedback(null)
     localLightControl.restore([])
-    setFloors(project.floors)
+    restoreFloors(project.floors)
     setProjectLoadRevision(++projectGeneration.current)
     traceEditorPreparation('new-project', projectGeneration.current)
     setLoadedLightingCache(undefined)
@@ -2848,6 +3012,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     : null
   const hasSelectedFittedBay = selectedModelIds.length > 0 && floors.some(floor => floor.models.some(model =>
     model.bayWindow && selectedModelIds.includes(model.id)))
+  const selectedModelCount = hasSelectedFittedBay ? 1 : selectedModelIds.length
   const contextDetectedRooms = useMemo(
     () => buildWallTopology(contextFloor.walls, { floorFootprints: contextFloor.floorFootprints }).rooms,
     [contextFloor.walls, contextFloor.floorFootprints, WALL_TOPOLOGY_VERSION],
@@ -3261,6 +3426,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     for (const source of clipboardItem.models) {
       const copy = preparePastedModel(source, ids.get(source.id)!, { ...activeFloor, models })
       if (!copy) return
+      if (copy.linkedLightId) copy.linkedLightId = ids.get(copy.linkedLightId) ?? copy.linkedLightId
       if (copy.dormerAttachment) {
         const parent = copy.dormerAttachment.dormerId
         if (!ids.has(parent) && !activeFloor.models.some(model => model.id === parent)) return
@@ -3390,6 +3556,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
 
   const selectEditingFloor = (floorId: string, roofView = false) => {
     setActiveFloorId(floorId)
+    setKitchenZoneDraft(draft => draft?.floorId === floorId && !roofView ? draft : null)
+    setAssistantPreview(preview => preview?.proposal.method === 'kitchen-layout' && preview.proposal.floorId !== floorId ? null : preview)
     setRoofViewFloorId(roofView ? floorId : null)
     setIsRoofMode(false)
     if (roofView) setPendingModelId(null)
@@ -3398,8 +3566,51 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   }
 
   const assistantProjectId = `${projectLoadRevision}:${initialProject.floors[0].id}`
+  const activeKitchenZoneDraft = kitchenZoneDraft?.floorId === activeFloor.id && kitchenZoneDraft.project === projectLoadRevision
+    ? kitchenZoneDraft.sketch : null
+  const activeKitchenArea = assistantOpen && !activeKitchenZoneDraft && kitchenAreaOverlay?.floorId === activeFloor.id
+    ? kitchenAreaOverlay : undefined
+  const kitchenZoneSketch = activeKitchenZoneDraft ?? (assistantOpen && !activeKitchenArea && activeFloor.kitchenZones?.length
+    ? { drawing: false, boxes: activeFloor.kitchenZones } : null)
+  const showKitchenArea = useCallback((overlay: KitchenAreaOverlay | null) => {
+    setKitchenAreaOverlay(overlay)
+    if (overlay?.active) {
+      setWallTool(null)
+      setIsRoofMode(false)
+      setRoofViewFloorId(null)
+      setPendingModelId(null)
+      setRoofPlacementPreview(null)
+    }
+  }, [])
+  const startKitchenZones = (roomSignature?: string) => {
+    setKitchenZoneDraft({ floorId: activeFloor.id, project: projectLoadRevision,
+      sketch: { drawing: true, boxes: activeFloor.kitchenZones ?? [], roomSignature: roomSignature ?? selectedRoomSignature ?? undefined } })
+    setWallTool(null)
+    setIsRoofMode(false)
+    setRoofViewFloorId(null)
+    setPendingModelId(null)
+    setRoofPlacementPreview(null)
+  }
+  const saveKitchenZones = () => {
+    setKitchenZoneDraft(null)
+    if (!activeKitchenZoneDraft || JSON.stringify(activeKitchenZoneDraft.boxes) === JSON.stringify(activeFloor.kitchenZones ?? [])) return
+    recordHistory()
+    const boxes = activeKitchenZoneDraft.boxes
+    setFloors(current => current.map(floor => floor.id === activeFloor.id ? { ...floor, kitchenZones: boxes.length ? boxes : undefined } : floor))
+  }
   const assistantRevision = `${projectLoadRevision}:${historyVersion}:${modelAssetVersion}:${internalWallThickness}`
-  const currentAssistantPreview = assistantPreview?.floors === floors && assistantPreview.revision === assistantRevision ? assistantPreview : null
+  const currentAssistantPreview = !activeKitchenZoneDraft && !activeKitchenArea?.active && assistantPreview?.floors === floors && assistantPreview.revision === assistantRevision &&
+    (assistantPreview.proposal.method !== 'kitchen-layout' || assistantPreview.proposal.floorId === activeFloor.id) ? assistantPreview : null
+  const kitchenLayoutPreview = useMemo(() => {
+    if (currentAssistantPreview?.proposal.method !== 'kitchen-layout') return undefined
+    const floor = currentAssistantPreview.previewFloors.find(floor => floor.id === currentAssistantPreview.proposal.floorId)
+    if (!floor) return undefined
+    const definitions = new Map(currentAssistantPreview.modelDefinitions?.map(definition => [definition.id, definition]))
+    return { floorId: floor.id, units: floor.models.flatMap(model => {
+      const definition = definitions.get(model.modelId)
+      return definition ? [{ model, definition }] : []
+    }) }
+  }, [currentAssistantPreview])
   const modelPreviewFloors = useMemo(() => {
     if (!currentAssistantPreview || !['model-variants', 'floor-alignment', 'plan-import'].includes(currentAssistantPreview.proposal.method ?? '')) return floors
     const replacements = new Map(currentAssistantPreview.previewFloors.map(floor => [floor.id, floor]))
@@ -3425,7 +3636,48 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     if (activeFloorId !== proposal.floorId) selectEditingFloor(proposal.floorId)
     setRoofViewFloorId(null)
     if (isRoofMode) setIsRoofMode(false)
+    if (proposal.method === 'kitchen-layout') setPendingModelId(null)
   }
+
+  const focusKitchenPreview = (floor: FloorLevel, eye: Point, target: Point) => {
+    const position = new Vector3(eye.x, floor.elevation + Math.min(1.65, floor.roomHeight - .1), eye.y)
+    const lookAt = new Vector3(target.x, floor.elevation + Math.min(1.12, floor.roomHeight - .15), target.y)
+    const quaternion = new Quaternion().setFromRotationMatrix(new Matrix4().lookAt(position, lookAt, new Vector3(0, 1, 0)))
+    setThreeDNavigationFloorId(floor.id)
+    setSelectedFloorViewId(floor.id)
+    restoreThreeDViewCameraState({ position, quaternion })
+  }
+
+  const captureKitchenPreview = (modelId: string, signal: AbortSignal) => new Promise<string>((resolve, reject) => {
+    const unavailable = 'The kitchen is not ready in the 3D view. Choose View in 3D and try again.'
+    if (signal.aborted) { reject(signal.reason); return }
+    const timeout = window.setTimeout(() => { cleanup(); reject(new Error(unavailable)) }, 8000)
+    const cancel = () => { cleanup(); reject(signal.reason) }
+    const cleanup = () => {
+      window.clearTimeout(timeout)
+      signal.removeEventListener('abort', cancel)
+      if (kitchenFrameCapture.current === capture) kitchenFrameCapture.current = null
+    }
+    const capture: ViewportFrameCapture = (canvas, scene) => {
+      const group = scene.getObjectByName('assistant-kitchen-preview')
+      if (!group?.visible || group.userData.kitchenPreviewId !== modelId || !canvas.width || !canvas.height) return
+      cleanup()
+      try {
+        const width = Math.min(canvas.width, canvas.height * 4 / 3)
+        const height = width * 3 / 4
+        const image = document.createElement('canvas')
+        image.width = kitchenReviewImageSize
+        image.height = kitchenReviewImageSize * 3 / 4
+        const context = image.getContext('2d', { alpha: false })
+        if (!context) throw new Error(unavailable)
+        context.drawImage(canvas, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height,
+          0, 0, image.width, image.height)
+        resolve(image.toDataURL('image/jpeg', .82))
+      } catch { reject(new Error('The 3D view could not be captured.')) }
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    kitchenFrameCapture.current = capture
+  })
 
   const applyAssistantLayout = (proposal: DesignProposal, edits: FloorEdits, sourceFloors: FloorLevel[]) => {
     if (!proposal.validation.passed || sourceFloors !== floors || currentFloorsRef.current !== floors || projectGeneration.current !== projectLoadRevision ||
@@ -3657,8 +3909,14 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         {isSavingProject && deviceSavePickerRef.current && <button type="button" onClick={() => deviceSavePickerRef.current?.abort()}>Cancel save</button>}
         <button type="button" onClick={() => setLoadFeedback(null)}>Dismiss</button>
       </div>}
-      {isAccountOpen && <AccountDialog onClose={() => { setIsAccountOpen(false); setCloudSaveRequested(false) }}
-        onSignedIn={cloudSaveRequested ? () => { setIsAccountOpen(false); setCloudSaveRequested(false); void saveProject('cloud') } : undefined} />}
+      {isAccountOpen && <AccountDialog onClose={() => { setWorkspaceDialog(null); setCloudSaveRequested(false) }}
+        onOpenFromDevice={workspaceDialog === 'open' ? () => { setWorkspaceDialog(null); void loadProject() } : undefined}
+        onSessionChange={signedIn => { workspaceSignedIn.current = signedIn }}
+        onSignedIn={cloudSaveRequested ? () => { setWorkspaceDialog(null); setCloudSaveRequested(false); void saveProject('cloud') } : undefined}
+        onOpenProject={cloudSaveRequested ? undefined : project => {
+          setWorkspaceDialog(null)
+          void loadProject(async () => ({ fileName: project.name, contents: await workspaceClient.readProject(project.id) }), undefined, project)
+        }} />}
       {isMaterialEditorOpen ? <MaterialEditor materials={materialBrowserItems} onRemove={removeLocalMaterial}
         libraryStatus={personalLibraryStatus} onRetryLibrary={refreshPersonalLibrary}
         onClose={() => setIsMaterialEditorOpen(false)}
@@ -3708,11 +3966,12 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         isSplittingWall={isSplittingWall}
         isRoofMode={isRoofMode}
         materials={stillMaterials}
+        objectLibrary={{ models: browsableModels, modelAssetVersion, publicCatalogue, personalCatalogue }}
         openPanel={isAddingWall && railPanel === 'wall' ? null : railPanel}
         onOpenMaterialEditor={openMaterialEditor}
         onPanelChange={setRailPanel}
         selectedSurface={selectedSurface}
-        selectedModelCount={hasSelectedFittedBay ? 1 : selectedModelIds.length}
+        selectedModelCount={selectedModelCount}
         selectedWallHeight={selectedSurfaceWall?.height ?? null}
         wallCount={totalWallCount}
         wallHeight={Math.min(newWallHeight, MAX_WALL_HEIGHT_METERS)}
@@ -3720,11 +3979,16 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         onAddEmptyFloor={() => addFloor({ copyExternalWalls: false })}
         onAddFloor={() => addFloor({ copyExternalWalls: true })}
         onAddCeilingLoftFloor={addCeilingLoftFloor}
+        onAddObject={id => {
+          setRailPanel(null)
+          chooseModel(id)
+        }}
         addLoftFloorDisabledReason={addLoftFloorDisabledReason}
         onAlignModels={alignSelectedModels}
         onApplyMaterial={applyMaterialToSelectedSurface}
         onDeleteFloor={deleteActiveFloor}
         onOpenModelSelector={() => openObjectBrowser()}
+        onOpenKitchenDesigner={openKitchenDesigner}
         onRoofModeChange={(nextIsRoofMode) => {
           setIsRoofMode(nextIsRoofMode)
 
@@ -3768,9 +4032,35 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       >
         <FloorplanCanvas
           assistantPreview={currentAssistantPreview}
-          assistantPanel={<DesignAssistant key={projectLoadRevision} open={assistantOpen} onClose={() => setAssistantOpen(false)}
-            floors={floors} activeFloorId={activeFloor.id} revision={assistantRevision} captureSource={captureAssistantSource}
-            onPreview={previewAssistantLayout} onApply={applyAssistantLayout} />}
+          kitchenArea={activeKitchenArea}
+          kitchenZones={kitchenZoneSketch ? { ...kitchenZoneSketch, onAddBox: box => {
+            setKitchenZoneDraft(current => current?.floorId === activeFloor.id && current.project === projectLoadRevision && current.sketch.drawing
+              && current.sketch.boxes.length < 64 && !current.sketch.boxes.some(existing => existing.minX === box.minX &&
+                existing.minY === box.minY && existing.maxX === box.maxX && existing.maxY === box.maxY)
+              ? { ...current, sketch: { ...current.sketch, boxes: [...current.sketch.boxes, box] } } : current)
+          } } : undefined}
+          assistantPanel={<>
+            {activeKitchenZoneDraft && <aside className="design-assistant" aria-label="Cabinet zones">
+              <header className="design-assistant-header"><div><h2>Mark cabinet areas</h2><p>{activeFloor.name}</p></div></header>
+              <div className="design-assistant-proposal">
+                <p>Click a wall to mark space for a cabinet run. For part of a wall, drag from the wall into the room to draw a box.</p>
+                <p role="status">{activeKitchenZoneDraft.boxes.length} {activeKitchenZoneDraft.boxes.length === 1 ? 'area' : 'areas'} marked on this floor</p>
+                <div className="design-assistant-actions">
+                  <button type="button" disabled={!activeKitchenZoneDraft.boxes.length} onClick={() => setKitchenZoneDraft(current =>
+                    current && { ...current, sketch: { ...current.sketch, boxes: current.sketch.boxes.slice(0, -1) } })}>Remove last area</button>
+                  <button type="button" onClick={() => setKitchenZoneDraft(null)}>Cancel</button>
+                  <button type="button" className="design-assistant-primary" onClick={saveKitchenZones}>Done drawing</button>
+                </div>
+              </div>
+            </aside>}
+            <DesignAssistant key={projectLoadRevision} open={assistantOpen} onClose={() => setAssistantOpen(false)}
+              floors={floors} activeFloorId={activeFloor.id} revision={assistantRevision} captureSource={captureAssistantSource}
+              onPreview={previewAssistantLayout} onApply={applyAssistantLayout}
+              kitchen={{ projectId: assistantProjectId, selectedRoomSignature, onOpenDesigner: openKitchenDesigner, onSelectFloor: selectEditingFloor,
+                onDrawZones: startKitchenZones, drawingZones: !!activeKitchenZoneDraft, onAreaOverlay: showKitchenArea,
+                getProjectStyles: () => kitchenStylesFromUnits(getProjectKitchenUnits()), onFocus: focusKitchenPreview,
+                onCapture: captureKitchenPreview }} />
+          </>}
           showImages={showImages}
           onShowImagesChange={setShowImages}
           projectMenu={onClose => (
@@ -3778,6 +4068,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
               isEngineConsoleOpen={isEngineConsoleOpen}
               onEngineConsoleOpenChange={setIsEngineConsoleOpen}
               onLoadProject={() => { void loadProject() }}
+              onOpenWorkspaceProjects={workspaceEnabled ? () => setWorkspaceDialog('open') : undefined}
               recentProjects={recentProjects}
               onLoadRecentProject={id => {
                 const entry = recentProjects.find(project => project.id === id)
@@ -3786,20 +4077,37 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
               onNewProject={newProject}
               onOpenMaterialEditor={openMaterialEditor}
               onOpenObjectBrowser={() => openObjectBrowser()}
+              onOpenKitchenDesigner={openKitchenDesigner}
               onOpenPortalAccount={staticEditor ? undefined : () => setCatalogueAccountOpen(true)}
               isPortalSignedIn={!!portalSession}
-              onOpenAccount={staticEditor ? undefined : () => setIsAccountOpen(true)}
+              onOpenAccount={workspaceEnabled ? () => setWorkspaceDialog('account') : undefined}
               onOpenDesignAssistant={() => setAssistantOpen(true)}
               onSaveProject={() => { void saveProject() }}
               onSaveToDevice={() => { void saveProject('device') }}
               onDownloadCopy={() => { void saveProject('download') }}
-              onSaveToCloud={staticEditor ? undefined : () => { void saveProject('cloud') }}
-              canSave={!!saveDestination && !isSavingProject}
-              saveToDevice={saveDestination?.kind === 'device'}
+              onSaveToCloud={workspaceEnabled ? () => { void saveProject('cloud') } : undefined}
+              canSave={!isSavingProject}
+              saveToDevice={saveDestination?.kind === 'device' || (!saveDestination && !workspaceEnabled)}
               isSaving={isSavingProject}
             />
           )}
-          editControls={<EditToolbar canCopy={canCopy} canPaste={canPaste} canRedo={canRedo} canUndo={canUndo} onCopy={copySelection} onCut={cutSelection} onPaste={pasteClipboard} onRedo={redo} onUndo={undo} />}
+          editControls={<EditToolbar
+            canAlign={selectedModelCount >= 2}
+            canCopy={canCopy}
+            canPaste={canPaste}
+            canRedo={canRedo}
+            canUndo={canUndo}
+            isAlignOpen={railPanel === 'align'}
+            onCopy={copySelection}
+            onCut={cutSelection}
+            onPaste={pasteClipboard}
+            onRedo={redo}
+            onToggleAlign={() => {
+              setIsRoofMode(false)
+              setRailPanel(panel => panel === 'align' ? null : 'align')
+            }}
+            onUndo={undo}
+          />}
           onGroundImageChange={image => {
             recordHistory()
             setFloors(current => current.map(floor => floor.id === activeFloor.id ? { ...floor, groundImage: image } : floor))
@@ -3846,6 +4154,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
             if (pendingModelId) addModel(pendingModelId, placement)
           }}
           selectedRoomSignature={selectedRoomSignature}
+          onMoveRoomLabel={(floorId, signature, labelPosition) => updateRoomLabel(floorId, signature, { labelPosition })}
+          onRenameRoomLabel={renameRoomFromPlan}
           onSelectRoom={(roomSignature) => {
             setSelectedRoomSignature(roomSignature)
             setSelectedWallId(null)
@@ -3885,21 +4195,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
                   setSelectedModelId(modelId)
                   setSelectedModelIds([modelId])
                 }}
-                onRenameRoom={(roomSignature, name) => {
-                  recordHistory()
-                  setFloors((currentFloors) =>
-                    currentFloors.map((floor) =>
-                      floor.id === contextFloor.id
-                        ? {
-                            ...floor,
-                            rooms: (floor.rooms ?? []).map((room) =>
-                              room.signature === roomSignature ? { ...room, name } : room,
-                            ),
-                          }
-                        : floor,
-                    ),
-                  )
-                }}
+                onRenameRoom={(signature, name) => updateRoomLabel(contextFloor.id, signature, { name })}
                 onUpdateRoomCeilingMode={(roomSignature, ceilingMode) => {
                   const room = contextFloor.rooms.find(candidate => candidate.signature === roomSignature)
                   if (!room || (room.ceilingMode ?? contextFloor.ceilingMode ?? 'horizontal') === ceilingMode) return
@@ -3975,6 +4271,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           cameraRestoreRevision={cameraRestoreRequest.revision}
           cameraViewState={cameraRestoreRequest.state}
           floors={modelPreviewFloors}
+          kitchenLayoutPreview={kitchenLayoutPreview}
+          kitchenFrameCapture={kitchenFrameCapture}
           isEngineConsoleOpen={isEngineConsoleOpen}
           lightDirection={sunPosition}
           modelAssetVersion={modelAssetVersion}
@@ -4025,6 +4323,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           models={browsableModels}
           recentObjectIds={recentObjectIds}
           publicCatalogue={publicCatalogue}
+          publicObjectFolders={publicObjectFolders}
           personalCatalogue={personalCatalogue}
           onClose={() => setIsModelSelectorOpen(false)}
           onRefreshModels={refreshModelAssets}
@@ -4035,6 +4334,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           onImportPersonalModel={saveImportedPersonalModel}
           onSignIn={reopenPortalSignIn}
           onUpdatePublic={updatePublicCatalogue}
+          onCreatePublicFolder={createPublicObjectFolder}
           onUpdatePersonal={updatePersonalCatalogue}
         />
       ) : null}
@@ -4048,6 +4348,23 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
         return <button type="button" className="window-variety-edit" onClick={() => editPlacedModelVariety(selectedModelId)}>{instance?.bayWindow ? 'Edit bay variety' : labels[type]}</button>
       })()}
       <CatalogueBuilderContext.Provider value={catalogueBuilder}>
+      {kitchenDesignerOpen && <KitchenDesigner
+        drawingZones={!!activeKitchenZoneDraft}
+        zoneCount={activeFloor.kitchenZones?.length ?? 0}
+        canDrawZones={activeFloor.walls.length > 0}
+        onDrawZones={() => startKitchenZones()}
+        materials={stillMaterials}
+        projectStyles={kitchenStylesFromUnits(getProjectKitchenUnits())}
+        sourceUnits={availableModels.filter(model => model.kitchenUnitDesign && !model.kitchenUnitDesign.styleId)}
+        onClose={() => setKitchenDesignerOpen(false)}
+        onSaveStyle={saveDesignerStyle}
+        onAddUnit={definition => {
+          registerKitchenUnitModels([definition])
+          setAvailableModels([...modelLibrary])
+          setKitchenDesignerOpen(false)
+          chooseModel(definition.id)
+        }}
+      />}
       {pictureFrameBuilder && <PictureFrameBuilder definition={pictureFrameBuilder.definition}
         onClose={() => setPictureFrameBuilder(null)} onSave={async (definition, place) => {
           for (const floor of floors) for (const model of floor.models) {

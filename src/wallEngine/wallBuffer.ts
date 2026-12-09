@@ -58,15 +58,16 @@ export function transferWallBufferPayload(payload: WallBufferGeometryPayload) {
 const QUAD_TRIANGLE_INDICES = [0, 1, 2, 0, 2, 3] as const
 const REVERSED_QUAD_TRIANGLE_INDICES = [0, 2, 1, 0, 3, 2] as const
 
-function sourceKey(source: WallMeshSource) {
-  return `${source.wallId}:${source.side ?? 'body'}:${source.role ?? 'surface'}:${source.fragmentId ?? 'whole'}`
+export function wallMeshSourceKey(source: WallMeshSource) {
+  const role = source.openingReveal ? 'opening-reveal' : source.role ?? 'surface'
+  return JSON.stringify([source.wallId, source.side, role, source.fragmentId])
 }
 
 function getOrCreateMaterialIndex(
   materialSlots: WallBufferMaterialSlot[],
   indicesBySource: Map<string, number>,
   source: WallMeshSource,
-  key = sourceKey(source),
+  key = wallMeshSourceKey(source),
 ) {
   const existingIndex = indicesBySource.get(key)
   if (existingIndex !== undefined) return existingIndex
@@ -77,7 +78,7 @@ function getOrCreateMaterialIndex(
   }
 
   materialSlots.push(slot)
-  const storedKey = sourceKey(source)
+  const storedKey = wallMeshSourceKey(source)
   if (!indicesBySource.has(storedKey)) indicesBySource.set(storedKey, slot.index)
   return slot.index
 }

@@ -114,6 +114,19 @@ test('public catalogue mutations require admin approval and preserve model recor
   assert.deepEqual(JSON.parse(await readFile(join(directory, 'catalogue-layout.json'), 'utf8')).sofa,
     { folder: 'Furniture/Seating', removed: false })
 
+  const createObjectFolder = (path: string, token?: string) => json('catalogue-folders', { path }, token)
+  assert.equal((await createObjectFolder('Furniture/Empty')).status, 401)
+  assert.equal((await createObjectFolder('Furniture/Empty', 'expired-test-session')).status, 401)
+  assert.equal((await createObjectFolder('Furniture/../Empty', admin.token)).status, 400)
+  const createdFolder = await createObjectFolder(' Furniture / Empty ', admin.token)
+  assert.equal(createdFolder.status, 201)
+  assert.deepEqual((await createdFolder.json()).catalogueFolders, ['Furniture/Empty'])
+  assert.equal((await createObjectFolder('furniture/empty', admin.token)).status, 409)
+  assert.deepEqual(createRuntimePortalCatalog(await (await request('catalog')).json()).catalogueFolders, ['Furniture/Empty'])
+  assert.deepEqual(JSON.parse(await readFile(join(directory, 'catalogue-folders.json'), 'utf8')), ['Furniture/Empty'])
+  assert.deepEqual(JSON.parse(await readFile(join(directory, 'catalogue-layout.json'), 'utf8')).sofa,
+    { folder: 'Furniture/Seating', removed: false })
+
   const paint = { id: 'local-material-kitchen-paint', folder: 'Private/Paint', manufacturer: 'My materials', productName: 'Kitchen paint',
     category: 'paint', pbr: { baseColor: '#3a624b', roughness: .42, imageBasedLighting: true,
       baseColorTextureUrl: 'data:image/png;base64,' + (await sharp({ create: { width: 1, height: 1, channels: 3, background: '#3a624b' } }).png().toBuffer()).toString('base64') } }
@@ -171,6 +184,7 @@ test('public catalogue mutations require admin approval and preserve model recor
   modelForm.set('category', 'Living room')
   modelForm.set('brand', 'Studio fixtures')
   modelForm.set('objectType', 'furniture')
+  modelForm.set('placement', 'any-surface')
   modelForm.set('model', new Blob(['v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n']), 'chair.obj')
   const publishModel = (token: string) => request('models/publish', {
     method: 'POST', body: modelForm, headers: { authorization: `Bearer ${token}` },
@@ -184,6 +198,10 @@ test('public catalogue mutations require admin approval and preserve model recor
   assert.equal(publicModel?.catalogueFolder, 'Furniture/Test models')
   assert.equal(publicModel?.category, 'Living room')
   assert.equal(publicModel?.catalogueDetails?.brand, 'Studio fixtures')
+  assert.equal(publicModel?.placement, 'any-surface')
+  assert.equal((await change(publicModel!.id, { placement: 'floor' }, admin.token)).status, 200)
+  assert.equal(createRuntimePortalCatalog(await (await request('catalog')).json()).models
+    .find(model => model.id === publicModel!.id)?.placement, 'floor')
   const asset = { id: '1'.repeat(32), manufacturer: legacyOwner }
   const assetDirectory = join(directory, asset.manufacturer.slug, 'materials', asset.id)
   const assetMetadataPath = join(assetDirectory, 'metadata.json')

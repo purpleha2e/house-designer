@@ -126,7 +126,7 @@ try {
   await pause(200)
   await menu()
   assert.equal(await evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()==='Save').disabled`),true,'New clears the previous save destination')
-  await click('Load')
+  await click('Open from device...')
   await waitFor(`document.querySelector('.viewport-caption')?.textContent.includes('loaded')`)
   await menu()
   assert.equal(await evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()==='Save').disabled`),false,'Imported files can immediately Save a download')

@@ -1,0 +1,1 @@
+var e=[.78,.88,1],t=1.4;function n(e){return e<12?.35:.06}function r(e,t){return t===e?1/(e+1):e<12?.35:Math.min(.06,1/(e-11))}export{n as i,e as n,r,t};

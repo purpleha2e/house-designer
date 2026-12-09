@@ -1,5 +1,8 @@
 import { BoxGeometry, CapsuleGeometry, CylinderGeometry, ExtrudeGeometry, Group, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Shape, type BufferGeometry } from 'three'
-import { getKitchenHandleFinish, getKitchenUnitConstruction, getKitchenUnitSize, type KitchenUnitDesign } from './kitchenUnitDesign.ts'
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
+import { getKitchenCornerBlankWidth, getKitchenEndFiller, getKitchenHandleFinish, getKitchenUnitConstruction, getKitchenUnitSize, type KitchenUnitDesign } from './kitchenUnitDesign.ts'
+import { createMouldedPanelGeometry } from './panelMouldingGeometry.ts'
+import { mapGrain } from './timberGrain.ts'
 
 const doorDepth = .02
 const gap = .003
@@ -10,10 +13,20 @@ type Front = {
   width: number
   height: number
   handleSide?: -1 | 1
+  fixed?: boolean
 }
 
 function getFronts(design: KitchenUnitDesign, bottom: number, bodyHeight: number): Front[] {
   const { width, layout } = design
+  if (layout === 'blind-left' || layout === 'blind-right') {
+    const leftIsBlind = layout === 'blind-left'
+    const blankWidth = getKitchenCornerBlankWidth(design)
+    const leftWidth = leftIsBlind ? blankWidth : width - blankWidth
+    return [
+      { left: -width / 2, bottom, width: leftWidth, height: bodyHeight, fixed: leftIsBlind, handleSide: -1 },
+      { left: leftWidth - width / 2, bottom, width: width - leftWidth, height: bodyHeight, fixed: !leftIsBlind, handleSide: 1 },
+    ]
+  }
   if (layout === 'single-door' || layout === 'glass-front') {
     return [{ left: -width / 2, bottom, width, height: bodyHeight, handleSide: 1 }]
   }
@@ -104,7 +117,9 @@ export function createKitchenUnitGeometry(design: KitchenUnitDesign) {
 
   function box(name: string, material: MeshStandardMaterial, width: number, height: number, depth: number,
     x: number, y: number, z: number) {
-    const mesh = new Mesh(new BoxGeometry(width, height, depth), material)
+    const geometry = new BoxGeometry(width, height, depth)
+    if (material === fronts || material === plinth) mapGrain(geometry, width > height, 0)
+    const mesh = new Mesh(geometry, material)
     mesh.name = name
     mesh.position.set(x, y, z)
     group.add(mesh)
@@ -133,6 +148,21 @@ export function createKitchenUnitGeometry(design: KitchenUnitDesign) {
     const plinthDepth = design.depth - design.plinthInset
     box('plinth', plinth, design.width, plinthHeight, plinthDepth, 0, plinthHeight / 2, plinthDepth / 2)
   }
+  if (design.fittedCorner && (design.layout === 'blind-left' || design.layout === 'blind-right') && worktopThickness) {
+    const sign = design.layout === 'blind-left' ? -1 : 1
+    const joinDepth = size.depth - front
+    // Meet the returning cabinet at the worktop edge. Only the blind side is filled.
+    if (joinDepth > 0 && front < getKitchenCornerBlankWidth(design)) {
+      box('corner-front-join', fronts, .02, bodyHeight, joinDepth,
+        sign * (design.width / 2 - front + .01), plinthHeight + bodyHeight / 2, front + joinDepth / 2)
+      if (plinthHeight) {
+        const plinthDepth = front - design.plinthInset
+        const returnPlinth = size.depth - plinthDepth
+        box('corner-plinth-join', plinth, plinthDepth, plinthHeight, returnPlinth,
+          sign * (design.width - plinthDepth) / 2, plinthHeight / 2, plinthDepth + returnPlinth / 2)
+      }
+    }
+  }
   if (worktopThickness) {
     const { width, depth, height } = size
     const thickness = worktopThickness
@@ -150,8 +180,8 @@ export function createKitchenUnitGeometry(design: KitchenUnitDesign) {
     const height = panel.height - gap
     const x = panel.left + panel.width / 2
     const y = panel.bottom + panel.height / 2
-    if (design.doorStyle === 'slab' && !glassFront) {
-      box('slab-front', fronts, width, height, doorDepth, x, y, front - doorDepth / 2)
+    if (panel.fixed || (design.doorStyle === 'slab' && !glassFront)) {
+      box(panel.fixed ? 'corner-blank' : 'slab-front', fronts, width, height, doorDepth, x, y, front - doorDepth / 2)
     } else {
       const rail = Math.min(.055, width * .27, height * .24)
       const railDepth = .014
@@ -159,6 +189,15 @@ export function createKitchenUnitGeometry(design: KitchenUnitDesign) {
         const glass = new MeshPhysicalMaterial({ name: 'glass', color: '#dbeaf0', roughness: .16,
           transparent: true, opacity: .24, depthWrite: false })
         box('glass-pane', glass, width - 2 * rail, height - 2 * rail, .004, x, y, front - railDepth / 2)
+      } else if (design.doorStyle === 'raised-panel') {
+        // Fit the moulded infill under the inner edge of the frame.
+        const panelWidth = width - 2 * rail + .001
+        const panelHeight = height - 2 * rail + .001
+        const geometry = createMouldedPanelGeometry(panelWidth, panelHeight, doorDepth, true, false)
+        const mesh = new Mesh(mapGrain(geometry, panelWidth > panelHeight, 0), fronts)
+        mesh.name = 'raised-panel'
+        mesh.position.set(x, y, front - doorDepth / 2)
+        group.add(mesh)
       } else {
         box('recessed-panel', fronts, width - rail, height - rail, .008, x, y, front - doorDepth + .004)
       }
@@ -166,25 +205,14 @@ export function createKitchenUnitGeometry(design: KitchenUnitDesign) {
         box('stile', fronts, rail, height, railDepth, x + sign * (width - rail) / 2, y, front - railDepth / 2)
         box('rail', fronts, width - 2 * rail, rail, railDepth, x, y + sign * (height - rail) / 2, front - railDepth / 2)
       }
-      if (design.doorStyle === 'raised-panel' && !glassFront) {
-        const halfWidth = (width - 2 * rail) * .44
-        const halfHeight = (height - 2 * rail) * .44
-        const profile = new Shape().moveTo(-halfWidth, -halfHeight).lineTo(halfWidth, -halfHeight)
-          .lineTo(halfWidth, halfHeight).lineTo(-halfWidth, halfHeight)
-        profile.closePath()
-        const mesh = new Mesh(new ExtrudeGeometry(profile, { depth: .005, bevelEnabled: true,
-          bevelThickness: .003, bevelSize: .005, bevelSegments: 1 }), fronts)
-        mesh.name = 'raised-panel'
-        mesh.position.set(x, y, front - .01)
-        group.add(mesh)
-      }
     }
 
-    if (design.handleStyle === 'none') continue
+    if (panel.fixed || design.handleStyle === 'none') continue
     const door = panel.handleSide !== undefined
     const handleX = x + (panel.handleSide ?? 0) * Math.max(0, width / 2 - .035)
     const edgeInset = Math.min(.12, panel.height * .24)
-    const handleY = door ? panel.bottom + (design.unitType === 'wall' ? edgeInset : panel.height - edgeInset) : y
+    const handleY = door && design.unitType !== 'tall'
+      ? panel.bottom + (design.unitType === 'wall' ? edgeInset : panel.height - edgeInset) : y
     if (design.handleStyle === 'knob') {
       const knob = new Mesh(new CylinderGeometry(.012, .009, .02, 16), handles)
       knob.name = 'knob'
@@ -202,7 +230,10 @@ export function createKitchenUnitGeometry(design: KitchenUnitDesign) {
         if (!door) bar.rotation.z = Math.PI / 2
         group.add(bar)
       } else {
-        box('handle-bar', handles, door ? .011 : barLength, door ? barLength : .011, .012, handleX, handleY, front + .023)
+        const bar = new Mesh(new RoundedBoxGeometry(door ? .011 : barLength, door ? barLength : .011, .012, 2, .0012), handles)
+        bar.name = 'handle-bar'
+        bar.position.set(handleX, handleY, front + .023)
+        group.add(bar)
       }
       for (const sign of [-1, 1]) {
         const mountX = handleX + (door ? 0 : sign * barLength * .34)
@@ -218,6 +249,18 @@ export function createKitchenUnitGeometry(design: KitchenUnitDesign) {
         }
       }
     }
+  }
+  const filler = getKitchenEndFiller(design)
+  if (filler) {
+    const center = filler.side * (design.width + filler.width) / 2
+    box('end-filler', fronts, filler.width, bodyHeight, front, center, plinthHeight + bodyHeight / 2, front / 2)
+    if (plinthHeight) {
+      const depth = front - design.plinthInset
+      box('end-filler-plinth', plinth, filler.width, plinthHeight, depth, center, plinthHeight / 2, depth / 2)
+    }
+    // The editor's placement stays centred on the finished width.
+    const shift = -filler.side * filler.width / 2
+    for (const part of group.children) if (part.name !== 'worktop') part.position.x += shift
   }
   for (const material of [worktop, plinth, handles]) {
     if (!group.children.some(child => child instanceof Mesh && child.material === material)) material.dispose()

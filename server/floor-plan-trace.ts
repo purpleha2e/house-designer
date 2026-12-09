@@ -6,13 +6,13 @@ import { requestResponses } from './openai-design-agent.ts'
 
 export type FloorPlanTracer = (image: string, signal: AbortSignal, reference?: FloorPlanReference) => Promise<FloorPlanTrace>
 
-export async function validatedFloorPlanImage(value: unknown) {
+export async function validatedAssistantJpeg(value: unknown, maxDimension = floorPlanImageSize) {
   const image = asRecord(value)?.image
   if (typeof image !== 'string' || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(image)) return null
   try {
-    const source = sharp(Buffer.from(image.slice(image.indexOf(',') + 1), 'base64'), { limitInputPixels: floorPlanImageSize ** 2 })
+    const source = sharp(Buffer.from(image.slice(image.indexOf(',') + 1), 'base64'), { limitInputPixels: maxDimension ** 2 })
     const { format, width, height } = await source.metadata()
-    if (format !== 'jpeg' || !width || !height || Math.max(width, height) > floorPlanImageSize) return null
+    if (format !== 'jpeg' || !width || !height || Math.max(width, height) > maxDimension) return null
     const clean = await source.jpeg({ quality: 92 }).toBuffer()
     return `data:image/jpeg;base64,${clean.toString('base64')}`
   } catch { return null }

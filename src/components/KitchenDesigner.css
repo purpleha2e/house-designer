@@ -1,0 +1,62 @@
+.kitchen-designer-body .object-builder-settings {
+  align-content: start;
+  border-right: 1px solid #e1e8ed;
+}
+.kitchen-style-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.kitchen-style-heading h3, .kitchen-designer-options h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.kitchen-designer-catalogue {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  height: min(680px, calc(100dvh - 170px));
+  min-width: 0;
+}
+.kitchen-designer-options {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  padding: 18px;
+}
+.kitchen-zone-tools { border-bottom: 1px solid #e1e8ed; }
+.kitchen-zone-tools p { margin: 0; color: #4c627c; font-size: 12px; }
+.kitchen-designer-options label {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.kitchen-designer-options select {
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1px solid #bfced9;
+  border-radius: 6px;
+  color: inherit;
+  background: white;
+  font: 13px system-ui, sans-serif;
+}
+.kitchen-template-groups { display: flex; flex-wrap: wrap; gap: 5px; }
+.kitchen-template-groups button[aria-pressed='true'] { border-color: #4081a7; background: #e7f4fb; }
+.kitchen-designer-preview { grid-template-rows: minmax(0, 1fr) auto; }
+.kitchen-designer-footer [role='status']:not([data-error]) { color: #315b50; }
+
+@media (max-width: 660px) {
+  .kitchen-designer-catalogue { position: static; height: auto; }
+  .kitchen-designer-preview { grid-template-rows: 230px auto; }
+}
+
+@media (max-height: 590px) {
+  .kitchen-designer-catalogue { position: static; height: auto; }
+  .kitchen-designer-preview { grid-template-rows: 230px auto; }
+}

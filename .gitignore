@@ -21,6 +21,7 @@ dist-ssr
 .local-certs/
 manufacturer-assets/
 .workspace-data/
+.workspace-spaces-data/
 tmp/lighting-lab/
 tmp/habreno-releases/
 

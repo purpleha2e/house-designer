@@ -28,6 +28,8 @@ export type WallMeshFaceKind = 'bottom' | 'cap' | 'side' | 'top'
 
 export type WallMeshSource = {
   fragmentId?: string
+  /** An opening return takes its finish from the same side as the adjoining wall face. */
+  openingReveal?: true
   role?: 'cap' | 'room-surface'
   side?: WallSide
   wallId: string
@@ -1075,7 +1077,7 @@ function addOpeningRevealFaces({
     yBottom: number
     yTop: number
   }) => {
-    const materialSource = { role: 'cap' as const, side, wallId: wall.id }
+    const materialSource: WallMeshSource = { openingReveal: true, role: 'cap', side, wallId: wall.id }
     const sideSource = { side, wallId: wall.id }
 
     faces.push({
@@ -1206,8 +1208,8 @@ function addOpeningRevealFaces({
       const normal: [number, number, number] = [0, -1, 0]
       const negativeSource = { side: -1 as const, wallId: wall.id }
       const positiveSource = { side: 1 as const, wallId: wall.id }
-      const negativeMaterialSource = { role: 'cap' as const, ...negativeSource }
-      const positiveMaterialSource = { role: 'cap' as const, ...positiveSource }
+      const negativeMaterialSource: WallMeshSource = { openingReveal: true, role: 'cap', ...negativeSource }
+      const positiveMaterialSource: WallMeshSource = { openingReveal: true, role: 'cap', ...positiveSource }
 
       faces.push({
         faceId: `${faceIdPrefix}:1`,
@@ -1253,8 +1255,8 @@ function addOpeningRevealFaces({
       const normal: [number, number, number] = [0, 1, 0]
       const negativeSource = { side: -1 as const, wallId: wall.id }
       const positiveSource = { side: 1 as const, wallId: wall.id }
-      const negativeMaterialSource = { role: 'cap' as const, ...negativeSource }
-      const positiveMaterialSource = { role: 'cap' as const, ...positiveSource }
+      const negativeMaterialSource: WallMeshSource = { openingReveal: true, role: 'cap', ...negativeSource }
+      const positiveMaterialSource: WallMeshSource = { openingReveal: true, role: 'cap', ...positiveSource }
 
       faces.push({
         faceId: `${faceIdPrefix}:-1`,

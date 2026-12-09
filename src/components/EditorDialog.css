@@ -14,7 +14,7 @@
 .editor-dialog form > h2 { margin: 0 0 8px; font-size: 20px; line-height: 1.3; }
 .editor-dialog form > p { margin: 0; color: #526177; }
 .editor-dialog label { display: grid; gap: 5px; margin-top: 16px; font-weight: 600; }
-.editor-dialog input { width: 100%; padding: 8px 10px; border: 1px solid #94a3b8; border-radius: 6px; color: inherit; font: inherit; }
+.editor-dialog input, .editor-dialog select { width: 100%; padding: 8px 10px; border: 1px solid #94a3b8; border-radius: 6px; color: inherit; font: inherit; }
 .editor-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
 .editor-dialog-actions button { min-height: 36px; padding: 7px 12px; border: 1px solid #ccd5e2; border-radius: 7px; background: white; color: #26364e; font: inherit; font-weight: 600; cursor: pointer; }
 .editor-dialog-actions button:enabled:hover { background: #edf3fc; }

@@ -2,6 +2,7 @@ type ToolbarProps = {
   onClose: () => void
   isEngineConsoleOpen: boolean
   onLoadProject: () => void
+  onOpenWorkspaceProjects?: () => void
   recentProjects: { id: string; fileName: string; handle?: unknown }[]
   onLoadRecentProject: (id: string) => void
   onEngineConsoleOpenChange: (isOpen: boolean) => void
@@ -9,6 +10,7 @@ type ToolbarProps = {
   onOpenSettings: () => void
   onOpenMaterialEditor: () => void
   onOpenObjectBrowser?: () => void
+  onOpenKitchenDesigner?: () => void
   onOpenPortalAccount?: () => void
   isPortalSignedIn?: boolean
   onOpenAccount?: () => void
@@ -27,12 +29,14 @@ export function Toolbar({
   isEngineConsoleOpen,
   onEngineConsoleOpenChange,
   onLoadProject,
+  onOpenWorkspaceProjects,
   recentProjects,
   onLoadRecentProject,
   onNewProject,
   onOpenSettings,
   onOpenMaterialEditor,
   onOpenObjectBrowser,
+  onOpenKitchenDesigner,
   onOpenPortalAccount,
   isPortalSignedIn,
   onOpenAccount,
@@ -65,6 +69,10 @@ export function Toolbar({
       >
         New
       </button>
+      {onOpenWorkspaceProjects && <button type="button" aria-haspopup="dialog" onClick={() => {
+        onOpenWorkspaceProjects()
+        onClose()
+      }}>Open...</button>}
       <button
         type="button"
         onClick={() => {
@@ -72,7 +80,7 @@ export function Toolbar({
           onClose()
         }}
       >
-        Load
+        {onOpenWorkspaceProjects ? 'Open from device...' : 'Open...'}
       </button>
       <section className="project-menu-recent" aria-label="Recent models">
         <h2 className="viewport-menu-heading">Recent</h2>
@@ -86,7 +94,7 @@ export function Toolbar({
       <button
         type="button"
         disabled={!canSave}
-        title={canSave ? (saveToDevice ? 'Save to the chosen local file; choose a location if needed' : 'Overwrite the last saved cloud model') : 'Choose Save to cloud or Save to device first'}
+        title={saveToDevice ? 'Save to this device' : 'Save to your workspace when signed in'}
         onClick={() => {
           onSaveProject()
           onClose()
@@ -98,6 +106,7 @@ export function Toolbar({
       <button type="button" disabled={isSaving} onClick={() => { onSaveToDevice(); onClose() }}>Save to device</button>
       {onDownloadCopy && <button type="button" disabled={isSaving} onClick={() => { onDownloadCopy(); onClose() }}>Download copy</button>}
       {onOpenObjectBrowser && <button type="button" onClick={() => { onOpenObjectBrowser(); onClose() }}>Object browser</button>}
+      {onOpenKitchenDesigner && <button type="button" onClick={() => { onOpenKitchenDesigner(); onClose() }}>Kitchen designer</button>}
       <button
         type="button"
         onClick={() => {

@@ -64,6 +64,9 @@ export async function portalRequest<T>(path: string, { body, method = 'GET', tok
     if (response.status === 404 && path === '/api/portal/models/publish') {
       throw new PortalRequestError('Restart the asset portal to publish from the Object Browser.', response.status)
     }
+    if (response.status === 404 && path === '/api/portal/catalogue-folders') {
+      throw new PortalRequestError('Restart the asset portal to create folders in the public catalogue.', response.status)
+    }
     if (response.status === 404 && (path === '/api/portal/material-catalogue' || path === '/api/portal/materials/publish' ||
       (method === 'PATCH' && path.startsWith('/api/portal/materials/') && (data.error === 'Not found' || !data.error)))) {
       throw new PortalRequestError('The material browser needs the current asset portal. Restart the asset portal, then choose Catalogue admin sign-in from the project menu.', response.status)

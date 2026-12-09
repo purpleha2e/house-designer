@@ -36,6 +36,7 @@ export type Room = {
   id: string
   name: string
   signature: string
+  labelPosition?: Point
   function?: RoomFunction
   ceilingMode?: 'horizontal' | 'open'
 }
@@ -269,7 +270,13 @@ export type PlacedModel = {
   lightColor?: string
   lightDistance?: number
   lightEnabled?: boolean
+  /** The placed lamp operated by this wall switch, on the same storey. */
+  linkedLightId?: string
+  /** A newly placed lamp waiting for a wall with space for its switch. */
+  awaitingLightSwitch?: true
   lightFalloff?: number
+  /** Luminous aperture diameter in metres for path-traced shadows. */
+  lightDiameter?: number
   lightPower?: number
   lightSpread?: number
   mirrored?: boolean
@@ -382,6 +389,8 @@ export type FloorLevel = {
   groundImage?: GroundImage
   /** Independent slab boundary for a loft, without perimeter walls. */
   floorFootprints?: Point[][]
+  /** Cabinet placement zones drawn in Kitchen Designer, in plan metres. */
+  kitchenZones?: { minX: number; minY: number; maxX: number; maxY: number }[]
   id: string
   name: string
   elevation: number

@@ -19,7 +19,7 @@ try {
   await b.call('Page.navigate',{url:`http://localhost:${process.argv[2]??4173}/`})
   await b.wait(`!!document.querySelector('[aria-label="Project menu"]')`,30000)
   await b.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
-  await b.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()==='Load').click()`)
+  await b.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()==='Open from device...').click()`)
   await b.wait(`skyState()?.scene.userData.getIndirectUniforms?.().hdGIFloorCount.value>0`,30000)
   const read=()=>b.evaluate(`(()=>{const s=skyState(),u=s.scene.userData.getIndirectUniforms(),lights={};s.scene.traverse(o=>{if(['ambient-fill','ambient-sky-fill'].includes(o.userData.houseDesignerRole))lights[o.userData.houseDesignerRole]=o.color.toArray()});return{lights,transport:u.hdSkyRadianceBase.value.toArray(),exterior:u.hdSkyDisplayRadianceBase.value.toArray(),tint:u.hdExteriorAmbientTint.value.toArray()}})()`)
   const ready=()=>b.wait(`!skyState().scene.userData.shaderWarmupPending&&skyState().scene.userData.getIndirectUniforms().hdSkyRadianceBase.value.x>0`,60000)

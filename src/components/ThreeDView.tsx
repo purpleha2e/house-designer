@@ -4,16 +4,20 @@ import { roofSurfaceHighlightMaterialParameters } from '../roofSelection'
 import { wallSelectionMaterialParameters } from '../viewportSelection'
 import { basicSceneDiagnostic, opaqueMaterialDiagnostic, pbrMaterialDiagnostic } from '../basicSceneDiagnostic'
 import { BasicSceneRenderer } from './BasicSceneRenderer'
+import { BricklayingProgress } from './BricklayingProgress'
 import { ToolbarIcon } from './ToolbarIcon'
 import { useToolbarMenu } from './useToolbarMenu'
 import { normalizeExposureStops } from '../projectViewState'
 import { ViewerCameraControls } from '../viewer/ViewerCameraControls'
+import { ViewerTouchControls } from '../viewer/ViewerTouchControls'
+import { createViewerTouchInput } from '../viewer/viewerTouchInput'
+import { useViewerTouchDevice } from '../viewer/useViewerTouchDevice'
 import { ViewerAdaptiveResolution } from '../viewer/ViewerAdaptiveResolution'
 import { GamepadCameraControls } from './GamepadCameraControls'
 import { framePerspectiveCamera, limitCameraPosition, modelCameraBounds } from '../editorCameraBounds'
 import { ViewerStairs } from '../viewer/ViewerStairs'
 import { createStairOcclusionQuery } from '../viewer/viewerStairOcclusion'
-import type { ViewerNavigationMode } from '../viewer/viewerNavigation'
+import { VIEWER_HEAD_HEIGHT, type ViewerNavigationMode } from '../viewer/viewerNavigation'
 import { resolveBuildingRoofs, resolveLinkedRoofFloors, serializeRoofGeometryInput, getRoofRidgeHeight, getRoofWorldPointFromLocal, getRoofRenderPosition, getRoofSupportBoundsInRoofSpace, getRoofWithExternalWallSupportExtents, getWallSideAwayFromRoof, type BuildingRoof as WallClippingRoof } from '../roofBuildingGeometry'
 /* eslint-disable react-hooks/immutability */
 import {
@@ -44,7 +48,7 @@ import { PictureFrameMesh } from './PictureFrameMesh'
 import { KitchenUnitMesh } from './KitchenUnitMesh'
 import { DoorMesh } from './DoorMesh'
 import { doorControls, doorRenderMaterialRegions, getDoorHandleHeight, getDoorMaterialIds, getFittedPatioDoorFrameDepth, normalizeDoorAngles, type DoorDesign } from '../doorDesign'
-import { getKitchenUnitSize } from '../kitchenUnitDesign'
+import { getKitchenUnitMaterialIds, getKitchenUnitSize } from '../kitchenUnitDesign'
 import { StairMesh } from './StairMesh'
 import { VideoObjectMaterial } from './VideoObjectMaterial'
 import { parametricStairMaterialRegions } from '../stairLibrary'
@@ -55,7 +59,7 @@ import { constrainModelDrag, MODEL_CONTACT_EPSILON, planAabbsOverlap, translateP
 import { EffectComposer, N8AO, ToneMapping } from '@react-three/postprocessing'
 import { ToneMappingMode } from 'postprocessing'
 import { RoomExposure } from './RoomExposure'
-import { withRoomWallShading, type RoomWallShading } from '../materials/roomWallShading'
+import { DESIGN_CONTACT_AO_RADIUS, DESIGN_CONTACT_AO_STRENGTH, ROOM_SURFACE_SHADE_STRENGTH, withRoomWallShading, type RoomWallShading } from '../materials/roomWallShading'
 import { createCeilingShadeMap, withCeilingShading } from '../materials/ceilingShading'
 import { ROOM_EXPOSURE_STORAGE } from '../roomExposure'
 import {EDITOR_LIGHTING_VIEWS,editorLightingDisplay,editorLightingOverrides,type EditorLightingView} from '../editorViewLighting'
@@ -65,7 +69,7 @@ import { DesignLighting, designSunLight } from './DesignLighting'
 import { SkyboxBackground } from './SkyboxBackground'
 import { openHouseLightingLab } from '../lightingLab/houseBridge'
 import type { EffectComposer as EffectComposerImpl } from 'postprocessing'
-import { SceneRenderer } from './SceneRenderer'
+import { SceneRenderer, type ViewportFrameCapture } from './SceneRenderer'
 import { getFloorSurfaceBatchKey } from '../floorDisplayBatching'
 import { AmbientOcclusionToggle } from './AmbientOcclusionToggle'
 import { WallOpeningPreview } from './WallOpeningPreview'
@@ -93,6 +97,10 @@ import { PbrEnvironmentProvider } from './PbrEnvironment'
 import { IndirectLighting } from './IndirectLighting'
 import { ExperimentalHybridControls, type EditorGIBackend } from './ExperimentalHybridControls'
 import { LumenOptions, LumenViewport, type LumenTraceMethod } from './LumenGI'
+import { VxgiViewport } from './VxgiViewport'
+import { NearbyLightSwitches } from './NearbyLightSwitches'
+import { PathTracedViewport } from './PathTracedViewport'
+import { canRelightFloorChanges } from '../liveLightingEdits'
 import { fitLumenRegion } from '../lumenRegion'
 import { isSixRayMode } from '../sixRaySampling'
 import type { SixRayOptions } from '../sixRayLighting'
@@ -251,7 +259,7 @@ import {
 } from '../models/modelLibrary'
 import { getModelBuilderType } from '../models/objectCatalogue'
 import { canMountObjectOnWall, ceilingMountFits, doorPlacementFits, fitWallMountedObject, getCeilingMountArea, getDoorWallOffset,
-  getWallFaceHit, getWallMountedObjectDisplayPoint, getWallMountedObjectPlacement, getWallMountedObjectPlacementAlongRay, isWallMountedDecoration,
+  getSurfacePlacementFootprint, getWallFaceHit, getWallMountedObjectDisplayPoint, getWallMountedObjectPlacement, getWallMountedObjectPlacementAlongRay, isWallMountedDecoration,
   resolveWallCabinetPlacement,
   type CeilingMountArea, type ModelPlacement } from '../modelPlacement'
 import { isPlanDoor } from '../doorPlan'
@@ -406,6 +414,8 @@ type ThreeDViewProps = {
   cameraRestoreRevision: number
   cameraViewState: ThreeDViewCameraState
   floors: FloorLevel[]
+  kitchenLayoutPreview?: { floorId: string; units: Array<{ model: PlacedModel; definition: ModelDefinition }> }
+  kitchenFrameCapture?: { current: ViewportFrameCapture | null }
   isEngineConsoleOpen: boolean
   lightDirection: SunPosition
   modelAssetVersion: number
@@ -498,6 +508,7 @@ type FloorVisibilityState = {
 
 type LocalLightSlot = {
   enabledPower?: number
+  diameter?: number
   angle: number
   color: string
   distance: number
@@ -1719,6 +1730,7 @@ function SunLight({
   shadows,
   shadowControl,
   skyMode,
+  skyStrength = 1,
   design = false,
 }: {
   enabled: boolean
@@ -1729,6 +1741,7 @@ function SunLight({
   shadows: boolean
   shadowControl?: LightShadowState
   skyMode: DaylightSkyMode
+  skyStrength?: number
   design?: boolean
 }) {
   const lightRef = useRef<DirectionalLight>(null)
@@ -1797,7 +1810,7 @@ function SunLight({
       />
       <directionalLight
         ref={lightRef}
-        userData={{ houseDesignerRole: 'sun-light' }}
+        userData={{ houseDesignerRole: 'sun-light', daylightSkyMode: skyMode, daylightSkyStrength: skyStrength, daylightEnabled: enabled }}
         castShadow={shadows}
         shadow-autoUpdate={false}
         shadow-mapSize-width={shadowMapSize}
@@ -7173,6 +7186,7 @@ function CeilingSlab({
   onRegisterPickTarget,
   openings,
   roofCutouts = [],
+  roomCeilingCoverage,
   undersideRoofCutouts = [],
   selectedSurface,
   sunShadowBlocker,
@@ -7190,6 +7204,7 @@ function CeilingSlab({
   onRegisterPickTarget?: (target: PickTarget) => () => void
   openings: Point[][]
   roofCutouts?: PlanCutout[]
+  roomCeilingCoverage?: PlanFootprint[]
   undersideRoofCutouts?: PlanCutout[]
   selectedSurface?: SelectableSurface | null
   sunShadowBlocker?: boolean
@@ -7271,9 +7286,13 @@ function CeilingSlab({
       (topCoverage?.length ? subtractPlanCutouts(footprint, topCoverage) : [footprint]).map(createPlanShapeWithHoles)) : [],
     [isSolid, slabFootprints, topCoverage],
   )
-  const undersideShapes = useMemo(() => footprints.flatMap(footprint =>
-    subtractPlanCutouts(footprint, [...ceilingOpenings, ...undersideRoofCutouts])).map(createPlanShapeWithHoles),
-    [footprints, ceilingOpenings, undersideRoofCutouts])
+  const undersideShapes = useMemo(() => {
+    const cutouts = [...ceilingOpenings, ...undersideRoofCutouts]
+    // In VXGI, the room finish supplies the surface wherever it covers the
+    // slab. Keep exposed soffits, stair openings and the slab's shadow cap.
+    if (isSolid && roomCeilingCoverage) cutouts.push(...roomCeilingCoverage)
+    return footprints.flatMap(footprint => subtractPlanCutouts(footprint, cutouts)).map(createPlanShapeWithHoles)
+  }, [footprints, isSolid, ceilingOpenings, roomCeilingCoverage, undersideRoofCutouts])
   const slabOuterEdges = useMemo(() => slabShapes.map(shape =>
     (assembly ? getExposedAssemblyEdges(assembly, shape.getPoints().map(p => ({ x: p.x, y: -p.y }))) : [])
       .map(edge => ({ ...edge, assignment: edgeAssignment, material: edgeMaterial }))),
@@ -11141,6 +11160,7 @@ function getFloorLocalLightSlots(floor: FloorLevel, includeDisabled = false) {
           Math.PI) /
         360,
       color: model.lightColor ?? modelDefinition.lightColor ?? modelDefinition.color,
+      diameter: model.lightDiameter,
       distance: Math.max(
         0.5,
         Math.min(
@@ -12619,7 +12639,13 @@ function LiveModelTransform({ object, model, position, rotation, scale, floorEle
   return null
 }
 
-function ModelMesh({
+function ModelMesh(props: Omit<Parameters<typeof ResolvedModelMesh>[0], 'modelDefinition'>) {
+  const modelDefinition = modelsById.get(props.model.modelId)
+  // Undo can unregister a definition before the viewport receives its updated floor.
+  return modelDefinition ? <ResolvedModelMesh {...props} modelDefinition={modelDefinition} /> : null
+}
+
+function ResolvedModelMesh({
   daylightEnabled,
   elevation,
   floorId,
@@ -12628,6 +12654,7 @@ function ModelMesh({
   isSelected,
   lightMarkersVisible,
   model,
+  modelDefinition,
   models,
   modelAssetVersion,
   pickTargetsRef,
@@ -12654,6 +12681,7 @@ function ModelMesh({
   isSelected: boolean
   lightMarkersVisible: boolean
   model: PlacedModel
+  modelDefinition: ModelDefinition
   models: PlacedModel[]
   modelAssetVersion: number
   pickTargetsRef: MutableRefObject<PickTarget[]>
@@ -12686,12 +12714,6 @@ function ModelMesh({
   const wallObjectDragRef = useRef<ReturnType<typeof getWallMountedObjectPlacement>>(null)
   const [importedLocalBounds, setImportedLocalBounds] =
     useState<ModelHorizontalBounds | null>(null)
-  const modelDefinition = modelsById.get(model.modelId)
-
-  if (!modelDefinition) {
-    return null
-  }
-
   const attachedRoof = model.roofAttachment
     ? roofs.map(roof => getRoofWithExternalWallSupportExtents(roof, walls)).find((roof) => roof.id === model.roofAttachment?.roofId)
     : undefined
@@ -12728,6 +12750,7 @@ function ModelMesh({
   const isWallMountedObject = isWallMountedDecoration(modelDefinition, model)
   const supportsWallMount = canMountObjectOnWall(modelDefinition)
   const isCeilingMountedObject = modelDefinition.placement === 'ceiling-mounted'
+  const isSurfacePlaced = modelDefinition.placement === 'any-surface'
   const objectMount = isWallMountedObject && wallMountWall && model.wallAttachment
     ? fitWallMountedObject(modelDefinition, wallMountWall, model.wallAttachment, model, walls) : null
   const wallObjectBounds = importedLocalBounds ?? (modelDefinition.normalizeToDimensions ? undefined : modelDefinition.localBounds)
@@ -12740,7 +12763,7 @@ function ModelMesh({
       : objectMount ? objectMount.height
       : modelDefinition.wallMount === 'window'
         ? model.wallOpeningBottom ?? WINDOW_SILL_HEIGHT_METERS
-        : 0
+        : isSurfacePlaced ? model.height ?? 0 : 0
   const castsShadow =
     shadowsEnabled &&
     isActive &&
@@ -12822,7 +12845,7 @@ function ModelMesh({
   const snapObjectToFloor = () => {
     const object = groupRef.current
 
-    if (object && !modelDefinition.isLight && !isVerticallyEditableWindow) {
+    if (object && !modelDefinition.isLight && !isVerticallyEditableWindow && !isSurfacePlaced) {
       object.position.y = floorSnapY
     }
   }
@@ -12974,7 +12997,7 @@ function ModelMesh({
     if (transformMode === 'translate' && transformStartRef.current) {
       const start = transformStartRef.current.position
       const delta = getSpatialDragDelta({ x: object.position.x - start.x,
-        y: modelDefinition.isLight || isVerticallyEditableWindow || isWallMountedObject ? object.position.y - start.y : 0,
+        y: modelDefinition.isLight || isVerticallyEditableWindow || isWallMountedObject || isSurfacePlaced ? object.position.y - start.y : 0,
         z: object.position.z - start.z }, transformModifierRef.current)
       object.position.set(start.x + delta.x, start.y + delta.y, start.z + delta.z)
     }
@@ -13141,6 +13164,7 @@ function ModelMesh({
     }
 
     snapObjectToFloor()
+    if (isSurfacePlaced) object.position.y = Math.max(elevation, object.position.y)
 
     // Translation preview has already found a valid position. Commit that same pose.
     const snappingDisabled = transformModifierRef.current.ctrlKey || (committing && transformMode === 'translate')
@@ -13167,7 +13191,7 @@ function ModelMesh({
           walls: stairSnapWalls,
           width: modelDefinition.width,
         })
-    const wallSnap = automaticSnappingDisabled || isStairs || modelDefinition.wallMount || modelDefinition.isLight
+    const wallSnap = automaticSnappingDisabled || isStairs || modelDefinition.wallMount || modelDefinition.isLight || isSurfacePlaced
       ? null
       : getModelWallSnap(
           transformedPosition,
@@ -13192,7 +13216,7 @@ function ModelMesh({
     return {
       height: modelDefinition.isLight
         ? Math.max(0.05, object.position.y - elevation)
-        : undefined,
+        : isSurfacePlaced ? object.position.y - elevation : undefined,
       position: {
         x: object.position.x,
         y: object.position.z,
@@ -13384,7 +13408,7 @@ function ModelMesh({
       renderOrder={isActive ? 3 : 1}
     >
       <LiveModelTransform object={groupRef} model={model}
-        floorElevation={elevation} height={supportsWallMount ? { key: 'height', fallback: verticalOffset }
+        floorElevation={elevation} height={supportsWallMount || isSurfacePlaced ? { key: 'height', fallback: verticalOffset }
           : modelDefinition.isLight ? { key: 'height', fallback: modelDefinition.height }
           : modelDefinition.wallMount === 'window' ? { key: 'wallOpeningBottom', fallback: WINDOW_SILL_HEIGHT_METERS } : undefined}
         wallPlacement={supportsWallMount ? { walls, back: wallObjectBack } : undefined}
@@ -14360,10 +14384,10 @@ function PlacedPictureFrame({ definition, model, castsShadow, onObject }: Placed
   </PictureFrameMesh>
 }
 
-function PlacedKitchenUnit({ definition, model, castsShadow, onObject }: PlacedParametricObjectProps) {
+function PlacedKitchenUnit({ definition, model, castsShadow, onObject }:
+  Omit<PlacedParametricObjectProps, 'onObject'> & Partial<Pick<PlacedParametricObjectProps, 'onObject'>>) {
   const design = definition.kitchenUnitDesign!
-  const worktop = design.worktopMaterialId
-  const materials = { ...(worktop && { hd_worktop: worktop }), ...model.materialOverrides }
+  const materials = getKitchenUnitMaterialIds(design, model.materialOverrides)
   // Published tours may keep legacy placement coordinates to retain their baked lighting.
   const offset = model.kitchenUnitOrigin === 'back' ? 0 : -getKitchenUnitSize(design).depth / 2
   return <group position={[0, 0, offset]}>
@@ -14372,6 +14396,22 @@ function PlacedKitchenUnit({ definition, model, castsShadow, onObject }: PlacedP
       {root => <ParametricModelMaterials root={root} regions={definition.materialRegions}
         materials={materials} transforms={model.materialTextureTransforms} />}
     </KitchenUnitMesh>
+  </group>
+}
+
+function KitchenLayoutPreviewMeshes({ floor, units, castsShadow }: {
+  floor: FloorLevel; units: NonNullable<ThreeDViewProps['kitchenLayoutPreview']>['units']; castsShadow: boolean
+}) {
+  return <group name="assistant-kitchen-preview" userData={{ kitchenPreviewId: units[0]?.model.id }}>
+    {units.map(({ model, definition }) => {
+      const attachment = model.wallAttachment
+      const wall = attachment && floor.walls.find(item => item.id === attachment.wallId)
+      const position = wall && attachment ? getWallMountedObjectDisplayPoint(wall, attachment, 0) : model.position
+      return <group key={model.id} name="assistant-kitchen-cabinet"
+        position={[position.x, floor.elevation + (model.height ?? 0), position.y]} rotation={[0, -model.rotation, 0]}>
+        <PlacedKitchenUnit definition={definition} model={model} castsShadow={castsShadow} />
+      </group>
+    })}
   </group>
 }
 
@@ -15078,6 +15118,7 @@ function getLocalLightSlots({
 
       slots.push({
         enabledPower: (model.lightPower ?? modelDefinition.lightPower ?? 450) * LOCAL_LIGHT_RENDER_POWER_SCALE,
+        diameter: model.lightDiameter,
         angle: (spreadDegrees * Math.PI) / 360,
         color: model.lightColor ?? modelDefinition.lightColor ?? modelDefinition.color,
         distance: Math.max(
@@ -15190,6 +15231,7 @@ function PooledLocalSpotLight({
       <spotLight
         ref={lightRef}
         name={slot ? `local-light:${slot.id}` : 'local-light:spare'}
+        userData={{ lightDiameter: slot?.diameter ?? .06 }}
         angle={slot?.angle ?? Math.PI / 3}
         castShadow={castShadow}
         color={slot?.color ?? '#ffffff'}
@@ -15232,6 +15274,7 @@ function PooledLocalPointLight({
     <pointLight
       ref={lightRef}
       name={slot ? `local-light:${slot.id}` : 'local-light:spare'}
+      userData={{ lightDiameter: slot?.diameter ?? .06 }}
       castShadow={castShadow}
       color={slot?.color ?? '#ffffff'}
       decay={slot?.falloff ?? DEFAULT_LOCAL_LIGHT_FALLOFF}
@@ -15263,6 +15306,7 @@ function getLocalLightPoolCapacities(visibleRenderedFloors: RenderedFloorData[],
 function FixedLocalLightPool({
   activeFloorId,
   control,
+  powered,
   localLightIds,
   shadowControl,
   maxLights,
@@ -15272,6 +15316,7 @@ function FixedLocalLightPool({
 }: {
   activeFloorId: string
   control: LocalLightControl
+  powered: boolean
   localLightIds: ReadonlySet<string>
   shadowControl: LightShadowState
   maxLights: number
@@ -15280,15 +15325,14 @@ function FixedLocalLightPool({
   visibleRenderedFloors: RenderedFloorData[]
 }) {
   const slots = useMemo(
-    () =>
-      getLocalLightSlots({
-        activeFloorId,
-        localLightIds,
-        visibleRenderedFloors,
-      }),
+    () => {
+      const assigned = getLocalLightSlots({ activeFloorId, localLightIds, visibleRenderedFloors })
+      return powered ? assigned : assigned.map(slot => ({ ...slot, power: 0, enabledPower: 0 }))
+    },
     [
       activeFloorId,
       localLightIds,
+      powered,
       visibleRenderedFloors,
     ],
   )
@@ -15581,14 +15625,19 @@ function RoomLightMaskController({
 function FpsCounter({ onFpsChange, movingOnly = false }: { onFpsChange: (fps: number) => void; movingOnly?: boolean }) {
   const frameCountRef = useRef(0)
   const elapsedRef = useRef(0)
+  const priorLiveFrames = useRef<number | undefined>(undefined)
 
-  useFrame((_, delta) => {
+  useFrame(({ scene }, delta) => {
+    const preview = scene.userData.vxgiViewport
+    const completed = preview?.live ? preview.frames : undefined
+    const frames = completed === undefined ? 1 : Math.max(0, completed - (priorLiveFrames.current ?? completed))
+    priorLiveFrames.current = completed
     // Preserve the last moving measurement when the menu pauses the joystick.
     // The idle animation loop is not a useful measure of rendering performance.
     if (movingOnly && !isViewportNavigating()) {
       frameCountRef.current = 0; elapsedRef.current = 0; return
     }
-    frameCountRef.current += 1
+    frameCountRef.current += frames
     elapsedRef.current += delta
 
     if (elapsedRef.current < 0.35) {
@@ -15655,17 +15704,25 @@ function refreshEngineStatus(indicator: HTMLDivElement) {
   indicator.classList.toggle('is-idle', !activity && /^(Engine idle|GI ready|GI off|Probe GI off|GI unavailable)/.test(message))
 }
 
-function ViewportProgress({ indicatorRef, engineRef, fastRef, preparation, raySelected, diagnostics }: {
+function ViewportProgress({ indicatorRef, engineRef, fastRef, preparation, raySelected, diagnostics, vxgiOwnsPreview }: {
   indicatorRef: { current: HTMLDivElement | null }; engineRef: { current: HTMLDivElement | null }
   fastRef: { current: HTMLSpanElement | null }
-  preparation: string | null; raySelected: boolean; diagnostics: boolean
+  preparation: string | null; raySelected: boolean; diagnostics: boolean; vxgiOwnsPreview: boolean
 }) {
   useFrame(({ scene }) => {
     const indicator = indicatorRef.current
     let lightingDetail: string | undefined
     if (indicator) {
       const status = scene.userData.indirectLighting
-      if (diagnostics) {
+      const path = scene.userData.pathPreview
+      if (path) {
+        const text = path.error ? `Path tracing unavailable · ${path.error}`
+          : path.stage === 'complete' ? (path.denoiseError ? 'Path tracing complete · raw image' : 'Path tracing complete')
+          : path.stage === 'rendering' ? `Path tracing · ${Math.floor(path.samples)} / ${path.targetSamples} samples`
+          : path.stage === 'empty' ? 'Add geometry to preview lighting'
+          : path.stage === 'denoising' ? 'Denoising path-traced view…' : 'Preparing path-traced view…'
+        if (indicator.textContent !== text) indicator.textContent = text
+      } else if (diagnostics) {
         const fast = scene.userData.fastGI
         const fastEnabled = fast?.options.enabled ?? false
         const fastText = formatFastGIProgress(fastEnabled, fast?.stats, fast?.weight)
@@ -15678,7 +15735,12 @@ function ViewportProgress({ indicatorRef, engineRef, fastRef, preparation, raySe
           : ray ? 'Updating ray-traced GI' : raySelected ? 'Ray-traced GI off' : undefined
         const lumen = scene.userData.lumenOptions?.enabled ? scene.userData.lumenGI : undefined
         const lumenText = lumen?.state === 'ready' ? 'Lumen GI ready' : lumen?.state === 'error' ? lumen.detail : lumen ? 'Updating surface cache' : undefined
-        const backendText = lumenText ?? rayText ?? modellingText
+        const voxel = scene.userData.vxgiViewport
+        const voxelName = voxel?.live ? 'Real-time lighting' : 'VXGI'
+        const voxelText = voxel?.state === 'ready' ? `${voxelName} ready · ${voxel.firstFrameMs} ms`
+          : voxel?.state === 'error' ? `${voxelName} unavailable · ${voxel.detail}`
+          : voxel ? `Preparing ${voxelName}…` : undefined
+        const backendText = voxelText ?? lumenText ?? rayText ?? modellingText
         const text = backendText ?? (fastEnabled ? `${probeText} · ${fastText}` : probeText)
         if (indicator.textContent !== text) indicator.textContent = text
         lightingDetail = backendText ?? formatIndirectLightingEngineStatus(status)
@@ -15691,13 +15753,51 @@ function ViewportProgress({ indicatorRef, engineRef, fastRef, preparation, raySe
     }
     const engine = engineRef.current
     if (engine) {
-      const detail = formatViewportPreparationStatus(scene.userData.viewportPreparation, performance.now(), scene.userData.shaderWarmupFailure)
-        ?? preparation ?? lightingDetail
-      engine.title = scene.userData.shaderWarmupFailure?.message ?? ''
+      const failure = vxgiOwnsPreview ? undefined : scene.userData.shaderWarmupFailure
+      const webGLPreparation = vxgiOwnsPreview ? null : formatViewportPreparationStatus(scene.userData.viewportPreparation, performance.now(), failure)
+      const detail = webGLPreparation ?? preparation ?? lightingDetail
+      engine.title = failure?.message ?? ''
       if (detail === undefined) delete engine.dataset.engineDetail
       else if (engine.dataset.engineDetail !== detail) engine.dataset.engineDetail = detail
       refreshEngineStatus(engine)
     }
+  })
+  return null
+}
+
+const lightingPreparationLabel: Record<ViewportLightingModel, string> = {
+  design: 'Preparing Design view...',
+  live: 'Preparing real-time lighting...',
+  vxgi: 'Preparing VXGI...',
+  path: 'Preparing path-traced view...',
+  existing: 'Preparing Realistic Preview...',
+  modelling: 'Preparing Modelling GI...',
+}
+
+function LightingPreparationWatch({ mode, onFinished }: {
+  mode: ViewportLightingModel
+  onFinished: () => void
+}) {
+  useEffect(() => {
+    if (mode !== 'modelling') return
+    // Leave the view available if experimental GI keeps preparing in the background.
+    const timeout = window.setTimeout(onFinished, 10_000)
+    return () => window.clearTimeout(timeout)
+  }, [mode, onFinished])
+
+  useFrame(({ scene }) => {
+    const data = scene.userData
+    if (mode === 'vxgi' || mode === 'live') {
+      const preview = data.vxgiViewport
+      if (preview?.live === (mode === 'live') && (preview.state === 'ready' || preview.state === 'error')) onFinished()
+      return
+    }
+    if (mode === 'path') {
+      const preview = data.pathPreview
+      if (preview?.presented || preview?.error || preview?.stage === 'empty') onFinished()
+      return
+    }
+    if (data.shaderWarmupFailure) onFinished()
   })
   return null
 }
@@ -15918,6 +16018,7 @@ function SunShadowBlockerFilter() {
 }
 
 function ShaderWarmup({
+  active,
   blocked,
   fadeWalls,
   fadeRoofs,
@@ -15927,6 +16028,7 @@ function ShaderWarmup({
   warmupKey,
   lightingModel,
 }: {
+  active: boolean
   blocked: boolean
   fadeWalls: boolean
   fadeRoofs: boolean
@@ -15945,7 +16047,7 @@ function ShaderWarmup({
     })
     return { design: newScope(), existing: newScope(), modelling: newScope() }
   })
-  const { retained, completedWarmup } = lightingPrograms[lightingModel]
+  const { retained, completedWarmup } = lightingPrograms[lightingModel === 'vxgi' || lightingModel === 'live' ? 'existing' : lightingModel === 'path' ? 'design' : lightingModel]
   const preparingResources = useRef(false)
   // Only the current scene gates presentation. Compiling hypothetical roofs
   // and every catalogue texture combination held ordinary edits behind tens
@@ -15958,7 +16060,7 @@ function ShaderWarmup({
   const [preparedGeneration, setPreparedGeneration] = useState(-1)
   useEffect(() => {
     const version = ++scanGeneration.current
-    if (blocked) return
+    if (!active || blocked) return
     let cancelled = false
     const scan = async () => {
       const generation = shaderWarmupGeneration(scene)
@@ -15983,7 +16085,7 @@ function ShaderWarmup({
     const unsubscribe = subscribeShaderWarmup(scene, scheduler.request)
     scheduler.request()
     return () => { cancelled = true; unsubscribe(); scheduler.dispose() }
-  }, [blocked, onPendingChange, scene, warmupInputs])
+  }, [active, blocked, onPendingChange, scene, warmupInputs])
 
   useEffect(() => () => {
     for (const { retained } of Object.values(lightingPrograms)) {
@@ -16002,7 +16104,7 @@ function ShaderWarmup({
   }, [lightingModel, lightingPrograms])
 
   useEffect(() => {
-    if (!SHADER_WARMUP_ENABLED) {
+    if (!active || !SHADER_WARMUP_ENABLED) {
       scene.userData.shaderWarmupPending = false
       onPendingChange(false)
       return undefined
@@ -16269,7 +16371,7 @@ function ShaderWarmup({
 
       onPendingChange(false)
     }
-  }, [blocked, scanReady, preparedGeneration, camera, composer, environment, fadeWalls, fadeRoofs, gl, invalidate, offscreen, onPendingChange, scene, sceneRevision, resourceRevision, warmupKey, warmupInputs, lightingModel, completedWarmup, retained])
+  }, [active, blocked, scanReady, preparedGeneration, camera, composer, environment, fadeWalls, fadeRoofs, gl, invalidate, offscreen, onPendingChange, scene, sceneRevision, resourceRevision, warmupKey, warmupInputs, lightingModel, completedWarmup, retained])
 
   return null
 }
@@ -17403,8 +17505,8 @@ function WalkCameraControls({
     const handleContextMenu = (event: MouseEvent) => {
       event.preventDefault()
     }
-    const handlePointerPresence = () => {
-      if (!isTextEntryElement(document.activeElement)) {
+    const handlePointerPresence = (event: globalThis.PointerEvent) => {
+      if (event.pointerType !== 'touch' && !isTextEntryElement(document.activeElement)) {
         focusCanvas()
       }
     }
@@ -18643,7 +18745,7 @@ function ModelPicker({
     const handlePointerMove = (event: PointerEvent) => {
       const gesture = pickGestureRef.current
       if (gesture?.pointerId !== event.pointerId) return
-      const tolerance = gesture.button === 2 ? PICK_CLICK_TOLERANCE_PIXELS : 0
+      const tolerance = gesture.button === 2 || event.pointerType === 'touch' ? PICK_CLICK_TOLERANCE_PIXELS : 0
       if (Math.abs(event.clientX - gesture.x) > tolerance || Math.abs(event.clientY - gesture.y) > tolerance) {
         gesture.moved = true
       }
@@ -18694,6 +18796,7 @@ function ModelPicker({
       if (
         !active ||
         (isTransformingRef.current && pickGesture.moved) ||
+        (event.pointerType === 'touch' && pickGesture.moved) ||
         (contextClick && (pickGesture.moved || document.pointerLockElement === element))
       ) {
         return
@@ -19244,7 +19347,7 @@ function OpeningPlacementVisual({
         side: candidate.wallAttachment.side ?? 1,
         wall,
       })
-    : {
+    : definition.placement === 'any-surface' && candidate ? candidate.position : {
         x: preview.cursorPosition[0],
         y: preview.cursorPosition[2],
       })
@@ -19343,6 +19446,52 @@ function OpeningPlacementController({
       new Vector3(0, 1, 0),
       -(floors[0]?.elevation ?? 0),
     )
+    const floorById = new Map(floors.map(floor => [floor.id, floor]))
+    const normalMatrix = new Matrix3()
+    const supportRay = new Raycaster(new Vector3(), new Vector3(0, -1, 0), 0, .02)
+    type SurfaceHit = ReturnType<Raycaster['intersectObject']>[number]
+    const isVisibleGeometry = (hit: SurfaceHit) => {
+      if (isProximityFadedObject(hit.object)) return false
+      for (let object: Object3D | null = hit.object; object; object = object.parent) {
+        if (!object.visible || object.userData.selectionDecoration) return false
+      }
+      return true
+    }
+    const isUpwardFace = (hit: SurfaceHit) =>
+      !!hit.face && normal.copy(hit.face.normal).applyNormalMatrix(normalMatrix.getNormalMatrix(hit.object.matrixWorld)).y >= .98
+
+    const findSurfaceCandidate = (): OpeningPlacementCandidate | null => {
+      let nearest: { target: PickTarget; hit: SurfaceHit } | null = null
+      for (const target of pickTargetsRef.current) {
+        if (!floorById.has(target.floorId) || target.kind === 'model' && !target.blocksCollision) continue
+        target.object.updateWorldMatrix(true, true)
+        const hit = raycaster.intersectObject(target.object, true).find(isVisibleGeometry)
+        if (hit && (!nearest || hit.distance < nearest.hit.distance)) nearest = { target, hit }
+      }
+      if (!nearest) {
+        const floor = floors[0]
+        if (!floor || floor.elevation > .001 || !raycaster.ray.intersectPlane(floorPlane, hitPoint)) return null
+        return { position: { x: hitPoint.x, y: hitPoint.z }, height: 0, rotation: 0, floorId: floor.id, elevation: floor.elevation }
+      }
+      const { target, hit } = nearest
+      const floor = floorById.get(target.floorId)!
+      const surface = target.kind === 'room-surface-area' ? target.surfaceType : target.kind === 'surface' ? target.surface.type
+        : target.kind === 'material-groups' ? target.groupTargets.get(hit.face?.materialIndex ?? 0)?.type : undefined
+      const onFloor = surface === 'room-floor' || surface === 'portal-floor'
+      if (!onFloor && (target.kind !== 'model' || !isUpwardFace(hit))) return null
+      const position = { x: hit.point.x, y: hit.point.z }
+      if (!onFloor) {
+        // Probe down from just above the hit at each corner of the new item's footprint.
+        // This keeps the item on the actual top and away from lips or overhanging edges.
+        const supported = getSurfacePlacementFootprint(position, definition).every(point => {
+          supportRay.ray.origin.set(point.x, hit.point.y + .01, point.y)
+          return supportRay.intersectObject(target.object, true).some(contact => isVisibleGeometry(contact) &&
+            isUpwardFace(contact) && Math.abs(contact.point.y - hit.point.y) <= .004)
+        })
+        if (!supported) return null
+      }
+      return { position, height: Math.max(0, hit.point.y - floor.elevation), rotation: 0, floorId: floor.id, elevation: floor.elevation }
+    }
 
     const findCandidate = (clientX: number, clientY: number) => {
       const bounds = element.getBoundingClientRect()
@@ -19354,6 +19503,8 @@ function OpeningPlacementController({
         -((clientY - bounds.top) / bounds.height) * 2 + 1,
       )
       raycaster.setFromCamera(pointer, camera)
+
+      if (definition.placement === 'any-surface') return findSurfaceCandidate()
 
       let closest: (OpeningPlacementCandidate & { distance: number }) | null = null
 
@@ -19769,11 +19920,14 @@ export function ThreeDView(props: ThreeDViewProps) {
     // eslint-disable-next-line react-hooks/refs -- Compares input identities only; never reads a ref's current value.
     isSelectionOnlyPublication(paintedInputs, inputs) ? inputs : paintedInputs
   return <>
-    <DeferredThreeDScene key={projectRevision} {...sceneInputs} onPreparationHostChange={setPreparationHost}
+    <DeferredThreeDScene key={projectRevision} {...sceneInputs} onPreparationHostChange={setPreparationHost} projectPreparing={projectPreparing}
       onProjectScenePreparing={beginProjectPreparation} onProjectSceneReady={finishProjectPreparation} />
     {preparationHost && projectPreparing ? createPortal(
       <div className="viewport-preparing-overlay" role="status" aria-live="polite" aria-busy="true" data-project-revision={projectRevision}>
-        <div className="viewport-preparing-panel">Preparing 3D scene...</div>
+        <div className="viewport-preparing-panel">
+          <BricklayingProgress />
+          <span>Preparing 3D scene...</span>
+        </div>
       </div>, preparationHost) : null}
   </>
 }
@@ -19798,6 +19952,7 @@ function DeferredCanvasContents({ children }: { children: ReactNode }) {
 
 function ThreeDScene({
   onPreparationHostChange,
+  projectPreparing,
   onProjectScenePreparing,
   onProjectSceneReady,
   lightingUpdateMode = 'automatic',
@@ -19828,6 +19983,8 @@ function ThreeDScene({
   cameraRestoreRevision,
   cameraViewState,
   floors: sourceFloors,
+  kitchenLayoutPreview,
+  kitchenFrameCapture,
   isEngineConsoleOpen,
   lightDirection,
   modelAssetVersion,
@@ -19857,7 +20014,7 @@ function ThreeDScene({
   showAllFloors,
   showImages = false,
   surfaceAssignments,
-}: ThreeDViewProps & { liveGeometryFloors: { current: FloorLevel[] }; liveLightingInput: IndirectLiveInput; isWallGeometryPending: boolean; isRoofGeometryPending: boolean; isCooperativePreparationPending: boolean; onPreparationHostChange: (host: HTMLDivElement | null) => void; onProjectScenePreparing: () => void; onProjectSceneReady: (revision: number) => void }) {
+}: ThreeDViewProps & { liveGeometryFloors: { current: FloorLevel[] }; liveLightingInput: IndirectLiveInput; isWallGeometryPending: boolean; isRoofGeometryPending: boolean; isCooperativePreparationPending: boolean; projectPreparing: boolean; onPreparationHostChange: (host: HTMLDivElement | null) => void; onProjectScenePreparing: () => void; onProjectSceneReady: (revision: number) => void }) {
   const settings = useEditorSettings()
   const [preparingAllFloors, setPreparingAllFloors] = useState(!readOnly && !basicSceneDiagnostic && !showAllFloors && sourceFloors.length > 1)
   const finishProjectPresentation = useCallback(() => {
@@ -19884,8 +20041,19 @@ function ThreeDScene({
   const [lightingMode, setLightingMode] = useState<{ model: ViewportLightingModel; project: number }>({
     model: initialLightingMode, project: lightingResetRevision,
   })
+  const [lightingPreparation, setLightingPreparation] =
+    useState<{ model: ViewportLightingModel; project: number } | null>(null)
   const lightingModel = lightingMode.project === lightingResetRevision ? lightingMode.model : initialLightingMode
-  const designMode = !readOnly && !basicSceneDiagnostic && lightingModel === 'design'
+  const pathLighting = !readOnly && !basicSceneDiagnostic && lightingModel === 'path'
+  // The path-traced canvas refines over the live Design view. Editing keeps
+  // its normal picks and transform controls while geometry workers settle.
+  const designMode = !readOnly && !basicSceneDiagnostic && (lightingModel === 'design' || pathLighting)
+  const pathCanvasRef = useRef<HTMLCanvasElement>(null)
+  const liveLighting = lightingModel === 'live'
+  const voxelLighting = lightingModel === 'vxgi' || liveLighting
+  const voxelCanvasRef = useRef<HTMLCanvasElement>(null)
+  const [voxelUnavailable, setVoxelUnavailable] = useState(false)
+  const markVoxelUnavailable = useCallback(() => setVoxelUnavailable(true), [])
   const [showDesignSunShadows, setShowDesignSunShadows] = useState(false)
   const [giBackend, setGiBackend] = useState<EditorGIBackend>(() => {
     const requested = lightingQuery?.get('giBackend')
@@ -19895,7 +20063,7 @@ function ThreeDScene({
   const [sixRaySecondary, setSixRaySecondary] = useState<SixRayOptions['secondary']>(4)
   const [modellingLightingFailure, setModellingLightingFailure] = useState('')
   const modellingLighting = !readOnly && !basicSceneDiagnostic && lightingModel === 'modelling'
-  const showGIBackendControls = developerLighting && !readOnly && !basicSceneDiagnostic && !designMode && !modellingLighting
+  const showGIBackendControls = developerLighting && lightingModel === 'existing' && !readOnly && !basicSceneDiagnostic
   const lumen = showGIBackendControls && giBackend === 'lumen'
   const [lumenView,setLumenView] = useState(0)
   const [lumenTrace,setLumenTrace] = useState<LumenTraceMethod>(() =>
@@ -19911,6 +20079,10 @@ function ThreeDScene({
   }, [])
   const chooseLightingModel = (value: string) => {
     const model = normalizeViewportLightingModel(value)
+    if (model !== lightingModel) {
+      setLightingPreparation({ model, project: lightingResetRevision })
+    }
+    if ((model === 'vxgi' || model === 'live') && model !== lightingModel) setVoxelUnavailable(false)
     const scene = viewportScene.current
     if (scene && model !== lightingModel) {
       if (model !== 'design' && !showAllFloors && sourceFloors.length > 1) {
@@ -20045,8 +20217,28 @@ function ThreeDScene({
   const threePaneRef = useRef<HTMLElement | null>(null)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [isTransformingModel, setIsTransformingModel] = useState(false)
+  const voxelGeometry = useRef({ floors: sourceFloors, surfaces: surfaceAssignments, models: modelAssetVersion })
+  useLayoutEffect(() => {
+    const current = { floors: sourceFloors, surfaces: surfaceAssignments, models: modelAssetVersion }
+    const previous = voxelGeometry.current
+    voxelGeometry.current = current
+    if (voxelLighting && (!canRelightFloorChanges(previous.floors, current.floors, liveLighting) || current.surfaces !== previous.surfaces ||
+      current.models !== previous.models || (!liveLighting && isTransformingModel) || placementModel || roofPlacementPreview)) {
+      setLightingMode({ model: 'design', project: lightingResetRevision })
+    }
+  }, [voxelLighting, liveLighting, sourceFloors, surfaceAssignments, modelAssetVersion, lightingResetRevision,
+    isTransformingModel, placementModel, roofPlacementPreview])
   const [isXrPresenting, setIsXrPresenting] = useState(false)
-  const showAllFloorsInScene = showAllFloors || isXrPresenting || preparingAllFloors
+  const activeLightingPreparation = !isXrPresenting && lightingPreparation?.project === lightingResetRevision &&
+    lightingPreparation.model === lightingModel ? lightingPreparation : null
+  const finishLightingPreparation = useCallback(() => {
+    setLightingPreparation(current => current === activeLightingPreparation ? null : current)
+  }, [activeLightingPreparation])
+  // WebGL presents a usable preview while lighting probes continue in the background.
+  const preparingLightingModel = activeLightingPreparation?.model
+  const webGLLightingPreparation = preparingLightingModel === 'design' || preparingLightingModel === 'existing' || preparingLightingModel === 'modelling'
+  const vxgiOwnsPreview = voxelLighting && !voxelUnavailable && !isXrPresenting
+  const showAllFloorsInScene = showAllFloors || liveLighting || pathLighting || isXrPresenting || preparingAllFloors
   const engineStatusRef = useRef<HTMLDivElement>(null)
   const viewerStatusRef = useRef<HTMLDivElement>(null)
   const engineStatusTimerRef = useRef<number | null>(null)
@@ -20086,8 +20278,8 @@ function ThreeDScene({
   const startLightingPreparation = useCallback(() => setOpaqueSceneReady(true), [])
   const startEffectsPreparation = useCallback(() => setLightingSceneReady(true), [])
   const finishEnvironmentPreparation = useCallback(() => setEnvironmentReady(true), [])
-  const lightingStarted = !basicSceneDiagnostic && (designMode || opaqueSceneReady)
-  const effectsStarted = lightingStarted && (designMode || lightingSceneReady)
+  const lightingStarted = !basicSceneDiagnostic && (designMode || vxgiOwnsPreview || opaqueSceneReady)
+  const effectsStarted = lightingStarted && (designMode || vxgiOwnsPreview || lightingSceneReady)
   useEffect(() => {
     if (!designMode) return
     setOpaqueSceneReady(true)
@@ -20357,12 +20549,12 @@ function ThreeDScene({
   const indirectLocalLights = useMemo(() => !designMode && renderOptions.lights ? floors.flatMap(floor => getFloorLocalLightSlots(floor, true)) : [],
     [designMode, floors, renderOptions.lights])
   const lightingKeyInput = useMemo(() => {
-    if (designMode) return undefined
+    if (designMode || voxelLighting) return undefined
     const project = { floors: sourceFloors.map(floor => ({ ...floor, groundImage: undefined })), sunPosition: lightDirection, surfaceAssignments }
     // Resolve the used assets and their saved texture hashes before postMessage
     // can clone the entire personal library into the lighting worker.
     return { kind: 'lighting-keys' as const, project, assets: indirectProjectAssets(project, modelsById, surfaceMaterialsById) }
-  }, [designMode, sourceFloors, lightDirection, surfaceAssignments, modelAssetVersion])
+  }, [designMode, voxelLighting, sourceFloors, lightDirection, surfaceAssignments, modelAssetVersion])
   const countLightingKey = useCallback(() => {
     if (viewportScene.current) recordViewportLightingWork(viewportScene.current, 'cacheKeyRequests')
   }, [])
@@ -20382,7 +20574,7 @@ function ThreeDScene({
   }), [sceneShadowControl, lightShadowControl, lightingView, renderOptions.skyMode,renderOptions.skyStrength,renderOptions.diffuseBounces,renderOptions.daylight, renderOptions.lights, renderOptions.hideRoofs,
     renderOptions.floorSlabs, authoredRenderOptions.ambientTerm, authoredRenderOptions.nightAmbientTerm, renderOptions.softAmbientShading, renderOptions.softAmbientStrength,
     renderOptions.groundPlane, renderOptions.daylightBounceStrength, diffuseProbeResolution])
-  // Selection and camera state do not participate in the world-space lighting cache.
+  // Plan label positions, selection and camera state don't change lighting.
   const indirectLightingRevision = useMemo(() => designMode ? '' : JSON.stringify({
     floors, surfaceAssignments, lightDirection, modelAssetVersion,
     daylight: renderOptions.daylight, lights: renderOptions.lights,
@@ -20390,7 +20582,7 @@ function ThreeDScene({
     hideRoofs: renderOptions.hideRoofs, floorSlabs: renderOptions.floorSlabs,
     // Local shadow maps are a display option; captures use independent visibility.
     lightingSettings: { ...indirectCacheSettings, shadows: undefined, lightShadows: undefined, ambientTerm: undefined, nightAmbientTerm: undefined },
-  }), [designMode, floors, surfaceAssignments, lightDirection, modelAssetVersion, renderOptions.daylight,
+  }, (key, value) => key === 'labelPosition' ? undefined : value), [designMode, floors, surfaceAssignments, lightDirection, modelAssetVersion, renderOptions.daylight,
     renderOptions.lights, renderOptions.shadows, renderOptions.hideRoofs,
     renderOptions.floorSlabs, indirectCacheSettings])
   // Furniture transforms are receiver-only in the first modelling mode. Wall
@@ -20592,6 +20784,10 @@ function ThreeDScene({
         : null,
     [renderOptions.groundPlane, floors],
   )
+  const groundBounceCutouts = useMemo(() => {
+    const groundFloor = floorsByElevation[0]
+    return voxelLighting && groundPlaneBounds && groundFloor ? getFloorSlabFootprints(groundFloor) : undefined
+  }, [floorsByElevation, groundPlaneBounds, voxelLighting])
   const activeLocalLightLimit = isXrPresenting
     ? Math.min(localLightLimit, XR_MAX_REALTIME_LOCAL_LIGHTS)
     : designMode ? 0 : cameraLightBudgetEnabled ? localLightLimit : INDIRECT_MAX_LOCAL_LIGHTS
@@ -20624,12 +20820,12 @@ function ThreeDScene({
     )
 
     return {
-      contributing: scopedLightModels.filter(
+      contributing: renderOptions.lights ? scopedLightModels.filter(
         (model) => model.lightEnabled !== false && localLightIds.has(model.id),
-      ).length,
+      ).length : 0,
       total: scopedLightModels.length,
     }
-  }, [visibleRenderedFloors, localLightIds])
+  }, [visibleRenderedFloors, localLightIds, renderOptions.lights])
   useEffect(() => {
     const latestStats = latestRendererStatsRef.current
 
@@ -20671,7 +20867,7 @@ function ThreeDScene({
   ])
   // Lighting/status updates must not allocate new cutout arrays: those arrays
   // are the dependency keys for floors, ceilings, slabs and picking surfaces.
-  const floorSurfaceInputs = useMemo(() => new Map(visibleRenderedFloors.map(({ floor, rooms }) => {
+  const floorSurfaceInputs = useMemo(() => new Map(visibleRenderedFloors.map(({ floor, roomSurfacePolygonsBySignature, rooms }) => {
     const floorIndex = floorsByElevation.findIndex(
       (candidateFloor) => candidateFloor.id === floor.id,
     )
@@ -20706,8 +20902,16 @@ function ThreeDScene({
       wallClippingRoofs.map((candidate) => candidate.resolved),
       upperFloor?.elevation ?? floor.elevation + floor.roomHeight,
     )
-    return [floor.id, { upperFloor, ceilingRoomSignatures, hasHorizontalCeiling, floorStairOpenings, floorOpenings, slabOpenings, bevels, ceilingOpenings, ceilingRoofCutouts, slabRoofCutouts }] as const
-  })), [visibleRenderedFloors, floorsByElevation, floors, wallClippingRoofs, buildingRoomVolumes.cuts, modelAssetVersion])
+    const roomCeilingCoverage = voxelLighting && upperFloor ? rooms.flatMap(room => {
+      if (!ceilingRoomSignatures.has(room.signature)) return []
+      const polygon = getRenderableRoomPolygon(room, roomSurfacePolygonsBySignature)
+      return polygon ? subtractPlanCutouts(
+        getOffsetFootprint(polygon, CEILING_VISUAL_OVERLAP_METERS),
+        [...ceilingOpenings, ...ceilingRoofCutouts],
+      ) : []
+    }) : undefined
+    return [floor.id, { upperFloor, ceilingRoomSignatures, hasHorizontalCeiling, floorStairOpenings, floorOpenings, slabOpenings, bevels, ceilingOpenings, ceilingRoofCutouts, slabRoofCutouts, roomCeilingCoverage }] as const
+  })), [visibleRenderedFloors, floorsByElevation, floors, wallClippingRoofs, buildingRoomVolumes.cuts, modelAssetVersion, voxelLighting])
   const ceilingMountAreas = useMemo(() => new Map(visibleRenderedFloors.flatMap(({ floor, rooms }) =>
     placementModel?.placement === 'ceiling-mounted' || floor.models.some(model => modelsById.get(model.modelId)?.placement === 'ceiling-mounted')
       ? [[floor.id, getCeilingMountArea(floor, floors, rooms, modelsById)] as const] : [])),
@@ -20730,13 +20934,13 @@ function ThreeDScene({
     isRoofGeometryPending || isCooperativePreparationPending ||
     isWallGeometryPending ||
     isLevelPreparationPending ||
-    isShaderWarmupPending ||
+    (isShaderWarmupPending && !vxgiOwnsPreview) ||
     isTexturePreloadPending ||
     isAssetLoadPending
   const scenePreparationPendingReasons = useMemo(
     () =>
       [
-        isShaderWarmupPending ? 'shader-warmup' : null,
+        isShaderWarmupPending && !vxgiOwnsPreview ? 'shader-warmup' : null,
         isTexturePreloadPending ? 'texture-preload' : null,
         isAssetLoadPending ? 'asset-load' : null,
         isLevelPreparationPending ? 'level-preparation' : null,
@@ -20754,6 +20958,7 @@ function ThreeDScene({
       isRoofGeometryPending,
       isCooperativePreparationPending,
       isShaderWarmupPending,
+      vxgiOwnsPreview,
       isTexturePreloadPending,
       preparedBuildingRooms.pending,
       preparedGables.pending,
@@ -20763,8 +20968,20 @@ function ThreeDScene({
   const initialScenePreparationPending =
     scenePreparationPending && !initialScenePreparationComplete && !opaqueSceneReady
   const shaderWarmupBlocked = isTexturePreloadPending || isAssetLoadPending || isLevelPreparationPending || isWallGeometryPending || isRoofGeometryPending || isCooperativePreparationPending || preparedBuildingRooms.pending || preparedGables.pending || preparedStoreys.pending
+  const pathSceneRevision = useMemo(() => ({}), [sourceFloors, surfaceAssignments, modelAssetVersion,
+    renderedFloors, floorGeometryStatusKey, roofGeometryKey, renderOptions.hideRoofs, renderOptions.floorSlabs,
+    renderOptions.groundPlane, settings, sceneRevision])
+  useEffect(() => {
+    // VXGI needs the shared house geometry and assets, without a prepared WebGL frame.
+    if (vxgiOwnsPreview && preparingAllFloors && !shaderWarmupBlocked) finishProjectPresentation()
+  }, [vxgiOwnsPreview, preparingAllFloors, shaderWarmupBlocked, finishProjectPresentation])
   const navigationLocked =
     isTransformingModel || isXrPresenting
+  const touchDevice = useViewerTouchDevice()
+  const [editorTouchInput] = useState(createViewerTouchInput)
+  const showEditorTouchControls = !readOnly && touchDevice && !basicSceneDiagnostic && !isXrPresenting
+  const editorTouchSuspended = navigationLocked || suspended || projectPreparing ||
+    Boolean(placementModel || roofPlacementPreview || contextMenu || isRenderMenuOpen)
   const updateShaderWarmupPending = useCallback((isPending: boolean) => {
     // Readiness releases the prepared display. Deferring it in a transition
     // can leave that display held after the underlying work has completed.
@@ -21032,7 +21249,7 @@ function ThreeDScene({
           `${addedPrograms} added; total ${nextStats.programs}`,
           stallSnapshotRef.current,
         )
-        showEngineStatus(`Compiling ${pluralize(addedPrograms, 'shader')}...`, 1400)
+        if (!vxgiOwnsPreview) showEngineStatus(`Compiling ${pluralize(addedPrograms, 'shader')}...`, 1400)
       }
 
       previousShaderProgramCountRef.current = nextStats.programs
@@ -21055,7 +21272,7 @@ function ThreeDScene({
           `${nextStats.triangles.toLocaleString()} tris`
       }
     },
-    [showEngineStatus],
+    [showEngineStatus, vxgiOwnsPreview],
   )
   const updateLocalLightIds = useCallback((nextLightIds: ReadonlySet<string>) => {
     setLocalLightIds((currentLightIds) =>
@@ -21200,17 +21417,17 @@ function ThreeDScene({
   const postprocessingExpected =
     !basicSceneDiagnostic && !isXrPresenting && !(readOnly && viewerTouchDevice) &&
     !(renderOptions.wireframe && renderOptions.wireframeHiddenSurfaces)
-  const postprocessingEnabled = effectsStarted && postprocessingExpected
+  const postprocessingEnabled = effectsStarted && postprocessingExpected && !vxgiOwnsPreview
   const [wallMaskStrength] = useState<RoomWallShading>(() => ({ value: 0 }))
   useLayoutEffect(() => {
-    wallMaskStrength.value = renderOptions.ambientOcclusion && !renderOptions.wireframe ? .40 : 0
+    wallMaskStrength.value = renderOptions.ambientOcclusion && !renderOptions.wireframe ? ROOM_SURFACE_SHADE_STRENGTH : 0
   }, [wallMaskStrength, renderOptions.ambientOcclusion, renderOptions.wireframe])
   const postprocessingEffects = useMemo(() => <>
     <N8AO
       ref={configureAmbientOcclusionPass}
-      aoRadius={0.28}
+      aoRadius={DESIGN_CONTACT_AO_RADIUS}
       distanceFalloff={1}
-      intensity={designMode ? .42 : renderOptions.ambientOcclusionIntensity}
+      intensity={designMode ? DESIGN_CONTACT_AO_STRENGTH : renderOptions.ambientOcclusionIntensity}
       aoSamples={AMBIENT_OCCLUSION_SETTINGS.aoSamples}
       denoiseSamples={AMBIENT_OCCLUSION_SETTINGS.denoiseSamples}
       denoiseRadius={AMBIENT_OCCLUSION_SETTINGS.denoiseRadius}
@@ -21275,7 +21492,7 @@ function ThreeDScene({
       const { externalWallFootprintGroups, externalWallUnionWallIds, floor, geometryContextWalls,
         internalWallFootprintGroups, renderedWalls, roomSurfacePolygonsBySignature, rooms, wallBodyOccluders } = renderedFloor
       const isActive = floor.id === activeFloorId
-      const { upperFloor, ceilingRoomSignatures, hasHorizontalCeiling, floorStairOpenings, floorOpenings, slabOpenings, bevels, ceilingOpenings, ceilingRoofCutouts, slabRoofCutouts } = floorSurfaceInputs.get(floor.id)!
+      const { upperFloor, ceilingRoomSignatures, hasHorizontalCeiling, floorStairOpenings, floorOpenings, slabOpenings, bevels, ceilingOpenings, ceilingRoofCutouts, slabRoofCutouts, roomCeilingCoverage } = floorSurfaceInputs.get(floor.id)!
       const topCoverage = upperFloor ? floorTops.get(upperFloor.id)?.coverage : undefined
       const floorHasRoofs = (floor.roofs ?? []).length > 0
       const shouldRenderSlab =
@@ -21303,6 +21520,7 @@ function ThreeDScene({
                   onRegisterPickTarget={registerPickTarget}
                   openings={slabOpenings} ceilingOpenings={ceilingOpenings} bevels={bevels}
                   roofCutouts={slabRoofCutouts}
+                  roomCeilingCoverage={roomCeilingCoverage}
                   undersideRoofCutouts={ceilingRoofCutouts}
                   selectedSurface={selectedSurface}
                   surfaceAssignments={surfaceAssignments}
@@ -21462,7 +21680,8 @@ function ThreeDScene({
         <div className="three-header-controls">
           {onFloorViewChange && <label className="viewport-floor-selector">
             <span>Floor</span>
-            <select aria-label="3D visible floors" value={showAllFloors ? 'all' : activeFloorId}
+            <select aria-label="3D visible floors" value={showAllFloors || pathLighting || liveLighting ? 'all' : activeFloorId}
+              disabled={pathLighting || liveLighting} title={pathLighting || liveLighting ? 'Every storey contributes to lighting' : undefined}
               onChange={event => onFloorViewChange(event.target.value)}>
               <option value="all">All floors</option>
               {sourceFloors.map(floor => <option key={floor.id} value={floor.id}>{floor.name}</option>)}
@@ -21485,7 +21704,7 @@ function ThreeDScene({
               onCameraViewStateChange({ position: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
                 quaternion: { x: camera.quaternion.x, y: camera.quaternion.y, z: camera.quaternion.z, w: camera.quaternion.w } })
             }}><ToolbarIcon name="frame" /></button>
-          {designMode && sunShadowsEnabled && <button type="button" className="viewport-icon-button"
+          {designMode && !pathLighting && sunShadowsEnabled && <button type="button" className="viewport-icon-button"
             aria-label="Sunlight shadows" aria-pressed={designSunShadows}
             title={designSunShadows ? 'Hide sunlight shadows' : 'Show sunlight shadows'}
             onClick={() => setShowDesignSunShadows(value => !value)}>
@@ -21519,7 +21738,10 @@ function ThreeDScene({
                 {!readOnly && !basicSceneDiagnostic && <label className="render-options-slider editor-view-select"><span>Lighting mode</span>
                   <select aria-label="Lighting mode" value={lightingModel} onChange={event => chooseLightingModel(event.currentTarget.value)}>
                     <option value="design">Design</option>
+                    <option value="live">Real-time lighting</option>
                     <option value="existing">Realistic Preview</option>
+                    <option value="path">Path-traced lighting</option>
+                    <option value="vxgi">VXGI (experimental)</option>
                     {developerLighting && <option value="modelling">Modelling GI (experimental)</option>}
                   </select>
                 </label>}
@@ -21550,21 +21772,21 @@ function ThreeDScene({
           ) : null}
                 <div className="viewport-menu-heading">View settings</div>
                 {modellingLightingFailure && modellingLighting && <p className="viewport-menu-description" role="status">{modellingLightingFailure}</p>}
-                {!designMode && <>
-                <label className="render-options-slider editor-view-select"><span>View</span>
+                {(!designMode || pathLighting) && <>
+                {!pathLighting && <><label className="render-options-slider editor-view-select"><span>View</span>
                   <select aria-label="Lighting view" value={lightingView} onChange={event=>chooseLightingView(event.currentTarget.value as EditorLightingView)}>
                     <option value="build">Build (default)</option><option value="lighting">Lighting preview</option>
                     {lightingView==='custom'&&<option value="custom">Custom</option>}
                   </select>
                 </label>
-                <p className="viewport-menu-description">{lightingView==='custom'?'Using saved/custom lighting settings.':EDITOR_LIGHTING_VIEWS[lightingView].description}</p>
+                <p className="viewport-menu-description">{lightingView==='custom'?'Using saved/custom lighting settings.':EDITOR_LIGHTING_VIEWS[lightingView].description}</p></>}
                 <label><input aria-label="Daylight" type="checkbox" checked={renderOptions.daylight} onChange={()=>updateRenderOption('daylight')} />Daylight</label>
                 <label><input aria-label="Room lights" type="checkbox" checked={renderOptions.lights} onChange={()=>updateRenderOption('lights')} />Room lights</label>
                 {lightingView!=='custom'&&<label className="render-options-slider editor-view-brightness" title="Adjust the view brightness without changing the house lights or recalculating lighting."><span>Brightness</span>
                   <input aria-label="View brightness" aria-valuetext={viewBrightness===0?'Standard':viewBrightness<0?'Darker':'Brighter'} type="range" min="-1" max="1" step="0.25" value={viewBrightness} onChange={event=>setViewBrightness(Number(event.currentTarget.value))} />
                   <span>{viewBrightness===0?'Standard':viewBrightness<0?'Darker':'Brighter'}</span>
                 </label>}
-                <button type="button" onClick={()=>chooseLightingView('build')}>Reset view defaults</button>
+                {!pathLighting && <button type="button" onClick={()=>chooseLightingView('build')}>Reset view defaults</button>}
                 </>}
                 {developerLighting && !readOnly && <button type="button" disabled={scenePreparationPending} onClick={() => {
                   const scene = viewportScene.current, camera = houseLabCamera.current
@@ -22016,9 +22238,16 @@ function ThreeDScene({
         ref={registerPreparationHost}
         onContextMenu={hasContextMenu ? event => event.preventDefault() : undefined}
         className={
-          `three-host${initialScenePreparationPending ? ' is-preparing' : ''}${placementModel ? ' placing-opening' : ''}`
+          `three-host${initialScenePreparationPending ? ' is-preparing' : ''}${placementModel ? ' placing-opening' : ''}${showEditorTouchControls ? ' has-touch-navigation' : ''}`
         }
       >
+        {activeLightingPreparation && !projectPreparing && <div className="viewport-preparing-overlay lighting-preparing-overlay"
+          role="status" data-lighting-mode={activeLightingPreparation.model}>
+          <div className="viewport-preparing-panel">
+            <BricklayingProgress />
+            <span>{lightingPreparationLabel[activeLightingPreparation.model]}</span>
+          </div>
+        </div>}
         {placementModel ? (
           <div className="model-placement-hint" role="status">
             <strong>Place {placementModel.name}</strong>
@@ -22027,11 +22256,16 @@ function ThreeDScene({
                 ? 'Hover over an up-and-over or hip roof, then click to install · Esc to cancel'
                 : placementModel.placement === 'wall-mounted' ? 'Click the wall at the height you want · Esc to cancel'
                 : placementModel.placement === 'ceiling-mounted' ? 'Click a flat ceiling · Esc to cancel'
+                : placementModel.placement === 'any-surface' ? 'Click a worktop, table or floor to place it · Esc to cancel'
                 : 'Hover over a wall, then click to install · Esc to cancel'}
             </span>
             <button type="button" onClick={onCancelModelPlacement}>Cancel</button>
           </div>
         ) : null}
+        {pathLighting && <canvas ref={pathCanvasRef} aria-label="Path-traced preview" hidden
+          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: 1 }} />}
+        {voxelLighting && <canvas ref={voxelCanvasRef} aria-label={liveLighting ? 'Real-time lighting' : 'VXGI preview'} hidden
+          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: 1 }} />}
         <Canvas
           frameloop={suspended ? 'never' : 'always'}
           shadows={!basicSceneDiagnostic && renderOptions.shadows ? 'percentage' : false}
@@ -22074,7 +22308,7 @@ function ThreeDScene({
           <DeferredCanvasContents>
           <ViewExposure stops={exposureStops} />
         <DesignMaterialContext.Provider value={designMode}>
-        <RoomWallShadingContext.Provider value={designMode && !readOnly ? wallMaskStrength : null}>
+        <RoomWallShadingContext.Provider value={(designMode || voxelLighting) && !readOnly ? wallMaskStrength : null}>
         <ModelTransformPreviewContext.Provider value={modelTransformPreviewRef}>
         <LiveGeometryFloorsContext.Provider value={liveGeometryFloors}>
         <DormerRoomClipContext.Provider value={dormerInteriors.roomClipPlanes}>
@@ -22145,6 +22379,8 @@ function ThreeDScene({
               !renderOptions.roofsOnly && !initialScenePreparationPending && nearbyDoors.length > 0 ? (
               <NearbyDoorControl doors={nearbyDoors} pickTargetsRef={pickTargetsRef} onUpdateModel={onUpdateModel} />
             ) : null}
+            {!placementModel && !isXrPresenting && !suspended && !isTransformingModel && !renderOptions.roofsOnly &&
+              <NearbyLightSwitches floors={modelPlacementFloors} control={localLightControl} onUpdate={readOnly ? requestedUpdateModel : onUpdateModel} />}
             {!readOnly && placementModel ? (
               <OpeningPlacementController
                 daylightEnabled={renderOptions.daylight}
@@ -22162,16 +22398,33 @@ function ThreeDScene({
               }}
               pickTargetsRef={pickTargetsRef}
             /> : null}
-            <FpsCounter onFpsChange={updateFps} movingOnly={readOnly || modellingLighting} />
+            <FpsCounter onFpsChange={updateFps} movingOnly={readOnly || modellingLighting || liveLighting} />
             {readOnly && <ViewerAdaptiveResolution enabled={viewerTouchDevice && viewerRenderQuality === 'auto' && !isXrPresenting}
               onChange={setViewerResolution} />}
             <RendererStatsSampler onStatsChange={updateRendererStats} />
-            {!readOnly && <ViewportProgress indicatorRef={indirectLightingIndicatorRef} engineRef={engineStatusRef} fastRef={fastGIStatusRef} raySelected={sixRaySelected} diagnostics={developerLighting} preparation={
+            {activeLightingPreparation && <LightingPreparationWatch mode={activeLightingPreparation.model}
+              onFinished={finishLightingPreparation} />}
+            {pathLighting && !isXrPresenting && <PathTracedViewport canvasRef={pathCanvasRef}
+              ready={!shaderWarmupBlocked && !preparingAllFloors && !isTransformingModel && !placementModel && !roofPlacementPreview}
+              revision={pathSceneRevision} daylight={renderOptions.daylight} lights={renderOptions.lights}
+              direction={lightDirection} previewDirection={sunPreviewDirectionRef} lamps={liveLightingInput}
+              selection={selectedModelId ?? selectedRoofId ?? selectedWallId ?? (selectedSurface ? JSON.stringify(selectedSurface) : undefined)}
+              skyMode={renderOptions.skyMode} skyStrength={renderOptions.skyStrength} exposure={2 ** viewLighting.exposure} />}
+            {voxelLighting && !isXrPresenting && <VxgiViewport canvasRef={voxelCanvasRef}
+              live={liveLighting}
+              selection={selectedModelId ?? selectedRoofId ?? selectedWallId ?? (selectedSurface ? JSON.stringify(selectedSurface) : undefined)}
+              onUnavailable={markVoxelUnavailable}
+              roomLightShadowsEnabled={effectiveLightShadowControl.get}
+              aoStrength={renderOptions.ambientOcclusion && !renderOptions.wireframe
+                ? (lightingView === 'custom' ? renderOptions.ambientOcclusionIntensity : DESIGN_CONTACT_AO_STRENGTH) : 0}
+              ready={lightingStarted && environmentReady && !shaderWarmupBlocked && !preparingAllFloors}
+              key={`${rendererContextGeneration}:${floorGeometryStatusKey}:${roofGeometryKey}`} />}
+            {!readOnly && <ViewportProgress indicatorRef={indirectLightingIndicatorRef} engineRef={engineStatusRef} fastRef={fastGIStatusRef} raySelected={sixRaySelected} diagnostics={developerLighting || voxelLighting} vxgiOwnsPreview={vxgiOwnsPreview} preparation={
               isAssetLoadPending || isTexturePreloadPending ? 'Loading models and textures...'
                 : shaderWarmupBlocked ? 'Preparing scene geometry...'
-                  : !designMode && !lightingSceneReady ? 'Preparing lighting...'
+                  : !designMode && !vxgiOwnsPreview && !lightingSceneReady ? 'Preparing lighting...'
                     : !environmentReady ? 'Preparing environment...'
-                      : isShaderWarmupPending ? 'Preparing scene...' : null
+                    : isShaderWarmupPending && !vxgiOwnsPreview ? 'Preparing scene...' : null
             } />}
             {readOnly && <ViewerProgress indicatorRef={viewerStatusRef} preparation={
               isAssetLoadPending || isTexturePreloadPending ? 'Loading models and textures...'
@@ -22199,6 +22452,7 @@ function ThreeDScene({
             />}
             {effectsStarted && <ShaderWarmup
               key={`shaders-${rendererContextGeneration}`}
+              active={!vxgiOwnsPreview}
               composer={sceneComposerRef}
               lightingModel={lightingModel}
               blocked={!environmentReady || shaderWarmupBlocked || isXrPresenting}
@@ -22210,6 +22464,9 @@ function ThreeDScene({
             />}
             {basicSceneDiagnostic ? <BasicSceneRenderer pending={scenePreparationPendingReasons} /> : <SceneRenderer key={`display-${rendererContextGeneration}`} contentRevision={`${floorGeometryStatusKey}:${roofGeometryKey}:${sceneRevision}`} opaquePending={shaderWarmupBlocked} onOpaqueReady={startLightingPreparation} lightingStarted={lightingStarted} onLightingReady={startEffectsPreparation} blocked={!effectsStarted || !environmentReady || initialScenePreparationPending || isShaderWarmupPending || isAssetLoadPending || isTexturePreloadPending} offscreen={postprocessingEnabled}
               onSceneReady={finishProjectPresentation} requirePreparedFrame={preparingAllFloors}
+              onLightingFrame={webGLLightingPreparation ? finishLightingPreparation : undefined}
+              vxgiOwnsPreview={vxgiOwnsPreview}
+              frameCapture={kitchenLayoutPreview && !renderOptions.roofsOnly ? kitchenFrameCapture : undefined}
               designMode={designMode}
               modellingDisplay={modellingLighting}
               limitIdleDraws={!viewLighting.adapt}
@@ -22233,7 +22490,7 @@ function ThreeDScene({
               onLocalLightLimitChange={updateLocalLightLimit}
             />
             <LocalLightBudgetController
-              enabled={renderOptions.lights}
+              enabled={voxelLighting || renderOptions.lights}
               cameraBudget={cameraLightBudgetEnabled}
               localLightLimit={activeLocalLightLimit}
               localShadowLightLimit={localShadowLightLimit}
@@ -22265,6 +22522,7 @@ function ThreeDScene({
             />
             <SunLight
               skyMode={renderOptions.skyMode}
+              skyStrength={renderOptions.skyStrength}
               shadowControl={sceneShadowControl}
               enabled={renderOptions.daylight}
               lightDirection={lightDirection}
@@ -22275,6 +22533,7 @@ function ThreeDScene({
             />
             <FixedLocalLightPool
               control={localLightControl}
+              powered={renderOptions.lights}
               activeFloorId={activeFloorId}
               localLightIds={localLightIds}
               shadowControl={effectiveLightShadowControl}
@@ -22283,7 +22542,7 @@ function ThreeDScene({
               shadowsEnabled={renderOptions.shadows && !isXrPresenting}
               visibleRenderedFloors={visibleRenderedFloors}
             />
-            <RoomLightMaskController
+            {!vxgiOwnsPreview && <RoomLightMaskController
               occlusionRevision={roomOcclusionRevision}
               occlusionBlocked={shaderWarmupBlocked || isTransformingModel}
               portals={renderOptions.floorSlabs ? visibleRenderedFloors.flatMap(({ floor }) => {
@@ -22301,14 +22560,14 @@ function ThreeDScene({
               maxLights={activeLocalLightLimit}
               capacities={capacities}
               visibleRenderedFloors={visibleRenderedFloors}
-            />
-            {developerLighting && furnitureLightingEnabled && furnitureLightingId && <FurnitureLightingExperiment
+            />}
+            {!voxelLighting && developerLighting && furnitureLightingEnabled && furnitureLightingId && <FurnitureLightingExperiment
               modelId={furnitureLightingId} onStatus={setFurnitureLightingStatus} />}
-            {developerLighting && !readOnly && <LumenOptions enabled={lumen && renderOptions.indirectLighting && !renderOptions.wireframe && !renderOptions.roofsOnly}
+            {!voxelLighting && developerLighting && !readOnly && <LumenOptions enabled={lumen && renderOptions.indirectLighting && !renderOptions.wireframe && !renderOptions.roofsOnly}
               blocked={shaderWarmupBlocked || isTransformingModel} diagnostic={lumenView} openings={exteriorOpenings} trace={lumenTrace}
               compactCenter={sceneBounds.lumenCenter}
               revision={`${experimentalHybridRevision}:${floorGeometryStatusKey}:${roofGeometryKey}`} />}
-            <IndirectLighting
+            {!voxelLighting && <IndirectLighting
               key={`gi-${rendererContextGeneration}`}
               softFloorGICm={softFloorGICm}
               onSoftFloorGIStatus={setSoftFloorGIStatus}
@@ -22354,13 +22613,13 @@ function ThreeDScene({
               localLights={indirectLocalLights}
               indoorFill={ambientTerm}
               exteriorSkyFill={readOnly ? 1 : renderOptions.exteriorSkyFill}
-            />
-            {!readOnly&&!modellingLighting&&!sixRay&&!lumen&&refinementRequest>0&&lightingRefinement!=='fast'&&renderOptions.indirectLighting&&!renderOptions.wireframe&&!renderOptions.roofsOnly&&<LocalSunPreview
+            />}
+            {!voxelLighting&&!readOnly&&!modellingLighting&&!sixRay&&!lumen&&refinementRequest>0&&lightingRefinement!=='fast'&&renderOptions.indirectLighting&&!renderOptions.wireframe&&!renderOptions.roofsOnly&&<LocalSunPreview
               manualRequest={refinementRequest} quality={lightingRefinement} compareOriginal={compareProbeLighting} revision={`${rendererContextGeneration}:${lightingResetRevision}:${indirectLightingRevision}`}
               onStatus={setLightingRefinementStatus} />}
             </>}
 
-            {!basicSceneDiagnostic && !designMode && <ExteriorSkyOcclusion
+            {!basicSceneDiagnostic && !designMode && !voxelLighting && <ExteriorSkyOcclusion
               enabled={renderOptions.exteriorSkyOcclusion && renderOptions.daylight && !renderOptions.wireframe}
               strength={renderOptions.exteriorSkyOcclusionStrength}
               blocked={shaderWarmupBlocked || isTransformingModel}
@@ -22376,7 +22635,7 @@ function ThreeDScene({
                   rotation={[-Math.PI / 2, 0, 0]}
                   receiveShadow={renderOptions.shadows}
                   renderOrder={0}
-                  userData={{ houseDesignerRole: 'ground-plane' }}
+                  userData={{ houseDesignerRole: 'ground-plane', groundBounceCutouts }}
                 >
                   <planeGeometry args={[groundPlaneBounds.size, groundPlaneBounds.size]} onUpdate={geometry => {
                     const positions = geometry.attributes.position, uv = geometry.attributes.uv
@@ -22422,6 +22681,10 @@ function ThreeDScene({
               }) : null}
 
             {buildingScene}
+            {!renderOptions.roofsOnly && kitchenLayoutPreview && visibleRenderedFloors
+              .filter(({ floor }) => floor.id === kitchenLayoutPreview.floorId)
+              .map(({ floor }) => <KitchenLayoutPreviewMeshes key={floor.id} floor={floor}
+                units={kitchenLayoutPreview.units} castsShadow={renderOptions.shadows} />)}
 
             {!renderOptions.roofsOnly && floorsByElevation.map((upper, index) => {
               const lower = floorsByElevation[index - 1]
@@ -22483,7 +22746,7 @@ function ThreeDScene({
               headHeight={headHeightY} speed={readOnly ? 2.4 : WALK_CAMERA_SPEED}
               transforming={isTransformingModelRef} />
             {readOnly ? <ViewerCameraControls mode={viewerMode}
-              floorElevation={activeFloor?.elevation ?? 0} enabled={!navigationLocked} /> : <WalkCameraControls
+              headHeight={(activeFloor?.elevation ?? 0) + VIEWER_HEAD_HEIGHT} enabled={!navigationLocked} /> : <WalkCameraControls
               deferRightButtonLook={hasContextMenu && !placementModel}
               enabled={!navigationLocked}
               headHeightEnabled={headHeightEnabled}
@@ -22494,6 +22757,9 @@ function ThreeDScene({
               pickTargetsRef={pickTargetsRef}
               selectedModelId={selectedModelId}
             />}
+            {showEditorTouchControls && <ViewerCameraControls mode={headHeightEnabled ? 'walk' : 'fly'}
+              headHeight={headHeightY} enabled={!editorTouchSuspended} touchInput={editorTouchInput}
+              editorTransforming={isTransformingModelRef} walkSpeed={WALK_CAMERA_SPEED} />}
             {postprocessingEnabled ? (<>
               <AmbientOcclusionToggle composer={sceneComposerRef} enabled={renderOptions.ambientOcclusion} opaqueDepthOnly={designMode} />
               <EffectComposer
@@ -22529,6 +22795,9 @@ function ThreeDScene({
         </DesignMaterialContext.Provider>
           </DeferredCanvasContents>
         </Canvas>
+        {showEditorTouchControls && <ViewerTouchControls input={editorTouchInput}
+          resetKey={`${activeFloorId}:${cameraRestoreRevision}:${sceneRevision}:${rendererContextGeneration}`}
+          suspended={editorTouchSuspended} />}
         {!readOnly ? <><div
           ref={engineStatusRef}
           className="viewport-engine-status is-idle"
@@ -22550,7 +22819,7 @@ function ThreeDScene({
             ref={fpsIndicatorRef}
             className="viewport-indicator"
             aria-label="3D frames per second"
-            title={modellingLighting ? 'Last frame rate measured while moving' : undefined}
+            title={modellingLighting || liveLighting ? 'Last frame rate measured while moving' : undefined}
           >
             -- FPS
           </div>
@@ -22571,7 +22840,7 @@ function ThreeDScene({
           >
             0 calls
           </div></>}
-          {!designMode && <div ref={indirectLightingIndicatorRef} className="viewport-indicator" aria-label="Lighting preview progress" />}
+          {(!designMode || pathLighting) && <div ref={indirectLightingIndicatorRef} className="viewport-indicator" aria-label="Lighting preview progress" />}
           {!designMode && lightingRefinement!=='fast'&&refinementRequest>0&&<div className="viewport-indicator" aria-label="Lighting refinement progress"
             style={{maxWidth:260,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>
             {compareProbeLighting?'Showing walkthrough lighting':<LightingRefinementStatus store={refinementStatus} prefix="Refinement: " fallback="waiting" />}
@@ -22591,7 +22860,7 @@ function ThreeDScene({
             0 tris
           </div></>}
         </div> : null}
-        {!readOnly && (!designMode || designSunShadows) ? <LightGimbal
+        {!readOnly && (!designMode || designSunShadows || pathLighting) ? <LightGimbal
           lightDirection={lightDirection}
           previewDirectionRef={sunPreviewDirectionRef}
           onLightDirectionChange={commitSunDirection}

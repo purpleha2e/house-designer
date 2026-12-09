@@ -13,8 +13,8 @@ await b.call('Page.addScriptToEvaluateOnNewDocument',{source:`const f=fetch;wind
 await b.call('Page.navigate',{url:'http://127.0.0.1:5180/tests/browser/editorRegression.html?lightingDiagnostics'});
 await wait('!!window.perfScene?.()');
 await b.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`);
-await wait(`!![...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Load')`);
-await b.evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Load').click()`);
+await wait(`!![...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open from device...')`);
+await b.evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open from device...').click()`);
 await wait(`perfScene().scene.userData.indirectLighting?.probes>300&&!document.querySelector('.viewport-preparing-overlay')&&!perfScene().scene.userData.shaderWarmupPending`);
 await b.evaluate(`(()=>{const s=perfScene(),c=${JSON.stringify(project.threeDView.camera)};document.querySelector('.editor-grid').style.gridTemplateColumns='200px 8px minmax(0,1fr)';s.camera.position.set(c.position.x,c.position.y,c.position.z);s.camera.quaternion.set(c.quaternion.x,c.quaternion.y,c.quaternion.z,c.quaternion.w);s.camera.updateMatrixWorld();s.invalidate()})()`);
 const capture=async(name,code)=>{await b.evaluate(code);await new Promise(r=>setTimeout(r,1200));const p=await b.call('Page.captureScreenshot',{format:'png'});writeFileSync(out+'/'+name+'.png',Buffer.from(p.data,'base64'));console.log(name)};

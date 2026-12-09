@@ -43,8 +43,8 @@ try {
   await browser.call('Page.navigate', { url: `http://127.0.0.1:${process.argv[2] ?? 5188}/tests/browser/editorRegression.html` })
   await wait(`!!window.perfScene?.() && !!document.querySelector('[aria-label="Project menu"]')`)
   await browser.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
-  await wait(`[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Load')`)
-  await browser.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='Load').click()`)
+  await wait(`[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Open from device...')`)
+  await browser.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='Open from device...').click()`)
   await wait(`(()=>{[...document.querySelectorAll('dialog button')].find(button=>/discard changes and open/i.test(button.textContent))?.click();
     const scene=perfScene()?.scene;return !!scene?.getObjectByName('model-transform-${second}')&&scene.userData.progressiveStartup?.phase==='full'})()`)
   await browser.evaluate(`window.planProps=()=>{

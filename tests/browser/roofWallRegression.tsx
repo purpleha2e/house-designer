@@ -14,7 +14,8 @@ import roofTests from '../../roof_tests.json'
 import roofTests1 from '../../roof_tests_1.json'
 import roofTests2 from '../../roof_tests_2.json'
 import roofTests3 from '../../roof_tests_3.json'
-import springfield from '../../springfield_13.json'
+const springfield = new URLSearchParams(location.search).has('springfield')
+  ? await (await fetch('/springfield_13.json')).json() : undefined
 const springfield14 = new URLSearchParams(location.search).has('springfield-14')
   ? await (await fetch('/springfield_14.json')).json() : undefined
 import colin from '../../colin_house_v2.json'

@@ -35,7 +35,7 @@ async function observe(seconds) {
   while (Date.now() < end) { report.samples.push(await b.evaluate(snapshot)); await pause(150) }
 }
 async function load(file) {
-  await click('[aria-label="Project menu"]'); await click('button', 'Load')
+  await click('[aria-label="Project menu"]'); await click('button', 'Open from device...')
   await b.wait('!!window.recoveryFileInput', 3000)
   const input = await b.call('Runtime.evaluate', { expression: 'recoveryFileInput', returnByValue: false })
   await b.evaluate(`window.recoveryFileInput=undefined;sceneEditTrace.mark(${JSON.stringify('load ' + file)})`)
@@ -83,6 +83,7 @@ try {
     await click('.floorplan-stop-adding-walls', 'Stop adding walls'); await click('[aria-label="Wall tools"]'); await shot('seven-walls-initial')
     await observe(4); await shot('seven-walls-preparing')
     await click('[aria-label="Add object"]')
+    await click('.object-rollout-browser')
     report.openings = await b.evaluate(`[...document.querySelectorAll('.model-option')].map(e=>e.textContent)`)
     const windowName = await b.evaluate(`[...document.querySelectorAll('.model-option')].find(e=>/window/i.test(e.textContent)&&!/build/i.test(e.textContent))?.textContent.trim()`)
     if (!windowName) throw Error('No window available through the model selector')

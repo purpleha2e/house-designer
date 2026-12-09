@@ -34,8 +34,8 @@ try {
   const save=async()=>{await evaluate('window.savedWindowProject=null');await menu('Save');await waitFor('!!window.savedWindowProject');return evaluate('window.savedWindowProject')}
   const fixture={activeFloorId:'ground',wallKind:'external',floors:[{id:'ground',name:'Ground',elevation:0,roomHeight:3,slabThickness:.2,rooms:[],walls:[],models:[],roofs:[]}]}
   await evaluate(`window.fixture=${JSON.stringify(fixture)};window.alert=msg=>{window.lastAlert=msg};${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{getFile:async()=>new File([JSON.stringify(window.fixture)],'windows.house.json')}];${projectDownloadFixtureSource}window.projectDownloadFixture=async()=>({createWritable:async()=>({write:async value=>{window.savedWindowProject=JSON.parse(value)},close:async()=>{}})})`)
-  await menu('Load')
-  await aria('Add object')
+  await menu('Open from device...')
+  await menu('Object browser')
   await evaluate(`{const library = document.querySelector('.model-selector-library-row select'); library.value = 'mine'; library.dispatchEvent(new Event('change', { bubbles: true }))}`)
   await click('+ New object');await click('Build a window')
   await waitFor(`!!document.querySelector('.window-builder')`)
@@ -110,9 +110,9 @@ try {
     models:Array.from({length:10},(_,i)=>({id:`window-${f}-${i}`,modelId:i<6?first.id:i<8?other.id:third.id,
       position:{x:2+i*4.5,y:0},rotation:0,scale:1,wallOpeningBottom:.8,wallAttachment:{wallId:`wall-${f}`,offset:2+i*4.5,side:1}}))}))
   await aria('Close model selector')
-  await evaluate(`window.fixture=${JSON.stringify({...project,floors,activeFloorId:'ground'})}`);await menu('Load')
+  await evaluate(`window.fixture=${JSON.stringify({...project,floors,activeFloorId:'ground'})}`);await menu('Open from device...')
   await waitFor(`!!window.roofCreateScene().getObjectByName('model-transform-window-0-0')`)
-  await aria('Add object');await aria('Edit variety Two pane top lights')
+  await menu('Object browser');await aria('Edit variety Two pane top lights')
   assert.ok(await evaluate(`document.querySelector('.window-builder header').textContent.includes('12 placed windows')`))
   await field('Width (mm)',1800);await field('Height (mm)',1500);await field('Frame colour','#374151')
   await click('Save');await waitFor(`!document.querySelector('.window-builder')`)
@@ -158,7 +158,7 @@ try {
     return finish.name==='Window stone ledge' && finish.pbrMetallicRoughness.baseColorTexture!==undefined
   })()`),'exported stone ledge has its own textured material')
   // Round trip through the real project loader retains layouts and all linked instances.
-  await evaluate(`window.fixture=${JSON.stringify(project)}`);await menu('Load')
+  await evaluate(`window.fixture=${JSON.stringify(project)}`);await menu('Open from device...')
   const roundTrip=await save()
   assert.deepEqual(roundTrip.modelDefinitions,project.modelDefinitions)
   assert.equal(roundTrip.floors.flatMap(f=>f.models).length,20)
@@ -167,7 +167,7 @@ try {
   await call('Page.reload',{})
   await waitFor('window.windowReloadMarker!==true')
   await waitFor(`!!document.querySelector('[aria-label="Add object"]')`)
-  await aria('Add object')
+  await menu('Object browser')
   await waitFor(`!!document.querySelector('[aria-label="Edit variety Two pane top lights"]')`)
   await aria('Edit variety Two pane top lights')
   await waitFor(`!!document.querySelector('.window-builder')`)

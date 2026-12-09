@@ -36,7 +36,8 @@ try {
     window.propsFor=name=>{const root=document.getElementById('root');
       const fiber=root[Object.keys(root).find(k=>k.startsWith('__reactContainer$'))].stateNode.current;
       let found;const walk=f=>{if(!f)return;if((f.type?.name??f.type?.type?.name)===name)found=f.memoizedProps;walk(f.child);walk(f.sibling)};walk(fiber);if(!found)walk(window.lightFiber?.());return found};
-    window.lightState=()=>propsFor('FloorplanCanvas').floors.flatMap(f=>f.models).map(m=>({id:m.id,enabled:m.lightEnabled!==false}));
+    window.projectLamps=floors=>floors.flatMap(f=>f.models).filter(m=>m.modelId==='point-light'||m.modelId==='spotlight').map(m=>({id:m.id,enabled:m.lightEnabled!==false}));
+    window.lightState=()=>projectLamps(propsFor('FloorplanCanvas').floors);
   })()`)
   const state=()=>browser.evaluate('lightState()')
   const check=async(label,enabled,total)=>{
@@ -74,10 +75,10 @@ try {
     await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent===${JSON.stringify(label)}).click()`)
   }
   await menu('Save to device');await browser.wait('!!window.savedProject')
-  assert.deepEqual(await browser.evaluate(`savedProject.floors.flatMap(f=>f.models).map(m=>({id:m.id,enabled:m.lightEnabled!==false}))`),pasted)
+  assert.deepEqual(await browser.evaluate(`projectLamps(savedProject.floors)`),pasted)
   await browser.evaluate(`propsFor('FloorplanCanvas').onUpdateModel('lamp-0-1',{lightEnabled:false})`)
   await check('A later edit changes only one switch',25,28)
-  await menu('Load')
+  await menu('Open from device...')
   assert.deepEqual(await check('File loading preserves saved switches exactly',26,28),pasted)
   await browser.wait(`propsFor('IndirectLighting')?.localLights?.length===28 && propsFor('IndirectLighting').localLights.filter(l=>l.power>0).length===26`)
   const pool=await browser.evaluate(`({limit:propsFor('FixedLocalLightPool').maxLights,selected:propsFor('FixedLocalLightPool').localLightIds.size})`)

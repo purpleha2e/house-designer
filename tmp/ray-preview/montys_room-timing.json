@@ -1,0 +1,22 @@
+{
+  "project": "montys_room.json",
+  "firstSampleMs": 5349,
+  "finishedMs": 9382,
+  "switchFirstSampleMs": 582,
+  "switchToFinishedMs": 2567,
+  "stage": "complete",
+  "builds": 1,
+  "transformUpdates": 0,
+  "lightUpdates": 0,
+  "samples": 12,
+  "error": "",
+  "presented": true,
+  "adapter": "amd rdna-1",
+  "completedFrames": 1,
+  "buildMs": 1139,
+  "meshes": 47,
+  "triangles": 59318,
+  "targetSamples": 12,
+  "firstFrameMs": 4196,
+  "renderMs": 3283
+}

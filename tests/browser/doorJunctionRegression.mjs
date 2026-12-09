@@ -28,8 +28,8 @@ async function loadFixture() {
     function find(fiber){if(!fiber)return; if(fiber.type?.name==='FloorplanCanvas')return fiber.memoizedProps;return find(fiber.child)??find(fiber.sibling)}
     return find(root[key].stateNode.current)
   };document.querySelector('[aria-label="Project menu"]').click()`)
-  await browser.wait(`[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Load')`, 10000)
-  await browser.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='Load').click()`)
+  await browser.wait(`[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Open from device...')`, 10000)
+  await browser.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='Open from device...').click()`)
   await browser.wait(`(()=>{[...document.querySelectorAll('dialog button')].find(button=>/discard changes and open/i.test(button.textContent))?.click();
     return ${model}?.wallAttachment?.wallId==='host'})()`, 30000)
 }

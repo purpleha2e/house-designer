@@ -1,5 +1,6 @@
 import type { Dispatch, InputHTMLAttributes, SetStateAction } from 'react'
 import { openingObjectTypes } from '../models/modelUpload'
+import { modelPlacementOptions } from '../models/objectCatalogue'
 import { CatalogueSelect } from './CatalogueSelect'
 
 const objectTypes = [
@@ -41,9 +42,7 @@ export function ModelUploadFields({ metadata, setMetadata, brands, personal }: {
       </label>
       {!metadata.modelBehavior && <label>Placement
         <select name="placement" value={metadata.placement || 'floor'} onChange={event => setField('placement', event.target.value)}>
-          <option value="floor">On floor</option>
-          <option value="wall-mounted">Wall-mounted</option>
-          <option value="ceiling-mounted">Ceiling-mounted</option>
+          {Object.entries(modelPlacementOptions).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </label>}
       {opening && textField('openingWidth', 'Opening width metres', { inputMode: 'decimal', placeholder: 'Uses model width' })}

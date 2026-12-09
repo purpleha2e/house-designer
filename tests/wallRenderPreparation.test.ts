@@ -55,3 +55,35 @@ test('worker wall preparation preserves vertices and batches equivalent side/cap
   assert.equal(painted.materialSource.fragmentId,side.faceId)
   assert.equal(resolveWallEngineFinish({source:painted.materialSource,surfaceAssignments:[assignment,fragment],wallsById:new Map([['wall',wall]])}).assignment?.materialId,'brick')
 })
+
+test('window returns keep their own wall-side finish when the opposite side is painted', () => {
+  const wall: Wall = { id: 'window-wall', kind: 'external', start: { x: 0, y: 0 }, end: { x: 4, y: 0 },
+    height: 2.7, thickness: .3, openings: [{ id: 'window', modelId: 'window', center: 2, width: 1.2, bottom: .8, height: 1.2 }] }
+  const wallsById = new Map([[wall.id, wall]])
+
+  for (const exterior of [-1, 1] as const) {
+    const interior = exterior === 1 ? -1 : 1
+    const faces = buildWallBodyPerimeterMeshFaces([wall], { exteriorWallSidesByWallId: new Map([[wall.id, exterior]]) })
+    const brick: SurfaceMaterialAssignment = {
+      id: 'outside', materialId: 'brick', target: { type: 'wall-face', wallId: wall.id, side: exterior },
+    }
+    const paint: SurfaceMaterialAssignment = {
+      id: 'inside', materialId: 'paint', target: { type: 'wall-face', wallId: wall.id, side: interior },
+    }
+    const verify = (surfaceAssignments: SurfaceMaterialAssignment[], insideMaterial?: string) => {
+      const { payload } = prepareWallRendering({ kind: 'render', faces, walls: [wall], surfaceAssignments,
+        floorId: 'ground', elevation: 0 })
+      for (const edge of ['left', 'right', 'top', 'bottom']) {
+        for (const [side, expected] of [[exterior, 'brick'], [interior, insideMaterial]] as const) {
+          const group = payload.groups.find(candidate => candidate.faceIds.includes(`${wall.id}:opening:window:${edge}:${side}`))
+          assert.ok(group, `missing ${edge} return on side ${side}`)
+          const source = payload.materialSlots[group.materialIndex].source
+          const finish = resolveWallEngineFinish({ source, surfaceAssignments, wallsById })
+          assert.equal(finish.assignment?.materialId, expected, `${edge} return on side ${side}`)
+        }
+      }
+    }
+    verify([brick])
+    verify([brick, paint], 'paint')
+  }
+})

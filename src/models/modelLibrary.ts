@@ -85,7 +85,7 @@ export type ModelDefinition = {
   materialRegions?: ModelMaterialRegion[]
   openingCenterOffset?: number
   openingWidth?: number
-  placement?: 'floor' | 'wall-mounted' | 'ceiling-mounted'
+  placement?: 'floor' | 'wall-mounted' | 'ceiling-mounted' | 'any-surface'
   previewUrl?: string
   normalizeToDimensions?: boolean
   /** Fixed frame node used to resize open doors without flattening their leaf. */

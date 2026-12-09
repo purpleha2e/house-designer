@@ -5,6 +5,7 @@ import { Html, OrbitControls, useGLTF } from '@react-three/drei'
 import { ACESFilmicToneMapping, Box3, InstancedMesh, Mesh, Sphere, Vector3, type Group, type Material } from 'three'
 import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { getDoorMaterialIds } from '../doorDesign'
+import { getKitchenUnitMaterialIds } from '../kitchenUnitDesign'
 import { getModelAssetUrl, isBundledWindow, type ModelDefinition } from '../models/modelLibrary'
 import { CatalogueWindowSills } from './CatalogueWindowSills'
 import { CatalogueWindowGlazing } from './CatalogueWindowGlazing'
@@ -52,7 +53,7 @@ class PreviewBoundary extends Component<{ children: ReactNode; fallback: ReactNo
 function FitPreview({ children, onThumbnail, onGeometry }: {
   children: ReactNode
   onThumbnail?: (image: string) => void
-  onGeometry: (geometry: ObjectPreviewGeometry | null) => void
+  onGeometry?: (geometry: ObjectPreviewGeometry | null) => void
 }) {
   const group = useRef<Group>(null!)
   const captured = useRef(false)
@@ -65,7 +66,7 @@ function FitPreview({ children, onThumbnail, onGeometry }: {
     model.scale.setScalar(1)
     model.updateWorldMatrix(true, true)
     const bounds = new Box3().setFromObject(model)
-    if (!reported.current) {
+    if (onGeometry && !reported.current) {
       reported.current = true
       onGeometry(readPreviewGeometry(model, bounds))
     }
@@ -93,7 +94,7 @@ function FitPreview({ children, onThumbnail, onGeometry }: {
   return <group ref={group}>{children}</group>
 }
 
-function ImportedPreview({ url, windowSills, onGeometry }: { url: string; windowSills: boolean; onGeometry: (geometry: ObjectPreviewGeometry | null) => void }) {
+function ImportedPreview({ url, windowSills, onGeometry }: { url: string; windowSills: boolean; onGeometry?: (geometry: ObjectPreviewGeometry | null) => void }) {
   const { gl, invalidate } = useThree()
   const { map, intensity } = useContext(PbrEnvironmentContext)
   const { scene } = useGLTF(url, true, true, loader => loader.setKTX2Loader(getSharedSurfaceKtx2Loader(gl) as never))
@@ -132,7 +133,7 @@ function BuiltObjectPreview({ model }: { model: ModelDefinition }) {
   </DoorMesh>
   if (kitchenUnitDesign) return <KitchenUnitMesh design={kitchenUnitDesign}>
     {root => <ParametricModelMaterials root={root} regions={model.materialRegions}
-      materials={kitchenUnitDesign.worktopMaterialId ? { hd_worktop: kitchenUnitDesign.worktopMaterialId } : undefined} />}
+      materials={getKitchenUnitMaterialIds(kitchenUnitDesign)} />}
   </KitchenUnitMesh>
   if (pictureFrameDesign) return <PictureFrameMesh design={pictureFrameDesign} />
   if (stairDesign) return <StairContent design={stairDesign} />
@@ -147,9 +148,9 @@ function BuiltObjectPreview({ model }: { model: ModelDefinition }) {
 
 function UnavailablePreview({ model, onGeometry }: {
   model: ModelDefinition
-  onGeometry: (geometry: ObjectPreviewGeometry | null) => void
+  onGeometry?: (geometry: ObjectPreviewGeometry | null) => void
 }) {
-  useEffect(() => { onGeometry(null) }, [onGeometry])
+  useEffect(() => { onGeometry?.(null) }, [onGeometry])
   return model.previewUrl ? <img src={model.previewUrl} alt={model.name} /> : <p>3D preview unavailable.</p>
 }
 
@@ -157,7 +158,7 @@ export function ObjectPreview({ model, modelAssetVersion, onThumbnail, onGeometr
   model: ModelDefinition
   modelAssetVersion: number
   onThumbnail?: (image: string) => void
-  onGeometry: (geometry: ObjectPreviewGeometry | null) => void
+  onGeometry?: (geometry: ObjectPreviewGeometry | null) => void
 }) {
   const url = model.sourceUrl && getModelAssetUrl(model.sourceUrl, modelAssetVersion)
   const fallback = <UnavailablePreview model={model} onGeometry={onGeometry} />

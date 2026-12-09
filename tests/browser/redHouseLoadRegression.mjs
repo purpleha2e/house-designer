@@ -29,7 +29,7 @@ try {
   })()`)
   report.before=await browser.evaluate('snapshot()')
   await browser.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
-  await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Load').click()`)
+  await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Open from device...').click()`)
   const {root}=await browser.call('DOM.getDocument')
   const {nodeId}=await browser.call('DOM.querySelector',{nodeId:root.nodeId,selector:'input[type=file]'})
   await browser.call('DOM.setFileInputFiles',{nodeId,files:[resolve('red_house_5.json')]})

@@ -13,4 +13,8 @@ test('the published viewer and explicit developer diagnostics keep their existin
   assert.equal(initialViewportLightingModel(false, true, undefined), 'existing')
   assert.equal(initialViewportLightingModel(false, false, new URLSearchParams('giBackend=lumen')), 'existing')
   assert.equal(initialViewportLightingModel(false, false, new URLSearchParams('lightingModel=modelling')), 'modelling')
+  assert.equal(initialViewportLightingModel(false, false, new URLSearchParams('lightingModel=vxgi')), 'vxgi')
+  assert.equal(initialViewportLightingModel(false, false, new URLSearchParams('lightingModel=path')), 'path')
+  assert.equal(initialViewportLightingModel(false, false, new URLSearchParams('lightingModel=live')), 'live')
+  assert.equal(initialViewportLightingModel(true, false, new URLSearchParams('lightingModel=vxgi')), 'existing')
 })

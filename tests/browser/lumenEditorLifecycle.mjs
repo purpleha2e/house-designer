@@ -158,8 +158,8 @@ async function benchmark(){
    return [{getFile:async()=>new File([JSON.stringify(s)],name+'.json')}]
  };const {watchEditorLoad}=await import('/tests/browser/lumenLifecycle.js');window.stopLifecycle=watchEditorLoad(pose)},{pose,name,designBaseline})
  await b.evaluate("document.querySelector('[aria-label=\"Project menu\"]').click()")
- await b.wait("[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Load')")
- await b.evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='Load').click()")
+ await b.wait("[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Open from device...')")
+ await b.evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='Open from device...').click()")
  console.log('Project load requested')
  await b.wait("(()=>{const discard=[...document.querySelectorAll('dialog button')].find(e=>/discard changes and open/i.test(e.textContent));discard?.click();return Math.abs(perfScene()?.camera?.position.z-"+pose.position[2]+")<.1})()",180000)
  console.log('Matched camera loaded')

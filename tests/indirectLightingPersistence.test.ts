@@ -157,6 +157,10 @@ test('saved GI rejects design, asset and lighting changes while remaining portab
   const project = { floors: [{ id: 'ground', name: 'Ground', elevation: 0, roomHeight: 3, walls: [], roofs: [], models: [], rooms: [], slabThickness: .2 } as FloorLevel], sunPosition: { azimuth: 1, elevation: .8 } }
   const key = indirectProjectKey(project)
   assert.equal(key, indirectProjectKey({ ...project, floors: project.floors.map(f => ({ ...f, name: 'Renamed' })) }))
+  const room = { id: 'room', signature: 'room-signature', name: 'Living room' }
+  const withRoom = { ...project, floors: [{ ...project.floors[0], rooms: [room] }] }
+  const movedLabel = { ...project, floors: [{ ...project.floors[0], rooms: [{ ...room, labelPosition: { x: 1, y: 2 } }] }] }
+  assert.equal(indirectProjectKey(withRoom), indirectProjectKey(movedLabel), 'Moving a plan label keeps the existing light bake')
   assert.notEqual(key, indirectProjectKey({ ...project, sunPosition: { azimuth: 2, elevation: .8 } }))
   assert.notEqual(key, indirectProjectKey({ ...project, floors: project.floors.map(f => ({ ...f, elevation: 1 })) }))
   const cache = { version: INDIRECT_CACHE_VERSION, captureVisibilityVersion: INDIRECT_CAPTURE_VISIBILITY_VERSION, projectKey: key, assetKey: 'assets', settings } as Parameters<typeof savedIndirectLightingMatches>[0]

@@ -44,7 +44,7 @@ try {
     await b.wait(`!![...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()===${JSON.stringify(label)})`)
     await b.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()===${JSON.stringify(label)}).click()`)
   }
-  await menu('Load')
+  await menu('Open from device...')
   await b.wait(`hdProps(p=>p?.onSelectModel&&p.onAddWall)?.floors[0]?.id==='hd-floor'`)
   await b.wait(`!!hdColour('bed-a','hd_frame')&&!!hdColour('bed-b','hd_frame')&&!hdState().scene.userData.shaderWarmupPending`,30000)
   console.log('Loaded both tagged models')
@@ -68,7 +68,7 @@ try {
   await b.evaluate('window.hdProject=hdSaved')
   await menu('New');await b.wait(`hdProps(p=>p?.onAddWall)?.floors[0]?.id!=='hd-floor'`)
   console.log('Created a new house')
-  await menu('Load');await b.wait(`hdProps(p=>p?.onAddWall)?.floors[0]?.id==='hd-floor'`)
+  await menu('Open from device...');await b.wait(`hdProps(p=>p?.onAddWall)?.floors[0]?.id==='hd-floor'`)
   await b.wait(`hdColour('bed-a','hd_frame')==='b42d35'&&!hdState().scene.userData.shaderWarmupPending`,90000)
   await b.evaluate(`hdProps(p=>p?.onSelectModel&&p.onAddWall).onSelectModel('bed-a')`)
   await b.wait(`!!document.querySelector('[aria-label="Frame material"]')`)

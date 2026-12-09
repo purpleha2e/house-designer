@@ -58,6 +58,10 @@ export function registerShaderFadeSource(material: Material, source: Material) {
   fadeSources.set(material, source)
 }
 
+export function authoredViewportMaterial(material: Material) {
+  return fadeSources.get(material) ?? material
+}
+
 /** Bounds and transform handles mark their parent, not every child mesh. */
 export function isSelectionDecorationRoot(object: Object3D) {
   return !!(object.userData.selectionDecoration || roofSurfaceHighlightRoles.has(object.userData.houseDesignerRole) ||

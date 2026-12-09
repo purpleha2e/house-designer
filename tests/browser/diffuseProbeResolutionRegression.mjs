@@ -99,7 +99,7 @@ try {
   await projectAction('Save')
   const saved = JSON.parse(await evaluate('window.savedProjectText'))
   assert.equal(saved.indirectLighting.settings.diffuseProbeResolution, 4)
-  await projectAction('Load')
+  await projectAction('Open from device...')
   await wait(`window.probeScene()?.userData.indirectLighting?.source==='saved'&&window.probeScene().userData.indirectLighting.state==='ready'`, 'saved 4x4 restored')
   await viewMenu(); await quality(1)
   await wait(`window.probeScene()?.userData.indirectLighting?.source==='baked'&&!window.probeScene().userData.getBakedIndirectLighting?.()`, 'quality change invalidates cached lighting')

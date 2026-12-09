@@ -1,8 +1,8 @@
 /** The editor starts in Design on each visit. A preview is a session action. */
-export type ViewportLightingModel = 'design' | 'existing' | 'modelling'
+export type ViewportLightingModel = 'design' | 'existing' | 'modelling' | 'vxgi' | 'path' | 'live'
 
 export function normalizeViewportLightingModel(value: unknown): ViewportLightingModel {
-  return value === 'existing' || value === 'modelling' ? value : 'design'
+  return value === 'existing' || value === 'modelling' || value === 'vxgi' || value === 'path' || value === 'live' ? value : 'design'
 }
 
 export function initialViewportLightingModel(readOnly: boolean, basicDiagnostic: boolean, developer: URLSearchParams | undefined): ViewportLightingModel {

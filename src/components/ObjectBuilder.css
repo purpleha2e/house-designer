@@ -90,13 +90,20 @@
 .door-panel-divider-vertical { inset-block: 0; width: 1px; }
 .door-panel-divider-horizontal { inset-inline: 0; height: 1px; }
 .door-panel-fields { display: grid; gap: 8px; }
-.door-builder-preview { align-self: start; position: sticky; top: 0; height: min(680px, calc(100dvh - 170px)); }
-.door-builder-preview .object-builder-viewport { min-height: 280px; }
+.door-builder-preview, .kitchen-builder-preview {
+  align-self: start;
+  position: sticky;
+  top: 0;
+  height: min(680px, calc(100dvh - 170px));
+}
+.door-builder-preview .object-builder-viewport,
+.kitchen-builder-preview .object-builder-viewport { min-height: 280px; }
 .door-preview-controls { padding: 8px 12px; flex-wrap: wrap; }
 .door-preview-controls p { padding: 0; }
 @media (max-width: 660px) {
   .object-builder-body { grid-template-columns: 1fr; }
   .object-builder-preview { grid-template-rows: 230px auto; }
-  .door-builder-preview { position: static; height: auto; }
-  .door-builder-preview .object-builder-viewport { min-height: 0; }
+  .door-builder-preview, .kitchen-builder-preview { position: static; height: auto; }
+  .door-builder-preview .object-builder-viewport,
+  .kitchen-builder-preview .object-builder-viewport { min-height: 0; }
 }

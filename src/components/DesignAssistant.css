@@ -27,6 +27,7 @@
 }
 
 .design-assistant :is(h2, p, dl, dd) { margin: 0; }
+.design-assistant[hidden] { display: none; }
 .design-assistant-header h2 { font-size: 15px; font-weight: 650; }
 .design-assistant-header p { color: #c9d7e9; font-size: 11px; }
 .design-assistant-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; }
@@ -81,6 +82,19 @@
 .design-assistant button.design-assistant-primary:enabled:hover { background: #184678; }
 
 .design-assistant-import-action { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 10px 0; }
+.kitchen-layout-form > label { display: grid; gap: 3px; font-weight: 600; }
+.kitchen-layout-form select {
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid #afbed0;
+  border-radius: 4px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+}
+.kitchen-area-choice { display: grid; gap: 5px; justify-items: start; padding: 8px; background: #eaf2f9; border-radius: 6px; }
+.design-assistant .kitchen-layout-notice { margin: 0 10px 9px; color: #684613; }
+.kitchen-review-image { display: block; width: 100%; height: auto; margin: 8px 0; border-radius: 6px; }
 .design-assistant.floor-plan-import { width: min(370px, calc(100% - 56px)); }
 .design-assistant.floor-plan-import-setup { width: min(650px, calc(100% - 56px)); }
 .design-assistant.floor-plan-import-calibrating {

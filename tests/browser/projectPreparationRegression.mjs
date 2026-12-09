@@ -46,8 +46,8 @@ try {
       preparationTrace.push({ms:performance.now()-loadStarted,covered:!!o,revision:o?.dataset.projectRevision,warming:d.shaderWarmupPending,preparation:d.viewportPreparation?.message})},100);
     document.querySelector('[aria-label="Project menu"]').click();
   })()`)
-  await wait(`!![...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Load')`)
-  await b.evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Load').click()`)
+  await wait(`!![...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open from device...')`)
+  await b.evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open from device...').click()`)
   await wait(`!!document.querySelector('.viewport-preparing-overlay')`)
   const cover = await b.evaluate(`(()=>{const e=document.querySelector('.viewport-preparing-overlay');return {revision:e.dataset.projectRevision,text:e.textContent,filter:getComputedStyle(e).backdropFilter}})()`)
   assert.equal(cover.text, 'Preparing 3D scene...')

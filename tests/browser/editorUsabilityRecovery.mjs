@@ -29,7 +29,7 @@ try {
   await b.call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/browser/editorRegression.html?lightingProfile=1` })
   await b.wait(`!!document.querySelector('[aria-label="Project menu"]')`, 60000)
   await b.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
-  await b.evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Load').click()`)
+  await b.evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open from device...').click()`)
   await b.wait('!!window.recoveryFileInput', 5000)
   await b.evaluate(`window.recoveryLoadAt=performance.now();sceneEditTrace.mark('load Colin')`)
   const input = await b.call('Runtime.evaluate', { expression: 'recoveryFileInput', returnByValue: false })

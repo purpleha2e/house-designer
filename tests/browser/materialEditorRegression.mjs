@@ -1,12 +1,13 @@
 import { projectDownloadFixtureSource } from './projectDownloadFixture.mjs'
 import { projectFileInputFixtureSource } from './projectFileInputFixture.mjs'
-// Run Vite on port 5180, then node tests/browser/materialEditorRegression.mjs.
+// With Vite running: node tests/browser/materialEditorRegression.mjs [port]
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
 import { createBrowserTestProfile, spawnBrowserTest } from './browserTestProcess.mjs'
 
 const cache = resolve('node_modules/.cache')
+const origin = `http://127.0.0.1:${process.argv[2] ?? 5180}`
 await mkdir(cache, { recursive: true })
 const downloads = await mkdtemp(join(cache, 'material-download-test-'))
 const child = spawnBrowserTest('C:/Program Files/Google/Chrome/Application/chrome.exe', [
@@ -68,7 +69,7 @@ try {
   await call('Page.enable'); await call('Runtime.enable'); await call('Network.enable')
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads })
   await call('Page.addScriptToEvaluateOnNewDocument', { source: 'window.showSaveFilePicker=undefined;' })
-  await call('Page.navigate', { url: 'http://127.0.0.1:5180/tests/browser/materialEditor.html' })
+  await call('Page.navigate', { url: origin + '/tests/browser/materialEditor.html' })
   await wait(`!!window.materialPreviewState?.()?.scene`, 'material preview ready')
   assert.equal(await evaluate(`document.querySelector('input[aria-label="Height map"],input[aria-label="Height amount (m)"]') !== null`), false)
   console.log('Preview ready; checking controls and worker image preparation.')
@@ -191,7 +192,7 @@ try {
   assert.notEqual(resized.pbr.textureSourceHashes.metalnessTextureUrl, saved.pbr.textureSourceHashes.metalnessTextureUrl)
   assert.equal(resized.pbr.baseColorTextureUrl, saved.pbr.baseColorTextureUrl)
   assert.deepEqual(await evaluate('window.materialEditorHouse.materialDefinitions'), [resized])
-  await call('Storage.clearDataForOrigin', { origin: 'http://127.0.0.1:5180', storageTypes: 'indexeddb' })
+  await call('Storage.clearDataForOrigin', { origin, storageTypes: 'indexeddb' })
   await call('Page.reload')
   await pause(500)
   await wait(`!!window.materialPreviewState?.()?.scene&&document.querySelector('.material-library-list')&&!document.querySelector('.material-library-list button[data-material-id]')`, 'browser library cleared')
@@ -276,7 +277,7 @@ try {
   await writeFile(join(cache, 'material-editor-mobile.png'), Buffer.from((await call('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
   assert.equal(requests.some(url => url.includes('/api/portal')), false, 'material editing needs no asset portal or login')
   await call('Emulation.clearDeviceMetricsOverride')
-  await call('Page.navigate', { url: 'http://127.0.0.1:5180/tests/browser/materialEditor.html?catalogue' })
+  await call('Page.navigate', { url: origin + '/tests/browser/materialEditor.html?catalogue' })
   await wait(`!!document.querySelector('[aria-label="Folder: Catalogue"]')`, 'unified material browser ready')
   await newMaterialIn('Catalogue')
   await wait(`document.querySelector('.material-save')?.textContent === 'Publish to catalogue'`, 'public material editor ready')
@@ -354,6 +355,11 @@ try {
           window.createdCatalogueFolder = change.path;
           return Promise.resolve(Response.json({ materialCatalogue }));
         }
+        if (change.action === 'delete-folder') {
+          materialCatalogue.folders = materialCatalogue.folders.filter(folder => folder !== change.path);
+          window.lastCatalogueChange = change;
+          return Promise.resolve(Response.json({ materialCatalogue }));
+        }
         const entry = materialCatalogue.entries[change.id] ??= {};
         if (change.action === 'move-material') entry.folder = change.folder;
         else if (change.action === 'set-removed') entry.removed = change.removed;
@@ -371,7 +377,7 @@ try {
       }
       return originalFetch(input, options);
     };` })
-  await call('Page.navigate', { url: process.env.MATERIAL_EDITOR_APP_URL ?? 'http://127.0.0.1:5180/' })
+  await call('Page.navigate', { url: process.env.MATERIAL_EDITOR_APP_URL ?? origin + '/' })
   const projectMenu = 'button[aria-label="Project menu"]'
   const materialRow = `button[data-material-id="${bundled.id}"]`
   await wait(`!!document.querySelector('${projectMenu}')`, 'designer ready')
@@ -400,6 +406,7 @@ try {
   await evaluate(`document.querySelector('[data-catalogue-folder="Test finishes"]').dispatchEvent(new DragEvent('drop', {dataTransfer:rowTransfer,bubbles:true}))`)
   await wait(`!!document.querySelector('[data-catalogue-folder="Test finishes"]')?.parentElement.querySelector('${materialRow}')`, 'admin drag saves the new public folder')
   await evaluate(`(${rowAction('Remove')}).click()`)
+  await wait(`document.querySelector('dialog.editor-dialog[open] h2')?.textContent === ${JSON.stringify(`Remove ${bundled.productName}?`)}`, 'material removal confirmation')
   await click('Cancel')
   assert.equal(await evaluate('window.lastCatalogueChange.action'), 'move-material')
   await evaluate(`(${rowAction('Remove')}).click()`)
@@ -474,6 +481,16 @@ try {
   assert.equal(await evaluate(`document.querySelector('.material-folder-create input').value`), 'Ground')
   await click('Create folder')
   await wait(`window.createdCatalogueFolder === 'Ground'`, 'catalogue folder created with the renewed session')
+  await setInput('input[aria-label="Search materials"]', '')
+  await wait(`!!document.querySelector('button[aria-label="Folder: Catalogue/Ground"]')`, 'new folder is selectable')
+  await evaluate(`document.querySelector('button[aria-label="Folder: Catalogue/Ground"]').click()`)
+  await click('Delete folder')
+  await wait(`document.querySelector('dialog.editor-dialog[open] h2')?.textContent === 'Delete Ground?'`, 'folder deletion confirmation')
+  await click('Cancel')
+  assert.ok(await evaluate(`!!document.querySelector('button[aria-label="Folder: Catalogue/Ground"]')`))
+  await click('Delete folder')
+  await evaluate(`document.querySelector('dialog.editor-dialog[open] button[type="submit"]').click()`)
+  await wait(`window.lastCatalogueChange?.action === 'delete-folder' && !document.querySelector('button[aria-label="Folder: Catalogue/Ground"]')`, 'confirmed deletion removes the empty folder')
   await click('Back to designer')
   await evaluate(`window.portalRestarted=true; document.querySelector('${projectMenu}').click()`)
   await click('Catalogue account')
@@ -494,7 +511,7 @@ try {
     await wait(`!!document.querySelector('button[aria-label="Project menu"]')`, 'production designer ready')
     await evaluate(`${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{getFile:async()=>new File([${JSON.stringify(JSON.stringify(project))}],'material-house.json',{type:'application/json'})}];${projectDownloadFixtureSource}window.projectDownloadFixture=async()=>({createWritable:async()=>({write:async text=>{window.savedHouseText=text},close:async()=>{}})});window.confirm=()=>true`)
     await evaluate(`document.querySelector('button[aria-label="Project menu"]').click()`)
-    await click('Load')
+    await click('Open from device...')
     await wait(`document.title.includes('material-house')||!!document.querySelector('.project-menu-dropdown')===false`, 'portable house load submitted')
     await pause(700)
     await evaluate(`document.querySelector('button[aria-label="Project menu"]').click()`)
@@ -522,7 +539,7 @@ try {
     alternate.materialDefinitions[0].pbr.roughness = .2
     await evaluate(`window.savedHouseText='';${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{getFile:async()=>new File([${JSON.stringify(JSON.stringify(alternate))}],'alternate-house.json',{type:'application/json'})}]`)
     await evaluate(`document.querySelector('button[aria-label="Project menu"]').click()`)
-    await click('Load'); await pause(700)
+    await click('Open from device...'); await pause(700)
     await evaluate(`document.querySelector('button[aria-label="Project menu"]').click()`)
     await click('Download copy'); await wait(`!!window.savedHouseText`, 'alternate revision saved')
     assert.equal(JSON.parse(await evaluate('window.savedHouseText')).materialDefinitions[0].pbr.roughness, .2)

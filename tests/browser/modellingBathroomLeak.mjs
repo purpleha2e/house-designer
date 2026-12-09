@@ -22,8 +22,8 @@ try {
   await browser.call('Page.navigate', { url: `http://127.0.0.1:${process.argv[2] ?? 5188}/tests/browser/editorRegression.html?lightingModel=modelling` })
   await browser.wait('!!window.perfScene?.()')
   await browser.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
-  await browser.wait(`[...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Load')`)
-  await browser.evaluate(`[...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Load').click()`)
+  await browser.wait(`[...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Open from device...')`)
+  await browser.evaluate(`[...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Open from device...').click()`)
   await browser.wait(ready, 300000)
   const setup = await browser.evaluate(`(async () => {
     const state = perfScene(), { getEditorFiber } = await import('/tests/browser/rendererTestModules.ts');

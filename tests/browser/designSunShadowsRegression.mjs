@@ -32,6 +32,20 @@ const ceilingProject = {
     })),
   }],
 }
+const grazingProject = {
+  ...ceilingProject,
+  sunPosition: { azimuth: -.33, elevation: .25 },
+  floors: [{
+    ...ceilingProject.floors[0],
+    walls: [
+      ...[{ x: -2, y: 0 }, { x: 2, y: 0 }, { x: 2, y: 3 }, { x: -2, y: 3 }].map((start, index, corners) => ({
+        id: `grazing-wall-${index}`, start, end: corners[(index + 1) % corners.length],
+        thickness: .25, height: 2.8, kind: 'external',
+      })),
+      { id: 'shadow-caster', start: { x: 3, y: -2 }, end: { x: 3, y: -.4 }, thickness: .25, height: 3.2, kind: 'external' },
+    ],
+  }],
+}
 const toggle = 'document.querySelector(\'[aria-label="Sunlight shadows"]\')'
 const sunDial = 'document.querySelector(\'[aria-label="Move light source"]\')'
 const sunLight = "perfScene().scene.getObjectsByProperty('isDirectionalLight', true).find(light => light.userData.houseDesignerRole === 'sun-light')"
@@ -41,7 +55,7 @@ const selectProject = (fixture, name) => `window.projectFileFixture = async () =
   new File([${JSON.stringify(JSON.stringify(fixture))}], ${JSON.stringify(name + '.house.json')}) }]`
 async function loadProject(name) {
   await evaluate("document.querySelector('[aria-label=\"Project menu\"]').click()")
-  await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Load').click()")
+  await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Open from device...').click()")
   await wait(`(() => {
     [...document.querySelectorAll('dialog button')].find(button => /discard changes and open/i.test(button.textContent))?.click()
     return document.body.textContent.includes(${JSON.stringify(name + ' / Ground')}) &&
@@ -188,9 +202,21 @@ try {
   const ceilingWithShadows = await sampleBrightness(9, 2.799, 6.25)
   assert.ok(ceilingWithShadows > 150 && Math.abs(ceilingWithShadows - ceilingInDesign) <= 5,
     `Turning on sun shadows should preserve ceiling brightness (${ceilingInDesign} → ${ceilingWithShadows}).`)
+
+  await evaluate(selectProject(grazingProject, 'design-grazing-sun'))
+  await loadProject('design-grazing-sun')
+  await setCamera([.3, 3.6, -6], [.4, 1.55, 0])
+  await evaluate(`if (${toggle}.getAttribute('aria-pressed') === 'false') ${toggle}.click()`)
+  await wait(`(${sunLight})?.shadow.map && !perfScene().scene.userData.shaderWarmupPending`, 30000)
+  const grazingShadow = await sampleBrightness(.4, 1.45, -.125)
+  // Keep the same material, sun angle and sky fill while removing the occluder's shadow.
+  await evaluate(`(${sunLight}).shadow.intensity = 0; perfScene().invalidate()`)
+  const grazingSun = await sampleBrightness(.4, 1.45, -.125)
+  assert.ok(grazingSun - grazingShadow > 5,
+    `A shadow must darken the same exterior patch under oblique sun (${grazingSun} in sun, ${grazingShadow} in shadow).`)
   assert.deepEqual(browser.errors, [])
-  console.log({ ceilingInDesign, ceilingWithShadows })
-  console.log('Sunlight shadows follow the dial and folding doors, and the ceiling keeps its brightness.')
+  console.log({ ceilingInDesign, ceilingWithShadows, grazingSun, grazingShadow })
+  console.log('Sunlight shadows follow the dial and folding doors, preserve ceiling brightness and darken exterior walls at oblique angles.')
 } finally {
   browser.close()
 }

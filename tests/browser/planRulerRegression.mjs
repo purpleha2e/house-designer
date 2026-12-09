@@ -19,7 +19,7 @@ try {
   await b.call('Page.navigate',{url:`http://localhost:${process.argv[2]??4173}/`})
   await b.wait(`!!document.querySelector('[aria-label="Project menu"]')`,30000)
   await b.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
-  await b.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()==='Load').click()`)
+  await b.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()==='Open from device...').click()`)
   await b.wait(`document.body.innerText.includes('Ruler test')&&!!rulerStage()`,30000)
   await b.evaluate(`document.querySelector('[aria-label="Ruler"]').click()`)
   await b.wait(`!!rulerStage().findOne('.ruler-input')`)

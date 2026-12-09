@@ -17,6 +17,7 @@ import {
   getWallMountedObjectPlacementAlongRay,
   getModelOpenings,
   getModelPositionInView,
+  getPlanSurfacePlacementHeight,
   isWallMountedDecoration,
   normalizeFloor,
   resolveWallCabinetPlacement,
@@ -25,6 +26,19 @@ import {
 } from '../src/modelPlacement.ts'
 import type { FloorLevel, PlacedModel, Wall } from '../src/types.ts'
 import type { ModelDefinition } from '../src/models/modelLibrary.ts'
+
+test('plan placement supports a toaster on the worktop and rejects an overhang', () => {
+  const design = { ...createKitchenUnitDesign(), width: 1 }
+  const cabinet = kitchenUnitDefinition('worktop', 'Worktop', design)
+  const toaster: ModelDefinition = { id: 'toaster', name: 'Toaster', category: 'Appliances', color: '#fff',
+    height: .2, width: .32, depth: .22, shape: 'box', placement: 'any-surface' }
+  const unit: PlacedModel = { id: 'worktop', modelId: cabinet.id, position: { x: 2, y: 3 },
+    rotation: Math.PI / 2, scale: 1, kitchenUnitOrigin: 'back' }
+  const definitions = new Map([[cabinet.id, cabinet]])
+  assert.equal(getPlanSurfacePlacementHeight({ x: 1.7, y: 3 }, toaster, [unit], definitions), .9)
+  assert.equal(getPlanSurfacePlacementHeight({ x: 1.7, y: 3.46 }, toaster, [unit], definitions), null)
+  assert.equal(getPlanSurfacePlacementHeight({ x: 3, y: 3 }, toaster, [unit], definitions), 0)
+})
 
 test('a wall cabinet can use the full rendered face at an outside corner', () => {
   const definition = kitchenUnitDefinition('cabinet', 'Wall cabinet', createKitchenUnitDesign('wall'))

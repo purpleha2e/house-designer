@@ -22,7 +22,8 @@ export function deleteProjectObjects(floors: FloorLevel[], assignments: SurfaceM
     const removedIds = new Set(removedModels.map(model => model.id))
     const removedBays = new Set(removedModels.flatMap(model => model.bayWindow ? [model.bayWindow.id] : []))
     for (const model of floor.models) {
-      if ((model.bayWindow && removedBays.has(model.bayWindow.id)) ||
+      if ((model.linkedLightId && removedIds.has(model.linkedLightId)) ||
+          (model.bayWindow && removedBays.has(model.bayWindow.id)) ||
           (model.dormerAttachment && removedIds.has(model.dormerAttachment.dormerId))) removedIds.add(model.id)
     }
     const models = floor.models.filter(model => !removedIds.has(model.id))

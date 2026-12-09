@@ -1,0 +1,10 @@
+.viewer-touch-controls { display: none; }
+.viewer-touch-hint { display: none; }
+@media (max-width: 850px), (any-pointer: coarse) {
+  .viewer-touch-controls { display: block; position: absolute; inset: 0; z-index: 10; pointer-events: none; user-select: none; -webkit-user-select: none; }
+  .viewer-joystick { position: absolute; bottom: calc(36px + env(safe-area-inset-bottom)); left: calc(24px + env(safe-area-inset-left)); width: 128px; height: 128px; border: 2px solid #ffffff99; border-radius: 50%; padding: 0; background: #0f172a66; box-shadow: 0 2px 12px #0003; color: white; pointer-events: auto; touch-action: none; -webkit-touch-callout: none; }
+  .viewer-joystick:disabled { opacity: .3; }
+  .viewer-joystick:focus-visible { outline: 3px solid #60a5fa; outline-offset: 4px; }
+  .viewer-joystick-thumb { position: absolute; top: calc(50% - 23px); left: calc(50% - 23px); width: 46px; height: 46px; border-radius: 50%; background: #ffffffcc; border: 1px solid white; pointer-events: none; }
+  .viewer-joystick-arrows { position: absolute; inset: 0; display: grid; place-content: center; line-height: 40px; font-size: 22px; opacity: .65; pointer-events: none; }
+}

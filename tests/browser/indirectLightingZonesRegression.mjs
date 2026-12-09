@@ -105,7 +105,7 @@ try {
   edited.floors[0].models.push({ id: 'test-window', modelId: 'window', position: { x: 2, y: 0 }, rotation: 0, scale: 1,
     wallAttachment: { wallId: 'south', offset: 2 }, wallOpeningBottom: .8 })
   await evaluate(`window.savedProjectText=${JSON.stringify(JSON.stringify(edited))}`)
-  await projectAction('Load')
+  await projectAction('Open from device...')
   await wait(`window.probeScene()?.userData.indirectLighting?.source==='baked'&&!window.probeScene().userData.getBakedIndirectLighting?.()`, 'window invalidates lighting')
   await ready('local window bake ready')
   const status = await evaluate('window.probeScene().userData.indirectLighting')
@@ -150,7 +150,7 @@ try {
   moved.floors[0].models[0].wallAttachment.offset = 2.5
   moved.floors[0].models[0].position.x = 2.5
   await evaluate(`window.savedProjectText=${JSON.stringify(JSON.stringify(moved))}`)
-  await projectAction('Load')
+  await projectAction('Open from device...')
   await wait(`!window.probeScene().userData.getBakedIndirectLighting?.()`, 'moved window starts')
   await wait(`['preparing','refining'].includes(window.probeScene().userData.indirectLighting.state)`, 'first local update in progress')
   const interruptedGeneration = await evaluate('window.probeScene().userData.indirectLighting.generation')
@@ -158,7 +158,7 @@ try {
   finalMove.floors[0].models[0].wallAttachment.offset = 3
   finalMove.floors[0].models[0].position.x = 3
   await evaluate(`window.savedProjectText=${JSON.stringify(JSON.stringify(finalMove))}`)
-  await projectAction('Load')
+  await projectAction('Open from device...')
   await wait(`window.probeScene().userData.indirectLighting.generation>${interruptedGeneration}`, 'obsolete local update cancelled')
   await ready('local update after reload ready')
   assert.equal(await evaluate('window.probeScene().userData.indirectLighting.partial'), true)

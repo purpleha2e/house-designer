@@ -36,13 +36,3 @@ html:has(.house-viewer), body:has(.house-viewer) { overflow: hidden; overscroll-
 .viewer-loading { display: grid; min-height: 100dvh; place-content: center; gap: 12px; padding: 24px; text-align: center; color: #172033; background: #eef2f7; }
 .house-viewer-pane .webxr-enter-button { left: auto !important; right: calc(16px + env(safe-area-inset-right)) !important; bottom: calc(36px + env(safe-area-inset-bottom)) !important; transform: none !important; width: auto !important; min-width: 110px !important; min-height: 44px; background: #172033 !important; border: 1px solid #cbd5e1 !important; color: white !important; font-weight: 600 !important; }
 .house-viewer-pane .webxr-enter-button[data-vr-supported="false"] { display: none !important; }
-.viewer-touch-controls { display: none; }
-.viewer-touch-hint { display: none; }
-@media (max-width: 850px), (any-pointer: coarse) {
-  .viewer-touch-controls { display: block; position: absolute; inset: 0; z-index: 10; pointer-events: none; user-select: none; -webkit-user-select: none; }
-  .viewer-joystick { position: absolute; bottom: calc(36px + env(safe-area-inset-bottom)); left: calc(24px + env(safe-area-inset-left)); width: 128px; height: 128px; border: 2px solid #ffffff99; border-radius: 50%; padding: 0; background: #0f172a66; box-shadow: 0 2px 12px #0003; color: white; pointer-events: auto; touch-action: none; -webkit-touch-callout: none; }
-  .viewer-joystick:disabled { opacity: .3; }
-  .viewer-joystick:focus-visible { outline: 3px solid #60a5fa; outline-offset: 4px; }
-  .viewer-joystick-thumb { position: absolute; top: calc(50% - 23px); left: calc(50% - 23px); width: 46px; height: 46px; border-radius: 50%; background: #ffffffcc; border: 1px solid white; pointer-events: none; }
-  .viewer-joystick-arrows { position: absolute; inset: 0; display: grid; place-content: center; line-height: 40px; font-size: 22px; opacity: .65; pointer-events: none; }
-}

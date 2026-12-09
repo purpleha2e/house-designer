@@ -41,7 +41,7 @@ try{
   window.showOpenFilePicker=undefined;const fileClick=HTMLInputElement.prototype.click;HTMLInputElement.prototype.click=function(){if(this.type==='file')window.sceneEditFileInput=this;return fileClick.call(this)};`})
  await b.call('Page.navigate',{url:`http://127.0.0.1:${port}/?rendererAudit=1&sceneEditTrace=1&rendererShadows=single`})
  await b.wait(`!!document.querySelector('button[aria-label="Project menu"]')`)
- await click('button[aria-label="Project menu"]');await click('button','Load')
+ await click('button[aria-label="Project menu"]');await click('button','Open from device...')
  await b.wait('!!window.sceneEditFileInput')
  const input=await b.call('Runtime.evaluate',{expression:'sceneEditFileInput',returnByValue:false})
  await b.call('DOM.setFileInputFiles',{objectId:input.result.objectId,files:['C:/projects/git/house-designer/house-designer/colin_house_v2.json']})

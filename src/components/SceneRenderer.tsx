@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
-import { BackSide, BoxGeometry, FrontSide, Group, Matrix4, Mesh, MeshBasicMaterial } from 'three'
+import { BackSide, BoxGeometry, FrontSide, Group, Matrix4, Mesh, MeshBasicMaterial, type Scene } from 'three'
 import type { EffectComposer } from 'postprocessing'
 import { shouldRenderSceneFrame } from '../sceneRenderSchedule'
 import { retainViewportScene, prepareRetainedViewportScene } from '../retainedViewportScene'
@@ -19,7 +19,9 @@ import { MODELLING_IDLE_DRAW_INTERVAL_MS, ModellingViewportPerformance } from '.
 
 /** Own the display draw so asset/shader preparation cannot trigger synchronous
  * first-use compilation, and static display frames do not compete with GI. */
-export function SceneRenderer({ blocked, geometryPending, contentRevision = '', offscreen, composer, editing, wireframe, selectionRevision, opaquePending, onOpaqueReady, lightingStarted, onLightingReady, onSceneReady, requirePreparedFrame = false, staticScene = false, modellingDisplay = false, limitIdleDraws = false, designMode = false }: {
+export type ViewportFrameCapture = (canvas: HTMLCanvasElement, scene: Scene) => void
+
+export function SceneRenderer({ blocked, geometryPending, contentRevision = '', offscreen, composer, editing, wireframe, selectionRevision, opaquePending, onOpaqueReady, lightingStarted, onLightingReady, onSceneReady, onLightingFrame, requirePreparedFrame = false, staticScene = false, modellingDisplay = false, limitIdleDraws = false, designMode = false, vxgiOwnsPreview = false, frameCapture }: {
   blocked: boolean; offscreen: boolean; composer: RefObject<EffectComposer | null>
   editing: boolean; wireframe: boolean; geometryPending: boolean
   selectionRevision: string; opaquePending: boolean; onOpaqueReady: () => void
@@ -28,11 +30,15 @@ export function SceneRenderer({ blocked, geometryPending, contentRevision = '', 
   modellingDisplay?: boolean
   limitIdleDraws?: boolean
   designMode?: boolean
+  vxgiOwnsPreview?: boolean
   contentRevision?: string
   onSceneReady?: () => void
+  onLightingFrame?: () => void
   requirePreparedFrame?: boolean
+  frameCapture?: RefObject<ViewportFrameCapture | null>
 }) {
   const presentedCallback = useRef<(() => void) | undefined>(undefined)
+  const lightingFrameCallback = useRef<(() => void) | undefined>(undefined)
   const fullFramePresented = useRef(false)
   const lastDraw = useRef(-Infinity)
   const view = useRef(new Matrix4()), projection = useRef(new Matrix4())
@@ -85,16 +91,23 @@ export function SceneRenderer({ blocked, geometryPending, contentRevision = '', 
     snapshotGeneration.current++
     snapshotWork.current = false
     previewWork.current = false
+    editPreviewVersion.current++
+    editPreviewWork.current = false
     opaqueWork.current = false
     opaqueReady.current = false
     opaqueStableSince.current = 0
+    lightingWork.current = false
+    if (fence.current) {
+      (gl.getContext() as WebGL2RenderingContext).deleteSync(fence.current)
+      fence.current = null
+    }
     if (designMode && realisticDisplay.current) {
       realisticDisplay.current.dispose()
       realisticDisplay.current = null
     }
     opaque.current?.dispose()
     opaque.current = null
-  }, [designMode])
+  }, [designMode, gl, vxgiOwnsPreview])
   useEffect(() => installRendererAttributeDefaults(gl), [gl])
   useEffect(() => {
     const restore = () => { needsSnapshot.current = true; previewFailed.current = false }
@@ -117,6 +130,15 @@ export function SceneRenderer({ blocked, geometryPending, contentRevision = '', 
     if (fence.current) (gl.getContext() as WebGL2RenderingContext).deleteSync(fence.current)
   }, [gl])
   useFrame(({ camera, gl, scene, size, viewport }, delta) => {
+    const path = scene.userData.pathPreview
+    if (path?.presented && !path.error && !editing && !frameCapture?.current && !requirePreparedFrame && !geometryPending) return
+    if (vxgiOwnsPreview && !frameCapture?.current) {
+      if (scene.userData.vxgiViewport?.state === 'ready' && onSceneReady !== presentedCallback.current) {
+        presentedCallback.current = onSceneReady
+        onSceneReady?.()
+      }
+      return
+    }
     // React's composer resize effect observes CSS dimensions, not DPR. Keep
     // its offscreen buffers in step with movement-only resolution changes;
     // shrinking just the canvas would still shade the full-sized scene.
@@ -392,7 +414,8 @@ export function SceneRenderer({ blocked, geometryPending, contentRevision = '', 
     const displayScene = preparing ? retained.current!.scene : scene
     const openingChanged = openingPreview.sync(displayScene)
     const nextDimensions = `${size.width}:${size.height}:${gl.getPixelRatio()}`
-    const changed = onSceneReady !== presentedCallback.current || scene.userData.lightingPublicationAt !== undefined || openingChanged || geometryChanged || visibilityChanged || lightingChanged || transformsChanged || lightRevision.current !== (scene.userData.liveLightRevision ?? 0) || displayEffectRevision.current !== (scene.userData.displayEffectRevision ?? 0) ||
+    const capture = !preparing && !gl.xr.isPresenting ? frameCapture?.current : null
+    const changed = !!capture || onSceneReady !== presentedCallback.current || scene.userData.lightingPublicationAt !== undefined || openingChanged || geometryChanged || visibilityChanged || lightingChanged || transformsChanged || lightRevision.current !== (scene.userData.liveLightRevision ?? 0) || displayEffectRevision.current !== (scene.userData.displayEffectRevision ?? 0) ||
       viewChanged || (!preparing && currentContent !== presentedContent.current) ||
       dimensions.current !== nextDimensions || selection.current !== selectionRevision || exposure.current !== gl.toneMappingExposure
     if (adaptive && limitIdleDraws && !preparing && !moving && !changed && now - lastDraw.current < MODELLING_IDLE_DRAW_INTERVAL_MS) return
@@ -460,6 +483,8 @@ export function SceneRenderer({ blocked, geometryPending, contentRevision = '', 
       gl.autoClear = autoClear
       gl.shadowMap.autoUpdate = shadowAutoUpdate; gl.shadowMap.needsUpdate = shadowNeedsUpdate
     }
+    // Copy the completed drawing buffer before the browser presents and clears it.
+    capture?.(gl.domElement, scene)
     if (!preparing && needsSnapshot.current && !snapshotWork.current) {
       snapshotWork.current = true
       const version = ++snapshotGeneration.current
@@ -492,6 +517,10 @@ export function SceneRenderer({ blocked, geometryPending, contentRevision = '', 
       }
       fullFramePresented.current = true
       presentedContent.current = currentContent
+      if (onLightingFrame && onLightingFrame !== lightingFrameCallback.current) {
+        lightingFrameCallback.current = onLightingFrame
+        onLightingFrame()
+      }
     }
     if (!preparing && onSceneReady !== presentedCallback.current) {
       presentedCallback.current = onSceneReady

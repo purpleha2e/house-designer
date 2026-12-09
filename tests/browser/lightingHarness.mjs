@@ -5,7 +5,8 @@ export async function lightingBrowser(options={}) {
   const browser=spawnBrowserTest('C:/Program Files/Google/Chrome/Application/chrome.exe',[
     '--headless=new','--no-sandbox','--enable-unsafe-swiftshader','--remote-debugging-port=0',
     '--disable-background-timer-throttling','--disable-renderer-backgrounding','--no-first-run','--no-default-browser-check',
-    '--window-size=1100,820',...(options.uncapped?['--disable-frame-rate-limit','--disable-gpu-vsync']:[]),`--user-data-dir=${createBrowserTestProfile('lighting-audit-')}`,'about:blank'],{windowsHide:true})
+    '--window-size=1100,820',...(options.uncapped?['--disable-frame-rate-limit','--disable-gpu-vsync']:[]),
+    ...(options.browserFlags??[]),`--user-data-dir=${createBrowserTestProfile('lighting-audit-')}`,'about:blank'],{windowsHide:true})
   let ws
   try {
     const endpoint=await new Promise((resolve,reject)=>{

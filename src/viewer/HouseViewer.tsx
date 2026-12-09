@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import { ThreeDView } from '../components/ThreeDView'
 import { modelsById, registerRuntimeModels } from '../models/modelLibrary'
 import { registerRuntimeSurfaceMaterials } from '../materials/materialCatalog'
-import type { Point, ThreeDViewCameraState } from '../types'
+import type { PlacedModel, Point, ThreeDViewCameraState } from '../types'
 import { getViewerStartCamera, VIEWER_HEAD_HEIGHT, type ViewerNavigationMode } from './viewerNavigation'
 import type { PublishedHouse } from './viewerProject'
 import { ViewerTouchControls } from './ViewerTouchControls'
@@ -26,7 +26,12 @@ export function HouseViewer({ house }: { house: PublishedHouse }) {
   const viewerRef = useRef<HTMLElement>(null)
   useViewerViewport(viewerRef)
   const touchDevice = useViewerTouchDevice()
-  const [floors] = useState(() => prepareHouse(house))
+  const [floors,setFloors] = useState(() => prepareHouse(house))
+  const switchTourLight = useCallback((id:string, {lightEnabled}:Partial<PlacedModel>) => {
+    if (typeof lightEnabled !== 'boolean') return
+    setFloors(current=>current.map(floor=>floor.models.some(m=>m.id===id && modelsById.get(m.modelId)?.isLight)
+      ? {...floor,models:floor.models.map(m=>m.id===id ? {...m,lightEnabled} : m)} : floor))
+  }, [])
   const initialFloor = floors.find(floor => floor.id === house.project.activeFloorId) ?? floors[0]
   const [activeFloorId, setActiveFloorId] = useState(initialFloor.id)
   const [mode, setMode] = useState<ViewerNavigationMode>('walk')
@@ -122,7 +127,7 @@ export function HouseViewer({ house }: { house: PublishedHouse }) {
         onCancelModelPlacement={noop} onClearSelection={noop} onCameraViewStateChange={updateCamera}
         onEngineConsoleOpenChange={noop} onLightDirectionChange={noop} onPlaceModel={noop}
         onSelectFloor={navigate} onSelectModel={noop} onSelectRoof={noop} onSelectSurface={noop}
-        onUpdateModel={noop} selectedModelId={null} selectedRoofId={null} selectedSurface={null}
+        onUpdateModel={switchTourLight} selectedModelId={null} selectedRoofId={null} selectedSurface={null}
         selectedWallId={null} sceneRevision={0} showAllFloors showImages={false}
         surfaceAssignments={house.project.surfaceAssignments ?? []}
       />

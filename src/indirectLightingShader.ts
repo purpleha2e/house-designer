@@ -10,7 +10,7 @@ import { indirectL2IrradianceGLSL } from './indirectSH.ts'
 import { isLightingGlazing } from './lightingVisibility.ts'
 import {INDIRECT_CONTACT_PROBE_BUDGET,requestedIndirectContacts} from './indirectContactProbes.ts'
 import {localSunPreviewGLSL} from './localSunPreview.ts'
-import { facadeShadeGLSL } from './materials/roomWallShading.ts'
+import { facadeOrientationShadeGLSL } from './materials/roomWallShading.ts'
 import { exteriorSkyOcclusionGLSL } from './exteriorSkyOcclusion.ts'
 
 export function createIndirectUniforms(field: IndirectField) {
@@ -869,9 +869,9 @@ export function applyIndirectLightingShader(material: Material, uniforms: Indire
               float skyRetention = .32;
               #if NUM_DIR_LIGHTS > 0
                 float facade = 1.0 - smoothstep(.0, .1, abs(hdGISurfaceNormal.y));
-                ${facadeShadeGLSL}
+                ${facadeOrientationShadeGLSL}
                 // The preview already includes directional sky irradiance.
-                skyRetention *= 1.0 + .40 * facade * facadeShade;
+                skyRetention *= 1.0 + .40 * facade * facadeOrientationShade;
               #endif
               sky *= mix(1.0, skyRetention, facadeOrRoof * sunlight);
             }
@@ -921,7 +921,7 @@ export function applyIndirectLightingShader(material: Material, uniforms: Indire
     const original = upstreamKey()
     // Clones inherit this hook even when another controller follows it.
     // Preserve its position in the key so both materials reuse one program.
-    const suffix = ':house-designer-indirect-grid-l' + uniforms.hdGISHOrder.value + '-v52-exterior-tint' + (fastEnabled() ? '-fast' : '') + (lightingDiagnosticsEnabled?'-diagnostics':'')+(uniforms.hdGIContactMode.value>.5?'-contacts':'')+(uniforms.hdSunBounceFeature.value>.5?'-sunbounce':'')+(uniforms.hdLocalSunFeature.value>.5?'-local-sun':'')+(uniforms.hdExteriorSkyFeature.value>.5&&exteriorSkyMaterials.has(material)?'-exterior-sky-eaves6':'')
+    const suffix = ':house-designer-indirect-grid-l' + uniforms.hdGISHOrder.value + '-v53-exterior-tint' + (fastEnabled() ? '-fast' : '') + (lightingDiagnosticsEnabled?'-diagnostics':'')+(uniforms.hdGIContactMode.value>.5?'-contacts':'')+(uniforms.hdSunBounceFeature.value>.5?'-sunbounce':'')+(uniforms.hdLocalSunFeature.value>.5?'-local-sun':'')+(uniforms.hdExteriorSkyFeature.value>.5&&exteriorSkyMaterials.has(material)?'-exterior-sky-eaves6':'')
     return transformKey(original, suffix)
   }
   material.onBeforeCompile = hook; material.customProgramCacheKey = key; material.needsUpdate = true

@@ -31,7 +31,7 @@ async function menu(label) {
 async function openHouse(name, materialDefinitions, applied = oak.id) {
   const surfaceAssignments = house.surfaceAssignments.map(s => ({ ...s, materialId: applied }))
   await evaluate(`window.fixtureName = ${JSON.stringify(name)}; window.fixtureHouse = ${JSON.stringify({ ...house, surfaceAssignments, materialDefinitions })}`)
-  await menu('Load')
+  await menu('Open from device...')
   await wait(`document.body.textContent.includes('${name} / Ground')`, 20000)
 }
 async function savedHouse() {
@@ -41,7 +41,7 @@ async function savedHouse() {
   return evaluate('window.savedHouse')
 }
 async function savePaintedDoor(paintName) {
-  await evaluate(`document.querySelector('[aria-label="Add object"]').click()`)
+  await menu('Object browser')
   const library = "document.querySelector('.model-selector-library-row select')"
   await wait(`!!${library}`)
   if (catalogue) {
@@ -85,6 +85,8 @@ async function savePaintedDoor(paintName) {
       await reader.call('Page.navigate', { url: origin + '/tests/browser/roofCreatePreviewRegression.html?basic-scene&pbr-materials' })
       await reader.wait('!!window.roofCreateScene?.()')
       await reader.evaluate(`document.querySelector('[aria-label="Add object"]').click()`)
+      await reader.wait(`!!document.querySelector('.object-rollout-browser')`)
+      await reader.evaluate(`document.querySelector('.object-rollout-browser').click()`)
       await reader.wait(`!!(${button('Filter')})`)
       await reader.evaluate(`(${button('Filter')}).click()`)
       const option = `document.querySelector('.model-option-name[title="Catalogue paint test door"]')`
@@ -158,7 +160,7 @@ try {
       const { root } = await call('DOM.getDocument')
       const { nodeId } = await call('DOM.querySelector', { nodeId: root.nodeId, selector: '#house-fixture' })
       await call('DOM.setFileInputFiles', { nodeId, files: [resolve(file)] })
-      await menu('Load')
+      await menu('Open from device...')
       await wait(`document.body.textContent.includes('${file.slice(0, -5)} / ')`, 120000)
       await menu('Material browser')
       const paint = "document.querySelector('[data-folder-path=\"Paint\"] button.material-folder-toggle')"
@@ -213,6 +215,7 @@ try {
     await evaluate(`${editOak}.click()`)
     await wait("document.activeElement?.value === 'Library oak'")
     await evaluate(`${removeOak}.click()`)
+    await wait("document.querySelector('dialog.editor-dialog[open] h2')?.textContent === 'Remove Library oak?'")
     await evaluate(`(${button('Cancel')}).click()`)
     await evaluate(`${removeOak}.click()`)
     await evaluate(`(${button('Remove from My materials')}).click()`)

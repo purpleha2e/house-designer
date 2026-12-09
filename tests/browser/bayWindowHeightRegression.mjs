@@ -63,7 +63,7 @@ try {
   await browser.call('Page.navigate', { url:`http://127.0.0.1:${process.argv[2]??5180}/tests/browser/editorRegression.html` })
   await browser.wait("!!window.perfScene?.() && !!document.querySelector('[aria-label=\"Project menu\"]')")
   await browser.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
-  await click('Load')
+  await click('Open from device...')
   await browser.wait(`(()=>{[...document.querySelectorAll('dialog button')].find(b=>/discard changes and open/i.test(b.textContent))?.click();
     return !!perfScene()?.scene.getObjectByName('model-transform-${parts[1].instance.id}')})()`)
   await browser.evaluate(`window.plan=()=>{

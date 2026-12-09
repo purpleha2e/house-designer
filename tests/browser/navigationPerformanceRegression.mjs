@@ -16,7 +16,7 @@ try {
   await b.wait(`!!document.querySelector('[aria-label="Project menu"]')`,30000)
   await b.call('Page.setInterceptFileChooserDialog',{enabled:true})
   await b.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
-  await b.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()==='Load').click()`)
+  await b.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent.trim()==='Open from device...').click()`)
   const {root}=await b.call('DOM.getDocument')
   const {nodeId}=await b.call('DOM.querySelector',{nodeId:root.nodeId,selector:'input[type=file]'})
   await b.call('DOM.setFileInputFiles',{nodeId,files:[fixture]})

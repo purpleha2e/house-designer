@@ -4,6 +4,7 @@ import type { Wall } from '../src/types.ts'
 import { getRenderedWalls } from '../src/wallGeometry.ts'
 import { buildWallTopology } from '../src/wallTopology.ts'
 import { buildFloorWallSurfaceFaces } from '../src/wallEngine/floorWallSurfaceMesh.ts'
+import { roomWallMaskFrames } from '../src/wallEngine/roomWallMask.ts'
 
 function wall(overrides: Partial<Wall> & Pick<Wall, 'id'>): Wall {
   return {
@@ -16,6 +17,34 @@ function wall(overrides: Partial<Wall> & Pick<Wall, 'id'>): Wall {
     ...overrides,
   }
 }
+
+test('bay-window mitred tips share the room shading of the wall they extend', () => {
+  const outline = [
+    { x: 0, y: 0 }, { x: 8, y: 0 }, { x: 8, y: 5 },
+    { x: 6, y: 5 }, { x: 5.25, y: 5.75 }, { x: 2.75, y: 5.75 },
+    { x: 2, y: 5 }, { x: 0, y: 5 },
+  ]
+  const walls = outline.map((start, i) => wall({
+    id: String(i), start, end: outline[(i + 1) % outline.length], kind: 'external', thickness: 0.3,
+  }))
+  const topology = buildWallTopology(walls)
+  const faces = buildFloorWallSurfaceFaces({
+    renderedWalls: [...topology.renderedWallsById.values()],
+    rooms: topology.rooms,
+    useWallBodyPerimeterMesh: true,
+  })
+  const frames = roomWallMaskFrames(faces, new Map())
+  for (const id of ['2', '6']) {
+    const inside = faces.filter(face => face.wallId === id && face.kind === 'side' && face.normal[2] < -0.99)
+    assert.equal(inside.length, 2)
+    assert.equal(inside[0].maskRoomSignature, topology.rooms[0].signature)
+    assert.equal(inside[1].maskRoomSignature, topology.rooms[0].signature)
+    assert.ok(frames.get(inside[0]))
+    assert.equal(frames.get(inside[0]), frames.get(inside[1]))
+    assert.ok(faces.filter(face => face.wallId === id && face.kind === 'side' && face.normal[2] > 0.99)
+      .every(face => !face.maskRoomSignature))
+  }
+})
 
 test('floor wall surface mesh keeps angled side attachment caps and clips target surfaces', () => {
   const walls = [

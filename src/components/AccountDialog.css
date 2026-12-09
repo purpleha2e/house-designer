@@ -20,6 +20,12 @@
 .account-message { overflow-wrap: anywhere; min-height: 1.5em; }
 .account-summary, .account-storage { margin-bottom: 20px; }
 .account-storage progress { width: 100%; accent-color: #2563eb; }
+.workspace-designs { display: grid; gap: 8px; list-style: none; margin: 10px 0; padding: 0; }
+.workspace-designs li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid #e2e8f0; }
+.workspace-design-title { display: grid; flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; }
+.workspace-designs a { color: #1e40af; padding: 8px 4px; }
+.workspace-viewer-status { max-width: 36rem; margin: 10vh auto; padding: 24px; }
+.workspace-viewer-status > a { margin-inline-start: 12px; }
 .portal-account-dialog { width: min(440px, calc(100vw - 24px)); }
 .portal-account-dialog .portal-account-error { color: #9f1239; }
 @media (max-width: 480px) {

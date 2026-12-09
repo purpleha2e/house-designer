@@ -9,6 +9,8 @@ try {
   const addObject = `document.querySelector('[aria-label="Add object"]')`
   await wait(`!!${addObject}`)
   await evaluate(`${addObject}.click()`)
+  await wait(`!!document.querySelector('.object-rollout-browser')`)
+  await evaluate(`document.querySelector('.object-rollout-browser').click()`)
   await evaluate(`{
     const search = document.querySelector('[aria-label="Search objects"]')
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, 'washer')

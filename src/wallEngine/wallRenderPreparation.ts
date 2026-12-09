@@ -1,9 +1,9 @@
 import type { SurfaceMaterialAssignment, SurfaceWallSide, Wall } from '../types.ts'
 import type { WallSide } from './wallGraph.ts'
-import type { WallMeshFace as WallEngineFace } from './wallMesh.ts'
+import type { WallMeshFace as WallEngineFace, WallMeshSource } from './wallMesh.ts'
 import type { FloorAssembly } from '../storeyGeometry.ts'
 import { findStoreyBoundaryAssignment, findUpperFacadeSourceForRoofCut, findWallFragmentAssignmentForFace } from '../wallFragmentAssignments.ts'
-import { buildWallBufferGeometryPayload } from './wallBuffer.ts'
+import { buildWallBufferGeometryPayload, wallMeshSourceKey } from './wallBuffer.ts'
 import { resolvedWallMaterialBatchKey, wallMaterialBatchKey } from './wallMaterialBatchKey.ts'
 import { getCanonicalWallUvDirection, getWallGridOriginU } from './wallUv.ts'
 export function resolveWallEngineFinish({
@@ -11,12 +11,7 @@ export function resolveWallEngineFinish({
   surfaceAssignments,
   wallsById,
 }: {
-  source: {
-    fragmentId?: string
-    role?: 'cap' | 'room-surface'
-    side?: WallSide
-    wallId: string
-  }
+  source: WallMeshSource
   surfaceAssignments: SurfaceMaterialAssignment[]
   wallsById: Map<string, Wall>
 }) {
@@ -39,19 +34,20 @@ export function resolveWallEngineFinish({
           assignment.target.wallId === source.wallId && assignment.target.fragmentId === source.fragmentId &&
           (assignment.target.side === 'both' || assignment.target.side === source.side)) : undefined
   const capSideAssignment =
-    wall && (source.side === 1 || source.side === -1)
+    wall && source.role === 'cap' && (source.side === 1 || source.side === -1)
       ? getExternalWallSlabEdgeMaterialAssignment(
           surfaceAssignments,
           wall,
           source.side,
         )
       : undefined
+  const canShareCapFinish = source.role === 'cap' && !source.openingReveal
   const capSideOneAssignment =
-    wall && source.role === 'cap'
+    wall && canShareCapFinish
       ? getExternalWallSlabEdgeMaterialAssignment(surfaceAssignments, wall, 1)
       : undefined
   const capSideTwoAssignment =
-    wall && source.role === 'cap'
+    wall && canShareCapFinish
       ? getExternalWallSlabEdgeMaterialAssignment(surfaceAssignments, wall, -1)
       : undefined
   const capSharedAssignment =
@@ -60,10 +56,7 @@ export function resolveWallEngineFinish({
         ? capSideOneAssignment
         : undefined
       : capSideOneAssignment ?? capSideTwoAssignment
-  const assignment =
-    ownSideAssignment ?? (source.role === 'cap'
-      ? capSideAssignment ?? capSharedAssignment
-      : undefined)
+  const assignment = ownSideAssignment ?? capSideAssignment ?? capSharedAssignment
   return { assignment, fallback: wall?.kind === 'external' ? 'external' as const : 'internal' as const }
 }
 export function getWallSurfaceMaterialAssignments(
@@ -235,7 +228,7 @@ export function prepareWallRendering({faces,walls,surfaceAssignments,floorId,ele
   const available = availableMaterialIds ? new Set(availableMaterialIds) : undefined
   const untextured = new Set(untexturedMaterialIds)
   const finishFor = (source: WallEngineFace['materialSource']) => {
-    const sourceKey=JSON.stringify([source.wallId,source.side,source.role,source.fragmentId])
+    const sourceKey=wallMeshSourceKey(source)
     const existing=finishes.get(sourceKey);if(existing)return existing
     const finish=resolveWallEngineFinish({source,surfaceAssignments,wallsById})
     const key=available ? resolvedWallMaterialBatchKey(finish.assignment,finish.fallback,!!finish.assignment&&available.has(finish.assignment.materialId),

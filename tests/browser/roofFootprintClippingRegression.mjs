@@ -60,7 +60,7 @@ try {
 
   await evaluate(`(async()=>{const data=await fetch('/colin_house_v2.json').then(r=>r.text());${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{getFile:async()=>new File([data],'colin_house_v2.json')}];document.querySelector('[aria-label="Project menu"]').click()})()`)
   await pause(300)
-  await evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(el=>el.textContent.trim()==='Load').click()`)
+  await evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(el=>el.textContent.trim()==='Open from device...').click()`)
   await pause(25000)
   await evaluate(`(async()=>{const {_roots}=await import('/node_modules/.vite/deps/@react-three_fiber.js');const s=[..._roots.values()][0].store.getState();s.controls?.target.set(4.8,2.8,17.4);s.camera.position.set(4.8,4.6,22);s.camera.lookAt(4.8,2.8,17.4);s.controls?.update();s.invalidate();})()`)
   await pause(4000)

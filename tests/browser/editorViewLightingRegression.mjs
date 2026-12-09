@@ -16,7 +16,7 @@ try{
  await b.call('Page.addScriptToEvaluateOnNewDocument',{source:`localStorage.setItem('house-designer.room-exposure.v1','true');localStorage.setItem('house-designer-lighting-refinement-v1','high');window.confirm=()=>false;${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{getFile:async()=>{const p=await(await fetch('/tmp/springfield-motion/springfield_14.json')).json();p.threeDView.exposureStops=2;return new File([JSON.stringify(p)],'springfield_14.json')}}];`})
  await b.call('Page.navigate',{url:'http://127.0.0.1:5188/tests/browser/editorRegression.html?giSH=2'})
  await wait('!!window.perfScene?.()');await b.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
- await wait(`!![...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Load')`);await b.evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Load').click()`)
+ await wait(`!![...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open from device...')`);await b.evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open from device...').click()`)
  await wait(`(()=>{const u=perfScene()?.scene.userData,i=u?.indirectLighting;return i?.probes>300&&i.state==='ready'&&!i.volumePending&&!i.pendingUpdate&&!u.shaderWarmupPending&&u.localShadowAtlas?.ready&&!document.querySelector('.viewport-preparing-overlay')})()`)
  await b.evaluate(`document.querySelector('.editor-grid').style.gridTemplateColumns='120px 8px minmax(360px,1fr)'`)
  await move([10.3,4.15,11.15],[10.3,4.05,5.9]);await new Promise(r=>setTimeout(r,1800))

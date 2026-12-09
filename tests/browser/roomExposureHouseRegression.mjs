@@ -15,7 +15,7 @@ try{
  await b.call('Page.addScriptToEvaluateOnNewDocument',{source:`window.confirm=()=>false;${projectFileInputFixtureSource}window.projectFileFixture=async()=>[{getFile:async()=>{const p=await(await fetch('/tmp/flat-lighting/audit-landing-legacy/daylight-fixture.json')).json();p.threeDView.exposureStops=0;p.threeDView.ambientLighting.ambientTerm=0;p.threeDView.ambientLighting.nightAmbientTerm=0;return new File([JSON.stringify(p)],'springfield_14.json')}}];`})
  await b.call('Page.navigate',{url:'http://127.0.0.1:5188/tests/browser/editorRegression.html?lightingDiagnostics&giSH=2'})
  await wait('!!window.perfScene?.()');await b.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
- await wait(`!![...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Load')`);await b.evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Load').click()`)
+ await wait(`!![...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open from device...')`);await b.evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open from device...').click()`)
  await wait(`(()=>{const s=perfScene()?.scene.userData,i=s?.indirectLighting;return i?.probes>300&&i.state==='ready'&&!i.volumePending&&!i.pendingUpdate&&!s.shaderWarmupPending&&!document.querySelector('.viewport-preparing-overlay')})()`)
  await b.evaluate(`document.querySelector('.editor-grid').style.gridTemplateColumns='100px 8px minmax(360px,1fr)';document.querySelector('[aria-label="Lighting diagnostics"]').style.visibility='hidden'`)
  await move([6.4,4.15,5.1],[9.9,4,3.9]);await new Promise(r=>setTimeout(r,2000));await shot('bedroom-manual')

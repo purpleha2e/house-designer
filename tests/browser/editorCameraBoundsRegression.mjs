@@ -18,7 +18,7 @@ try {
   await browser.call('Page.navigate', { url: `http://127.0.0.1:${process.argv[2] ?? 5173}/` })
   await browser.wait(`!!document.querySelector('[aria-label="Reset 2D camera"]')`)
   await browser.evaluate(`document.querySelector('[aria-label="Project menu"]').click()`)
-  await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Load').click()`)
+  await browser.evaluate(`[...document.querySelectorAll('.project-menu-dropdown button')].find(b=>b.textContent==='Open from device...').click()`)
   await browser.wait(`document.querySelector('[aria-label="2D editing floor"]')?.value==='offset'`)
   await browser.evaluate(`(async()=>{
     const {Konva,getEditorState,Box3,Vector3}=await import('/tests/browser/rendererTestModules.ts')

@@ -1,0 +1,46 @@
+{
+  "sunlight": {
+    "fps": 43.358384844519406,
+    "p95": 37.599999994039536,
+    "worst": 41.3999999910593,
+    "frames": 196,
+    "updates": 196
+  },
+  "furniture": {
+    "fps": 34.875142518657725,
+    "p95": 33.5,
+    "worst": 40,
+    "frames": 157,
+    "updates": 154
+  },
+  "status": {
+    "state": "ready",
+    "detail": "",
+    "live": true,
+    "firstFrameMs": 13245,
+    "frames": 1099,
+    "voxelBuilds": 1,
+    "lightUpdates": 601,
+    "transformUpdates": 154
+  },
+  "model": "portal-model-11fc1cad60f8c825df34b44133b0f484",
+  "lightSwitchMs": 199,
+  "firstFrameMs": 13245,
+  "navigation": {
+    "fps": 57.932932932932935,
+    "p95": 26.900000005960464,
+    "worst": 42.5,
+    "minimumSecond": 53,
+    "frames": 464,
+    "rebuilds": 0,
+    "renderSize": [
+      1687,
+      949
+    ],
+    "viewport": [
+      1920,
+      1080
+    ],
+    "gpu": "rdna-1"
+  }
+}
