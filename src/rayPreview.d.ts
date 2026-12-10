@@ -5,7 +5,7 @@ declare module '@habreno/ray-preview' {
   export type RayInput = { azimuth: number; elevation: number; sunPower: number; sunColor: number; sky: number[]; lamps: RayPreviewLamp[] }
   export type RayDriver = {
     syncScene(source: Scene, camera: Camera, input: RayInput): Promise<void>
-    draw(camera: Camera, w: number, h: number, exposure: number, input: RayInput, selection?: Scene): boolean
+    draw(camera: Camera, w: number, h: number, exposure: number, input: RayInput, selection?: Scene, adaptExposure?: boolean): boolean
     dispose(): void
   }
   export function createRayPreview(canvas: HTMLCanvasElement, policy: {

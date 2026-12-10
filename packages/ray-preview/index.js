@@ -1,7 +1,7 @@
 import { createSelectionOverlay } from './selectionOverlay.js'
 import {
   ACESFilmicToneMapping, Color, DataTexture, DataUtils, DoubleSide, HalfFloatType, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial,
-  MeshStandardMaterial, PerspectiveCamera, RectAreaLight, Scene, SpotLight, TextureSource, Vector3, WebGPURenderer,
+  MeshStandardMaterial, PerspectiveCamera, RectAreaLight, RenderTarget, Scene, SpotLight, TextureSource, Vector3, WebGPURenderer,
 } from 'three/webgpu'
 import { OIDNDenoiser, TRANSMISSIVE_BACKGROUND_ENVIRONMENT, WebGPUPathTracer } from 'three-gpu-pathtracer/webgpu'
 import { GenerateMeshBVHWorker } from 'three-mesh-bvh/worker'
@@ -78,6 +78,32 @@ export async function createRayPreview(canvas, policy, status, fail) {
       maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
       maxBufferSize: adapter.limits.maxBufferSize } })
   let tracer, denoiser, device, disposed = false, building = false
+  // Sample the linear traced image before display exposure, including window
+  // and lamp light. A small async read leaves the progressive render running.
+  let meter, reading = false, meterVersion = 0, lastMeter = 0, lastExposureUpdate = 0, meteredComplete = false
+  let targetStops = 0, adaptedStops = 0
+  function meterExposure(now) {
+    meter ??= new RenderTarget(32, 16, { type: HalfFloatType, depthBuffer: false })
+    tracer.renderTo(meter, { resize: false })
+    lastMeter = now
+    reading = true
+    const version = meterVersion
+    void renderer.readRenderTargetPixelsAsync(meter, 0, 0, meter.width, meter.height).then(pixels => {
+      if (disposed || version !== meterVersion) return
+      let sum = 0, weights = 0
+      for (let y = 0; y < meter.height; y++) for (let x = 0; x < meter.width; x++) {
+        const i = 4 * (y * meter.width + x)
+        const luminance = .2126 * DataUtils.fromHalfFloat(pixels[i]) + .7152 * DataUtils.fromHalfFloat(pixels[i+1])
+          + .0722 * DataUtils.fromHalfFloat(pixels[i+2])
+        if (!Number.isFinite(luminance)) continue
+        const u = (x + .5)/meter.width - .5, v = (y + .5)/meter.height - .5
+        const weight = 1 + 2*Math.exp(-8*(u*u + v*v))
+        sum += weight*Math.log2(Math.max(2**-16, luminance))
+        weights += weight
+      }
+      if (weights) targetStops = Math.max(0, Math.min(2, Math.log2(.12) - sum/weights))
+    }).catch(error => { if (!disposed) fail(String(error)) }).finally(() => { reading = false })
+  }
   const scene = new Scene(), camera = new PerspectiveCamera()
   const selectionOverlay = createSelectionOverlay({ Scene, Mesh, MeshBasicMaterial })
   const geometries = new Map(), materials = new Map(), meshes = new Map()
@@ -90,6 +116,7 @@ export async function createRayPreview(canvas, policy, status, fail) {
   function release() {
     device?.removeEventListener('uncapturederror', gpuError)
     tracer?.dispose()
+    meter?.dispose()
     denoiser?.dispose()
     for (const { geometry } of geometries.values()) geometry.dispose()
     for (const material of materials.values()) material.dispose()
@@ -353,7 +380,7 @@ export async function createRayPreview(canvas, policy, status, fail) {
       if (finishes) tracer.updateMaterials()
     }
   }
-  function draw(view, w, h, exposure, input, selection) {
+  function draw(view, w, h, exposure, input, selection, adaptExposure = false) {
     if (disposed || !geometryReady) return
     syncLighting(input)
     view.updateMatrixWorld()
@@ -370,16 +397,32 @@ export async function createRayPreview(canvas, policy, status, fail) {
       renderer.setSize(Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)), false)
       forceDraw = true
     }
-    if (renderer.toneMappingExposure !== exposure) {
-      renderer.toneMappingExposure = exposure
-      forceDraw = true
+    const now = performance.now()
+    if (adaptExposure) {
+      const elapsed = Math.min(.25, (now-lastExposureUpdate)/1000)
+      const rate = targetStops < adaptedStops ? 3 : 1.25
+      adaptedStops += (targetStops-adaptedStops)*(1-Math.exp(-elapsed*rate))
+      if (Math.abs(targetStops-adaptedStops) < .001) adaptedStops = targetStops
+      exposure *= 2**adaptedStops
+    } else if (reading || adaptedStops || targetStops) {
+      meterVersion++
+      adaptedStops = targetStops = 0
     }
+    lastExposureUpdate = now
+    const exposureChanged = renderer.toneMappingExposure !== exposure
+    renderer.toneMappingExposure = exposure
     // Denoising finishes asynchronously. Present the completed texture once
     // before idling, so the completion event and the image agree.
-    if (!tracer.complete || status.stage !== 'complete' || forceDraw) tracer.renderSample()
-    else if (selection || drewSelection) tracer.renderTo(null)
+    const sampling = forceDraw || !tracer.complete || status.stage !== 'complete'
+    if (sampling) tracer.renderSample()
+    else if (exposureChanged || selection || drewSelection) tracer.renderTo(null)
     forceDraw = false
     const presented = status.stage === 'rendering' || status.stage === 'denoising' || status.stage === 'complete'
+    if (!adaptExposure || sampling) meteredComplete = false
+    if (presented && adaptExposure && !reading && now-lastMeter > 250 && !meteredComplete) {
+      meterExposure(now)
+      meteredComplete = !sampling
+    }
     if (presented && selection) {
       selectionOverlay.draw(renderer, camera, selection)
     }

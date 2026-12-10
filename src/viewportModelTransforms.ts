@@ -60,7 +60,7 @@ export function createViewportModelTransforms(scene: Scene) {
       let anchor: Object3D | null = source
       let leaf: Object3D | undefined
       while (anchor && !anchor.name.startsWith('model-local-transform-') && !anchor.name.startsWith('model-transform-')) {
-        if (anchor.name === 'door-leaf-0' || anchor.name === 'door-leaf-1') leaf = anchor
+        if (/^door-leaf-\d+$/.test(anchor.name)) leaf = anchor
         anchor = anchor.parent
       }
       if (!anchor) return

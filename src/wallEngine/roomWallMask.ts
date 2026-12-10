@@ -3,6 +3,7 @@ import type { WallMeshFace } from './wallMesh.ts'
 export type RoomWallMaskFrame = {
   minU: number; maxU: number; bottom: number; top: number; tx: number; tz: number
   minShade: number; maxShade: number
+  minCorner?: [number, number, number]; maxCorner?: [number, number, number]
 }
 type Frame = RoomWallMaskFrame
 type Span = Frame & { faces: WallMeshFace[] }
@@ -53,14 +54,21 @@ export function roomWallMaskFrames(
   for (const [face, frame] of frames) {
     const [x, , z] = face.vertices[0].position
     const u = x * frame.tx + z * frame.tz
-    for (const [nx, nz, d] of cornerPlanes.get(face) ?? []) {
+    for (const plane of cornerPlanes.get(face) ?? []) {
+      const [nx, nz, d] = plane
       const slope = nx * frame.tx + nz * frame.tz
       if (Math.abs(slope) < .01) continue
       const cornerU = u + (d - nx * x - nz * z) / slope
       const normalDot = nx * face.normal[0] + nz * face.normal[2]
       const shade = normalDot <= 0 ? 1 : Math.min(1, Math.abs(slope))
-      if (Math.abs(cornerU - frame.minU) < .002) frame.minShade = Math.max(frame.minShade, shade)
-      if (Math.abs(cornerU - frame.maxU) < .002) frame.maxShade = Math.max(frame.maxShade, shade)
+      if (Math.abs(cornerU - frame.minU) < .002 && shade > frame.minShade) {
+        frame.minShade = shade
+        frame.minCorner = plane
+      }
+      if (Math.abs(cornerU - frame.maxU) < .002 && shade > frame.maxShade) {
+        frame.maxShade = shade
+        frame.maxCorner = plane
+      }
     }
   }
   return frames

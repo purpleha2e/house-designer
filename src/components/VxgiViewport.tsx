@@ -5,13 +5,15 @@ import { createViewportSelection } from '../viewportSelection'
 
 type VxgiRenderer = NonNullable<Awaited<ReturnType<typeof import('../vxgiViewport.js').openVxgiViewport>>>
 
-export function VxgiViewport({ canvasRef, ready, aoStrength, roomLightShadowsEnabled, onUnavailable, live = false, selection }: {
+export function VxgiViewport({ canvasRef, ready, aoStrength, roomLightShadowsEnabled, onUnavailable, live = false, adaptExposure, transforming, selection }: {
   canvasRef: RefObject<HTMLCanvasElement | null>
   ready: boolean
   aoStrength: number
   roomLightShadowsEnabled: () => boolean
   onUnavailable: () => void
   live?: boolean
+  adaptExposure: boolean
+  transforming: boolean
   selection?: string
 }) {
   const scene = useThree(state => state.scene)
@@ -22,7 +24,7 @@ export function VxgiViewport({ canvasRef, ready, aoStrength, roomLightShadowsEna
   const canStart = ready || hasPresented
   const [overlay] = useState(() => ({ scene: new Scene(), selection: createViewportSelection() }))
   useLayoutEffect(() => () => overlay.selection.clear(), [overlay, selection])
-  const frame = useRef<(view: RootState['camera'], width: number, height: number, exposure: number, aoStrength: number, selection?: string) => void>(() => {})
+  const frame = useRef<(view: RootState['camera'], width: number, height: number, exposure: number, aoStrength: number, adaptExposure: boolean, transforming: boolean, selection?: string) => void>(() => {})
   useLayoutEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
@@ -44,12 +46,12 @@ export function VxgiViewport({ canvasRef, ready, aoStrength, roomLightShadowsEna
           if (!result) return
           if (!active || status.state === 'error') { result.dispose(); return }
           renderer = result
-          frame.current = (view, width, height, exposure, aoStrength, selection) => {
+          frame.current = (view, width, height, exposure, aoStrength, adaptExposure, transforming, selection) => {
             const queueDepth = live && status.frames > 0 ? 2 : 1
             if (inFlight >= queueDepth || status.state === 'error' || width < 1 || height < 1) return
             inFlight++
             if (selection) overlay.selection.sync(scene, overlay.scene, selection)
-            void result.render(view, width, height, exposure, status.frames === 0, aoStrength, selection ? overlay.scene : undefined).then(presented => {
+            void result.render(view, width, height, exposure, status.frames === 0, aoStrength, selection ? overlay.scene : undefined, adaptExposure, transforming).then(presented => {
               if (!active || status.state === 'error' || !presented) return
               if (presented.rebuilt) status.voxelBuilds++
               if (presented.relit) status.lightUpdates++
@@ -75,7 +77,7 @@ export function VxgiViewport({ canvasRef, ready, aoStrength, roomLightShadowsEna
   }, [canvasRef, onUnavailable, canStart, roomLightShadowsEnabled, scene, live, overlay])
 
   useFrame(({ camera, size, gl }) => {
-    frame.current(camera, Math.round(size.width), Math.round(size.height), gl.toneMappingExposure, aoStrength, live ? selection : undefined)
+    frame.current(camera, Math.round(size.width), Math.round(size.height), gl.toneMappingExposure, aoStrength, adaptExposure, transforming, selection)
   }, 3)
   return null
 }

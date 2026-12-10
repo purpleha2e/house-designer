@@ -9,7 +9,7 @@ export function openVxgiViewport(
   live?: boolean,
 ): Promise<{
   dispose(): void
-  render(view: Camera, width: number, height: number, exposure: number, force: boolean, aoStrength?: number, selection?: Scene): Promise<{
+  render(view: Camera, width: number, height: number, exposure: number, force: boolean, aoStrength?: number, selection?: Scene, adaptExposure?: boolean, transforming?: boolean): Promise<{
     rebuilt: boolean
     relit: boolean
     objectMoved?: boolean

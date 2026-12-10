@@ -1,9 +1,12 @@
-import type { FloorLevel } from './types'
+import type { FloorLevel, PlacedModel } from './types'
 
 const placementFields = new Set(['position', 'rotation', 'height', 'scale', 'widthScale', 'depthScale', 'flipped', 'mirrored'])
 const lightFields = new Set(['lightPower', 'lightEnabled', 'lightColor', 'lightSpread', 'lightDistance', 'lightFalloff', 'lightDiameter', 'linkedLightId'])
 
-export function canRelightFloorChanges(previous: FloorLevel[], next: FloorLevel[], allowPlacement: boolean) {
+export const canRelightModelPlacement = (model: PlacedModel) =>
+  !model.wallAttachment && !model.bayWindow && !model.roofAttachment && !model.dormerAttachment
+
+export function canRelightFloorChanges(previous: FloorLevel[], next: FloorLevel[], allowDoorMotion: boolean) {
   if (previous === next) return true
   return previous.length === next.length && next.every((floor, i) => {
     const old = previous[i]
@@ -16,9 +19,10 @@ export function canRelightFloorChanges(previous: FloorLevel[], next: FloorLevel[
     return floor.models.every((model, j) => {
       const before = old.models[j]
       if (model === before) return true
-      const movable = allowPlacement && !model.wallAttachment && !model.bayWindow && !model.roofAttachment && !model.dormerAttachment
+      const movable = canRelightModelPlacement(model) && canRelightModelPlacement(before)
       return [...new Set([...Object.keys(model), ...Object.keys(before)])].every(key =>
-        lightFields.has(key) || (movable && placementFields.has(key)) || model[key as keyof typeof model] === before[key as keyof typeof model])
+        (allowDoorMotion && key === 'doorLeafAngles') || lightFields.has(key) ||
+        (movable && placementFields.has(key)) || model[key as keyof typeof model] === before[key as keyof typeof model])
     })
   })
 }

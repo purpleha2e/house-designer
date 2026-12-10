@@ -9,6 +9,7 @@ import type { PackedBuffer } from './indirectBufferCodec.ts'
 import { DAYLIGHT_TRANSPORT_VERSION, type DaylightSkyMode } from './daylightSky.ts'
 import { indirectSHCoefficientCount, type IndirectSHOrder } from './indirectSH.ts'
 import { normalizeSunStrength } from './sunStrength.ts'
+import { normalizeModelPreferences, type ModelPreferences } from './modelPreferences.ts'
 
 // Visibility must include source meshes hidden by render batching. Older bakes
 // may miss doors/stairs; retain their display while preparing the corrected bake.
@@ -50,16 +51,23 @@ export type SavedIndirectLighting = {
 }
 
 /** Order-independent, portable key; navigation and background plan images are not lighting edits. */
-export function indirectProjectKey(project: { floors: FloorLevel[]; sunPosition?: SunPosition; surfaceAssignments?: SurfaceMaterialAssignment[] }) {
+export function indirectProjectKey(project: {
+  floors: FloorLevel[]
+  sunPosition?: SunPosition
+  surfaceAssignments?: SurfaceMaterialAssignment[]
+  modelPreferences?: ModelPreferences
+}) {
   const sun = project.sunPosition ?? { azimuth: Math.atan2(6, 4), elevation: .78 }
   const strength = normalizeSunStrength(sun.strength)
+  const { skirtingProfile } = normalizeModelPreferences(project.modelPreferences)
   return indirectContentKey({ floors: [...project.floors].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
     .map(floor => {
       const { groundImage: _image, name: _name, rooms, ...geometry } = floor
       return { ...geometry, rooms: rooms?.map(room => ({ ...room, labelPosition: undefined })) }
     }),
   sun: { ...sun, strength: strength === 1 ? undefined : strength },
-  assignments: project.surfaceAssignments ?? [] })
+  assignments: project.surfaceAssignments ?? [],
+  skirtingProfile: skirtingProfile === 'basic' ? undefined : skirtingProfile })
 }
 
 export function indirectContentKey(value: unknown): string {

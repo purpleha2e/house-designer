@@ -21,6 +21,17 @@ try {
   await browser.evaluate('editRayRoom("lamp")')
   const lit = await sample()
   assert.ok(lit.mean > 20, `Interior lamp failed to illuminate the room: ${lit.mean}`)
+  await browser.evaluate('editRayRoom("dim")')
+  const dim = await sample()
+  await browser.evaluate('window.adaptRayExposure = true')
+  let adapted = await sample()
+  const deadline = Date.now() + 10000
+  while (adapted.mean < dim.mean + 3 && Date.now() < deadline) adapted = await sample()
+  assert.ok(adapted.mean > dim.mean + 3, `Room exposure should lift a dim, lamp-lit traced image (${dim.mean} to ${adapted.mean})`)
+  await browser.evaluate('window.adaptRayExposure = false; new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+  assert.ok(Math.abs((await sample()).mean - dim.mean) < 1, 'Turning exposure off restores the completed trace')
+  await browser.evaluate('editRayRoom("lamp")')
+  await sample()
   await browser.evaluate('editRayRoom("move")')
   const moved = await sample()
   const difference = moved.pixels.reduce((sum, value, i) => sum + Math.abs(value - lit.pixels[i]), 0) / moved.pixels.length

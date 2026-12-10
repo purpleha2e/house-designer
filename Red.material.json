@@ -1,0 +1,19 @@
+{
+  "id": "local-material-a443ee75-55c9-4e57-823d-af01731ca5f0",
+  "manufacturer": "My materials",
+  "folder": "Paint",
+  "productName": "Red",
+  "category": "wall-covering",
+  "collection": "Local library",
+  "pbr": {
+    "baseColor": "#ff0000",
+    "roughness": 0,
+    "metalness": 0,
+    "normalStrength": 1,
+    "realWorldWidthMeters": 1,
+    "realWorldHeightMeters": 1,
+    "imageBasedLighting": false,
+    "textureSourceHashes": {}
+  },
+  "maxTextureSize": 1024
+}

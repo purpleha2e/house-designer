@@ -1,5 +1,6 @@
 import type { FloorLevel, SunPosition, SurfaceMaterialAssignment, SurfaceMaterialProduct, SavedThreeDViewState, ThreeDViewCameraState } from '../types'
 import type { ModelDefinition } from '../models/modelLibrary'
+import type { ModelPreferences } from '../modelPreferences'
 
 export type PublishedHouse = {
   title: string
@@ -8,6 +9,7 @@ export type PublishedHouse = {
     activeFloorId?: string
     floors: FloorLevel[]
     modelDefinitions?: ModelDefinition[]
+    modelPreferences?: ModelPreferences
     surfaceAssignments?: SurfaceMaterialAssignment[]
     sunPosition?: SunPosition
     threeDView?: SavedThreeDViewState

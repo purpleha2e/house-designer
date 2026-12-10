@@ -1,5 +1,18 @@
 import { createBrowserTestProfile, spawnBrowserTest } from './browserTestProcess.mjs'
 
+// Exposure converges with elapsed time. Sample the final idle frame on both
+// fast GPUs and software adapters, independent of the refresh rate.
+export async function waitForVoxelExposure(browser) {
+  await browser.wait(`(() => {
+    const frame = roofWallScene().scene.userData.vxgiViewport.frames
+    if (window.exposureFrame !== frame) {
+      window.exposureFrame = frame
+      window.exposureFrameTime = performance.now()
+    }
+    return performance.now() - window.exposureFrameTime > 500
+  })()`)
+}
+
 /** Isolated real WebGL browser, with bounded protocol requests and cleanup. */
 export async function lightingBrowser(options={}) {
   const browser=spawnBrowserTest('C:/Program Files/Google/Chrome/Application/chrome.exe',[

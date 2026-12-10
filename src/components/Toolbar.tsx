@@ -8,6 +8,7 @@ type ToolbarProps = {
   onEngineConsoleOpenChange: (isOpen: boolean) => void
   onNewProject: () => void
   onOpenSettings: () => void
+  onOpenModelPreferences?: () => void
   onOpenMaterialEditor: () => void
   onOpenObjectBrowser?: () => void
   onOpenKitchenDesigner?: () => void
@@ -34,6 +35,7 @@ export function Toolbar({
   onLoadRecentProject,
   onNewProject,
   onOpenSettings,
+  onOpenModelPreferences,
   onOpenMaterialEditor,
   onOpenObjectBrowser,
   onOpenKitchenDesigner,
@@ -55,6 +57,8 @@ export function Toolbar({
         <h1>Habreno</h1>
       </div>
       <button type="button" aria-haspopup="dialog" onClick={() => { onClose(); onOpenSettings() }}>Settings</button>
+      {onOpenModelPreferences && <button type="button" aria-haspopup="dialog"
+        onClick={() => { onClose(); onOpenModelPreferences() }}>Model preferences</button>}
       {onOpenPortalAccount && <button type="button" onClick={() => { onOpenPortalAccount(); onClose() }}>
         {isPortalSignedIn ? 'Catalogue account' : 'Catalogue admin sign-in'}
       </button>}

@@ -634,7 +634,7 @@ export function buildFloorWallSurfaceFaces({
   if (useWallBodyPerimeterMesh) {
     const smallestRoomsFirst = [...rooms].sort((a, b) => a.area - b.area)
     const roomFacesBySide = new Map<string, WallMeshFace[]>()
-    const mitredTips: WallMeshFace[] = []
+    const mitredTips = new Map<string, WallMeshFace[]>()
     const sideKey = (face: WallMeshFace) => `${face.wallId}:${face.pickSource.side}`
     for (const face of structuralFaces) {
       if (face.kind !== 'side' || face.lightingReceiverPlane || face.materialSource.role === 'cap' ||
@@ -658,21 +658,33 @@ export function buildFloorWallSurfaceFaces({
         roomFacesBySide.set(key, neighbours)
       } else {
         const along = getDistanceAlongWall(wall, sample)
-        if (along < 0 || along > distance(wall.start, wall.end)) mitredTips.push(face)
-      }
-    }
-    // The room polygon simplifies corners, so an otherwise coplanar mitred
-    // tip can miss the room test. Let it continue the same wall face's mask.
-    for (const tip of mitredTips) {
-      const interval = getWallFaceHorizontalInterval(tip, wallsById)
-      const roomsAtJoin = new Set<string | undefined>()
-      for (const neighbour of roomFacesBySide.get(sideKey(tip)) ?? []) {
-        const side = getWallFaceHorizontalInterval(neighbour, wallsById)
-        if (Math.abs(side.start - interval.end) < 0.001 || Math.abs(side.end - interval.start) < 0.001) {
-          roomsAtJoin.add(neighbour.maskRoomSignature)
+        if (Math.min(along, distance(wall.start, wall.end) - along) < wall.thickness / 2) {
+          const key = sideKey(face)
+          const tips = mitredTips.get(key) ?? []
+          tips.push(face)
+          mitredTips.set(key, tips)
         }
       }
-      if (roomsAtJoin.size === 1) tip.maskRoomSignature = roomsAtJoin.values().next().value
+    }
+    // At angled junctions the detected room outline can step behind the
+    // actual wall face. A window jamb can split this mitre into several
+    // strips. Continue the mask across touching strips on the same side,
+    // only when the whole run meets a single known room.
+    for (const [key, tips] of mitredTips) {
+      const spans = tips.map(face => ({ face, ...getWallFaceHorizontalInterval(face, wallsById) }))
+        .sort((a, b) => a.start - b.start)
+      const neighbours = (roomFacesBySide.get(key) ?? []).map(face =>
+        ({ room: face.maskRoomSignature!, ...getWallFaceHorizontalInterval(face, wallsById) }))
+      for (let i = 0; i < spans.length;) {
+        const first = i, start = spans[i].start
+        let end = spans[i++].end
+        while (i < spans.length && spans[i].start <= end + .001) end = Math.max(end, spans[i++].end)
+        const roomsAtJoin = new Set(neighbours.filter(n => n.start <= end + .001 && n.end >= start - .001).map(n => n.room))
+        if (roomsAtJoin.size === 1) {
+          const [signature] = roomsAtJoin
+          for (let j = first; j < i; j++) spans[j].face.maskRoomSignature = signature
+        }
+      }
     }
     return structuralFaces
   }

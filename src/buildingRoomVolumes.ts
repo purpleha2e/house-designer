@@ -127,7 +127,7 @@ export function buildBuildingRoomVolumes(floors: FloorLevel[], roofs: BuildingRo
       face, thickness: 0, bottomY, floorId: floor.id, roofId, roomVolume: true,
     })))
     // Exterior fittings cannot become a ceiling boundary. Include the full
-    // horizontal room as well as any vaulted space above it, independently of
+    // dhorizontal room as well as any vaulted space above it, independently of
     // the roof's wall-clipping and fitting options. Structural roof skins still
     // use the inner roof envelope in `cuts` so joined valleys remain intact.
     const exteriorTrimCap = buildRoomCeilingEnvelope(roofs

@@ -5967,6 +5967,84 @@
       "previewUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%22-0.5700000000000001%20-1.995%201.1400000000000001%203.99%22%3E%3Cpolygon%20points%3D%22-0.45%2C1.875%200.45%2C1.875%200.45%2C1.625%20-0.45%2C1.625%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C1.625%200.45%2C1.625%200.45%2C1.375%20-0.45%2C1.375%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C1.375%200.45%2C1.375%200.45%2C1.125%20-0.45%2C1.125%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C1.125%200.45%2C1.125%200.45%2C0.875%20-0.45%2C0.875%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C0.875%200.45%2C0.875%200.45%2C0.625%20-0.45%2C0.625%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C0.625%200.45%2C0.625%200.45%2C0.375%20-0.45%2C0.375%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C0.375%200.45%2C0.375%200.45%2C0.125%20-0.45%2C0.125%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C0.125%200.45%2C0.125%200.45%2C-0.125%20-0.45%2C-0.125%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C-0.125%200.45%2C-0.125%200.45%2C-0.375%20-0.45%2C-0.375%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C-0.375%200.45%2C-0.375%200.45%2C-0.625%20-0.45%2C-0.625%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C-0.625%200.45%2C-0.625%200.45%2C-0.875%20-0.45%2C-0.875%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C-0.875%200.45%2C-0.875%200.45%2C-1.125%20-0.45%2C-1.125%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C-1.125%200.45%2C-1.125%200.45%2C-1.375%20-0.45%2C-1.375%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C-1.375%200.45%2C-1.375%200.45%2C-1.625%20-0.45%2C-1.625%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3Cpolygon%20points%3D%22-0.45%2C-1.625%200.45%2C-1.625%200.45%2C-1.875%20-0.45%2C-1.875%22%20fill%3D%22%23a87948%22%20stroke%3D%22%23405368%22%20stroke-width%3D%22.012%22%2F%3E%3C%2Fsvg%3E"
     },
     {
+      "id": "custom-window-02d81e2c-943c-42e9-a196-a0636a00789e",
+      "name": "2600x1200 Bay Window · right",
+      "category": "My windows",
+      "objectType": "window",
+      "wallMount": "window",
+      "shape": "box",
+      "color": "#7f7f7a",
+      "width": 0.54,
+      "height": 1.2,
+      "depth": 0.08,
+      "windowDesign": {
+        "version": 1,
+        "width": 0.54,
+        "height": 1.2,
+        "depth": 0.08,
+        "frame": 0.06,
+        "divider": 0.02,
+        "color": "#7f7f7a",
+        "frameMaterialId": "local-material-ba1cc100-5880-49be-aa4d-ffdbdee61df0",
+        "frameDetail": "detailed",
+        "separatorDetail": "detailed",
+        "rebatedSashes": true,
+        "frameTextureScale": 0.1,
+        "cill": {
+          "detail": "detailed",
+          "projection": 0.078
+        },
+        "layout": {
+          "kind": "split",
+          "axis": "y",
+          "ratio": 0.5,
+          "children": [
+            {
+              "kind": "split",
+              "axis": "x",
+              "ratio": 0.5,
+              "children": [
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                },
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                }
+              ]
+            },
+            {
+              "kind": "split",
+              "axis": "x",
+              "ratio": 0.5,
+              "children": [
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                },
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                }
+              ]
+            }
+          ]
+        },
+        "frameMitres": {
+          "left": -0.9999999999999994,
+          "right": 0
+        }
+      },
+      "localBounds": {
+        "minX": -0.38799999999999996,
+        "maxX": 0.27,
+        "minZ": -0.23999999999999996,
+        "maxZ": 0.158
+      },
+      "previewUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%200.54%201.2%22%3E%3Crect%20x%3D%220%22%20y%3D%220%22%20width%3D%220.54%22%20height%3D%221.2%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.091%22%20width%3D%220.169%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.28%22%20y%3D%220.091%22%20width%3D%220.169%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.61%22%20width%3D%220.169%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.28%22%20y%3D%220.61%22%20width%3D%220.169%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.59%22%20width%3D%220.35800000000000004%22%20height%3D%220.02%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.26%22%20y%3D%220.091%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.26%22%20y%3D%220.61%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3C%2Fsvg%3E"
+    },
+    {
       "id": "custom-window-1a955ebb-634d-4260-b2ae-d27baa7847f4",
       "name": "2600x1200 Bay Window 2",
       "category": "My windows",
@@ -7070,6 +7148,176 @@
         "maxZ": 0.08
       },
       "previewUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201.2%201.1%22%3E%3Crect%20x%3D%220%22%20y%3D%220%22%20width%3D%221.2%22%20height%3D%221.1%22%20fill%3D%22%23ffffff%22%2F%3E%3Crect%20x%3D%220.05%22%20y%3D%220.05%22%20width%3D%220.25249999999999995%22%20height%3D%220.2608580559877966%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.32249999999999995%22%20y%3D%220.05%22%20width%3D%220.25249999999999995%22%20height%3D%220.2608580559877966%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.05%22%20y%3D%220.3608580559877966%22%20width%3D%220.5249999999999999%22%20height%3D%220.6891419440122033%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.625%22%20y%3D%220.05%22%20width%3D%220.25249999999999995%22%20height%3D%220.260989010989011%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.8975%22%20y%3D%220.05%22%20width%3D%220.25249999999999995%22%20height%3D%220.260989010989011%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.625%22%20y%3D%220.360989010989011%22%20width%3D%220.5249999999999999%22%20height%3D%220.689010989010989%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.575%22%20y%3D%220.05%22%20width%3D%220.05%22%20height%3D%221%22%20fill%3D%22%23ffffff%22%2F%3E%3Crect%20x%3D%220.05%22%20y%3D%220.3108580559877966%22%20width%3D%220.5249999999999999%22%20height%3D%220.05%22%20fill%3D%22%23ffffff%22%2F%3E%3Crect%20x%3D%220.30249999999999994%22%20y%3D%220.05%22%20width%3D%220.02%22%20height%3D%220.2608580559877966%22%20fill%3D%22%23ffffff%22%2F%3E%3Crect%20x%3D%220.625%22%20y%3D%220.310989010989011%22%20width%3D%220.5249999999999999%22%20height%3D%220.05%22%20fill%3D%22%23ffffff%22%2F%3E%3Crect%20x%3D%220.8775%22%20y%3D%220.05%22%20width%3D%220.02%22%20height%3D%220.260989010989011%22%20fill%3D%22%23ffffff%22%2F%3E%3C%2Fsvg%3E"
+    },
+    {
+      "id": "custom-window-5c2f2a61-7a62-4209-967a-24e1e3048664",
+      "name": "2600x1200 Bay Window · centre",
+      "category": "My windows",
+      "objectType": "window",
+      "wallMount": "window",
+      "shape": "box",
+      "color": "#7f7f7a",
+      "width": 2.830000000000001,
+      "height": 1.2,
+      "depth": 0.08,
+      "windowDesign": {
+        "version": 1,
+        "width": 2.830000000000001,
+        "height": 1.2,
+        "depth": 0.08,
+        "frame": 0.06,
+        "divider": 0.02,
+        "color": "#7f7f7a",
+        "frameMaterialId": "local-material-ba1cc100-5880-49be-aa4d-ffdbdee61df0",
+        "frameDetail": "detailed",
+        "separatorDetail": "detailed",
+        "rebatedSashes": true,
+        "frameTextureScale": 0.1,
+        "cill": {
+          "detail": "detailed",
+          "projection": 0.078
+        },
+        "layout": {
+          "kind": "split",
+          "axis": "x",
+          "ratio": 0.32578616352201256,
+          "frameDivider": true,
+          "dividerWidth": 0.06,
+          "children": [
+            {
+              "kind": "split",
+              "axis": "y",
+              "ratio": 0.5,
+              "children": [
+                {
+                  "kind": "split",
+                  "axis": "x",
+                  "ratio": 0.5,
+                  "children": [
+                    {
+                      "kind": "pane",
+                      "opening": "fixed"
+                    },
+                    {
+                      "kind": "pane",
+                      "opening": "fixed"
+                    }
+                  ]
+                },
+                {
+                  "kind": "split",
+                  "axis": "x",
+                  "ratio": 0.5,
+                  "children": [
+                    {
+                      "kind": "pane",
+                      "opening": "fixed"
+                    },
+                    {
+                      "kind": "pane",
+                      "opening": "fixed"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "kind": "split",
+              "axis": "x",
+              "ratio": 0.49999999999999994,
+              "frameDivider": true,
+              "dividerWidth": 0.06,
+              "children": [
+                {
+                  "kind": "split",
+                  "axis": "y",
+                  "ratio": 0.5,
+                  "children": [
+                    {
+                      "kind": "split",
+                      "axis": "x",
+                      "ratio": 0.5,
+                      "children": [
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        },
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        }
+                      ]
+                    },
+                    {
+                      "kind": "split",
+                      "axis": "x",
+                      "ratio": 0.5,
+                      "children": [
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        },
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "kind": "split",
+                  "axis": "y",
+                  "ratio": 0.5,
+                  "children": [
+                    {
+                      "kind": "split",
+                      "axis": "x",
+                      "ratio": 0.5,
+                      "children": [
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        },
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        }
+                      ]
+                    },
+                    {
+                      "kind": "split",
+                      "axis": "x",
+                      "ratio": 0.5,
+                      "children": [
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        },
+                        {
+                          "kind": "pane",
+                          "opening": "fixed"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "frameMitres": {
+          "left": -1.0000000000000024,
+          "right": 1.0000000000000024
+        }
+      },
+      "localBounds": {
+        "minX": -1.5330000000000008,
+        "maxX": 1.5330000000000008,
+        "minZ": -0.23999999999999996,
+        "maxZ": 0.158
+      },
+      "previewUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%202.830000000000001%201.2%22%3E%3Crect%20x%3D%220%22%20y%3D%220%22%20width%3D%222.830000000000001%22%20height%3D%221.2%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.091%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.5016666666666667%22%20y%3D%220.091%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.61%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.5016666666666667%22%20y%3D%220.61%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.0143333333333335%22%20y%3D%220.091%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.4250000000000003%22%20y%3D%220.091%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.0143333333333335%22%20y%3D%220.61%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.4250000000000003%22%20y%3D%220.61%22%20width%3D%220.3906666666666667%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.937666666666667%22%20y%3D%220.091%22%20width%3D%220.39066666666666683%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%222.348333333333334%22%20y%3D%220.091%22%20width%3D%220.39066666666666683%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%221.937666666666667%22%20y%3D%220.61%22%20width%3D%220.39066666666666683%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%222.348333333333334%22%20y%3D%220.61%22%20width%3D%220.39066666666666683%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.9233333333333336%22%20y%3D%220.06%22%20width%3D%220.06%22%20height%3D%221.08%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.59%22%20width%3D%220.8013333333333335%22%20height%3D%220.02%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.4816666666666667%22%20y%3D%220.091%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.4816666666666667%22%20y%3D%220.61%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%221.8466666666666671%22%20y%3D%220.06%22%20width%3D%220.06%22%20height%3D%221.08%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%221.0143333333333335%22%20y%3D%220.59%22%20width%3D%220.8013333333333335%22%20height%3D%220.02%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%221.4050000000000002%22%20y%3D%220.091%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%221.4050000000000002%22%20y%3D%220.61%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%221.937666666666667%22%20y%3D%220.59%22%20width%3D%220.8013333333333337%22%20height%3D%220.02%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%222.328333333333334%22%20y%3D%220.091%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%222.328333333333334%22%20y%3D%220.61%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3C%2Fsvg%3E"
     },
     {
       "id": "custom-window-5e92b417-417c-4a37-8016-25b4ce796aa0",
@@ -8262,6 +8510,84 @@
       "previewUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%200.4%201.8%22%3E%3Crect%20x%3D%220%22%20y%3D%220%22%20width%3D%220.4%22%20height%3D%221.8%22%20fill%3D%22%23ffffff%22%2F%3E%3Crect%20x%3D%220.06%22%20y%3D%220.06%22%20width%3D%220.28%22%20height%3D%221.6800000000000002%22%20fill%3D%22%23a8cfdf%22%2F%3E%3C%2Fsvg%3E"
     },
     {
+      "id": "custom-window-fd1b49fb-e01b-4735-a01b-cc13e094f6a8",
+      "name": "2600x1200 Bay Window · left",
+      "category": "My windows",
+      "objectType": "window",
+      "wallMount": "window",
+      "shape": "box",
+      "color": "#7f7f7a",
+      "width": 0.5399999999999999,
+      "height": 1.2,
+      "depth": 0.08,
+      "windowDesign": {
+        "version": 1,
+        "width": 0.5399999999999999,
+        "height": 1.2,
+        "depth": 0.08,
+        "frame": 0.06,
+        "divider": 0.02,
+        "color": "#7f7f7a",
+        "frameMaterialId": "local-material-ba1cc100-5880-49be-aa4d-ffdbdee61df0",
+        "frameDetail": "detailed",
+        "separatorDetail": "detailed",
+        "rebatedSashes": true,
+        "frameTextureScale": 0.1,
+        "cill": {
+          "detail": "detailed",
+          "projection": 0.078
+        },
+        "layout": {
+          "kind": "split",
+          "axis": "y",
+          "ratio": 0.5,
+          "children": [
+            {
+              "kind": "split",
+              "axis": "x",
+              "ratio": 0.5,
+              "children": [
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                },
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                }
+              ]
+            },
+            {
+              "kind": "split",
+              "axis": "x",
+              "ratio": 0.5,
+              "children": [
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                },
+                {
+                  "kind": "pane",
+                  "opening": "fixed"
+                }
+              ]
+            }
+          ]
+        },
+        "frameMitres": {
+          "left": 0,
+          "right": 0.9999999999999994
+        }
+      },
+      "localBounds": {
+        "minX": -0.26999999999999996,
+        "maxX": 0.3879999999999999,
+        "minZ": -0.23999999999999996,
+        "maxZ": 0.158
+      },
+      "previewUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%200.5399999999999999%201.2%22%3E%3Crect%20x%3D%220%22%20y%3D%220%22%20width%3D%220.5399999999999999%22%20height%3D%221.2%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.091%22%20width%3D%220.16899999999999996%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.2799999999999999%22%20y%3D%220.091%22%20width%3D%220.16899999999999996%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.61%22%20width%3D%220.16899999999999996%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.2799999999999999%22%20y%3D%220.61%22%20width%3D%220.16899999999999996%22%20height%3D%220.499%22%20fill%3D%22%23a8cfdf%22%2F%3E%3Crect%20x%3D%220.091%22%20y%3D%220.59%22%20width%3D%220.35799999999999993%22%20height%3D%220.02%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.25999999999999995%22%20y%3D%220.091%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3Crect%20x%3D%220.25999999999999995%22%20y%3D%220.61%22%20width%3D%220.02%22%20height%3D%220.499%22%20fill%3D%22%237f7f7a%22%2F%3E%3C%2Fsvg%3E"
+    },
+    {
       "category": "Bathroom",
       "catalogueDetails": {
         "manufacturer": "House Designer",
@@ -8521,8 +8847,8 @@
     }
   ],
   "sunPosition": {
-    "azimuth": -1.5707963267948966,
-    "elevation": 0.48727272727272725,
+    "azimuth": 2.804917834203066,
+    "elevation": 0.660627851989383,
     "strength": 1
   },
   "surfaceAssignments": [
@@ -21457,15 +21783,15 @@
   "threeDView": {
     "camera": {
       "position": {
-        "x": 0.591334718006897,
-        "y": 1.3422940920983002,
-        "z": 11.003193114188162
+        "x": 4.206563217415855,
+        "y": 1.58291111771562,
+        "z": 2.1145550176923114
       },
       "quaternion": {
-        "w": 0.9748005762493738,
-        "x": -0.016961451128357917,
-        "y": -0.22239867579347894,
-        "z": -0.0038697189583088666
+        "w": 0.3018512351629015,
+        "x": -0.022498703599640194,
+        "y": 0.9504530235497276,
+        "z": 0.07084271446060765
       }
     },
     "floorViewId": "all",

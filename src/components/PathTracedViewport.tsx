@@ -40,6 +40,7 @@ type Props = {
   skyStrength: number
   lamps: IndirectLiveInput
   exposure: number
+  adaptExposure: boolean
 }
 
 export function PathTracedViewport(props: Props) {
@@ -138,7 +139,7 @@ export function PathTracedViewport(props: Props) {
     }
     try {
       if (props.selection) overlay.selection.sync(scene, overlay.scene, props.selection)
-      canvas.hidden = !driver.draw(camera, size.width, size.height, props.exposure, input, props.selection ? overlay.scene : undefined)
+      canvas.hidden = !driver.draw(camera, size.width, size.height, props.exposure, input, props.selection ? overlay.scene : undefined, props.adaptExposure)
       scene.userData.pathPreview.presented = !canvas.hidden
     }
     catch (error) { fail(error) }

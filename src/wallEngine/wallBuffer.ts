@@ -259,16 +259,23 @@ export function buildWallBufferGeometryPayload(
         first.materialIndex - second.materialIndex || first.order - second.order,
     )
     .forEach(({ face, materialIndex }) => {
+      // Continue corner attenuation across coplanar wall pieces. A short
+      // end piece can be narrower than the lighting voxel at a bay return.
+      const maskFrame = maskFrames?.get(face)
+      const cornerPlanes = [...(corners.get(face) ?? [])]
+      for (const plane of [maskFrame?.minCorner, maskFrame?.maxCorner]) {
+        if (plane && !cornerPlanes.some(p => p.every((n, i) => Math.abs(n - plane[i]) < .0001))) cornerPlanes.push(plane)
+      }
       const group = pushFaceBuffers({
         face,
         lightingReceiverOffsets,
         lightingCornerPlanes,
-        cornerPlanes: corners.get(face) ?? [],
+        cornerPlanes,
         normals,
         positions,
         uvs,
         conformed: conformed.get(face),
-        roomMaskUv, maskFrame: maskFrames?.get(face),
+        roomMaskUv, maskFrame,
       })
       const pickTarget = pickTargetFromFace(face, floorId, groupBy)
       const previousGroup = groups[groups.length - 1]

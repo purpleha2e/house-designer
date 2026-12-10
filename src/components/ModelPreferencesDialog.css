@@ -1,0 +1,12 @@
+.model-preferences-dialog fieldset { border: 0; padding: 0; margin: 1rem 0 0; }
+.model-preferences-dialog legend { font-size: .9rem; font-weight: 600; padding: 0; }
+.model-preferences-dialog .skirting-profile-option {
+  display: grid; grid-template-columns: auto 1.35rem 1fr; gap: .8rem;
+  padding: .55rem .75rem; border: 1px solid #c8d5e3; border-radius: .4rem; cursor: pointer;
+}
+.model-preferences-dialog .skirting-profile-option:has(input:checked) { background: #eaf3fd; border-color: #245c91; }
+.skirting-profile-option strong, .skirting-profile-option small { display: block; }
+.skirting-profile-option small { margin-top: .2rem; color: #3e536a; }
+.skirting-profile-sample { height: 2.6rem; position: relative; border: solid #8196ac; border-width: 0 0 1px 1px; }
+.skirting-profile-sample > span { position: absolute; inset: 0; background: #52718d; }
+.model-preferences-dialog footer button:first-child { margin-right: 0; }

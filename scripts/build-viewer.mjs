@@ -161,6 +161,7 @@ async function prepare(projectPath, title, allowUnbaked = false, retiredModelIds
     activeFloorId: project.activeFloorId,
     floors: project.floors.map(({ groundImage, ...floor }) => floor),
     modelDefinitions: mergedDefinitions,
+    modelPreferences: project.modelPreferences,
     surfaceAssignments: project.surfaceAssignments ?? [],
     sunPosition: project.sunPosition,
     threeDView: project.threeDView,

@@ -1,11 +1,14 @@
-import { BoxGeometry, Matrix4, Vector3 } from 'three-vxgi/webgpu'
+import { BoxGeometry, Layers, Matrix4, Vector3 } from 'three-vxgi/webgpu'
 import { collectSceneTriangles, TRIANGLE_STRIDE } from 'three-vxgi/addons/lighting/vxgi/VXGISceneCollector.js'
 
-// The static grid includes walls, roofs, openings and slabs. Furniture uses
-// its component bounds for diffuse transport, and its detailed mesh for
-// primary visibility and direct shadows. Only moved triangle ranges upload.
-export function createLiveVoxelGeometry() {
-  const box = new BoxGeometry(1, 1, 1)
+// Save the building occupancy for the skylight solve. Full VXGI then adds
+// detailed furniture to the bounce volume. Live adds simplified bounds so
+// moving furniture only requires updating its triangle ranges.
+export function createVoxelGeometry(detailLayer) {
+  const detailed = detailLayer !== undefined
+  const box = detailed ? null : new BoxGeometry(1, 1, 1)
+  const architectureLayers = new Layers(), detailLayers = new Layers()
+  if (detailed) detailLayers.set(detailLayer)
   const parts = []
   const centre = new Vector3(), size = new Vector3(), point = new Vector3()
   const minimumSize = new Vector3(.012, .012, .012)
@@ -24,6 +27,16 @@ export function createLiveVoxelGeometry() {
     parts.push({ display, local, material, previous: new Matrix4() })
   }
   function collect(scene, options) {
+    if (detailed) {
+      architectureLayers.mask = options.layers.mask & ~detailLayers.mask
+      const building = collectSceneTriangles(scene, { ...options, layers: architectureLayers })
+      const furniture = collectSceneTriangles(scene, { ...options, layers: detailLayers })
+      staticCount = building.count
+      const data = new Float32Array(building.data.length + furniture.data.length)
+      data.set(building.data)
+      data.set(furniture.data, building.data.length)
+      return { data, count: building.count + furniture.count }
+    }
     const building = collectSceneTriangles(scene, options)
     staticCount = building.count
     let offset = building.data.length
@@ -74,7 +87,8 @@ export function createLiveVoxelGeometry() {
       building.dispose()
     }
     const device = renderer.backend.device
-    for (const attribute of [volume._occupancyAttribute, volume._triangleIdAttribute]) {
+    const attributes = detailed ? [volume._occupancyAttribute] : [volume._occupancyAttribute, volume._triangleIdAttribute]
+    for (const attribute of attributes) {
       const working = renderer.backend.get(attribute).buffer
       const snapshot = device.createBuffer({ size: working.size, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
       snapshots.push({ working, snapshot })
@@ -120,5 +134,5 @@ export function createLiveVoxelGeometry() {
       return new Uint32Array(staging.getMappedRange().slice(0))
     } finally { staging.destroy() }
   }
-  return { add, collect, build, update, readArchitecture, dispose() { releaseSnapshots(); box.dispose() } }
+  return { add, collect, build, update, readArchitecture, dispose() { releaseSnapshots(); box?.dispose() } }
 }

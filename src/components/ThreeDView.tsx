@@ -100,7 +100,7 @@ import { LumenOptions, LumenViewport, type LumenTraceMethod } from './LumenGI'
 import { VxgiViewport } from './VxgiViewport'
 import { NearbyLightSwitches } from './NearbyLightSwitches'
 import { PathTracedViewport } from './PathTracedViewport'
-import { canRelightFloorChanges } from '../liveLightingEdits'
+import { canRelightFloorChanges, canRelightModelPlacement } from '../liveLightingEdits'
 import { fitLumenRegion } from '../lumenRegion'
 import { isSixRayMode } from '../sixRaySampling'
 import type { SixRayOptions } from '../sixRayLighting'
@@ -289,6 +289,8 @@ import { subtractPlanCutouts, type PlanCutout, type PlanFootprint } from '../pla
 import { getSlabOpeningRevealEdges, getSlabOpeningRevealHeights, splitSlabOpeningRevealsAtWalls, trimSlabRevealsAtStairs } from '../slabOpeningReveals'
 import { STAIR_OPENING_WALL_FIT_DISTANCE } from '../stairOpeningFit'
 import { clipSkirtingAtOpenings } from '../skirtingOpenings'
+import { skirtingProfiles, type SkirtingProfile, type SkirtingProfileId } from '../modelPreferences'
+import { createSkirtingGeometry } from '../skirtingGeometry'
 import { batchSkirtingByMaterial, DEFAULT_SKIRTING_MATERIAL, type SkirtingGeometryPart } from '../skirtingBatching'
 import { snapStairApertureToWalls } from '../stairPlacement'
 import { getStairLandingPosition } from '../stairLandings'
@@ -442,6 +444,7 @@ type ThreeDViewProps = {
   selectedSurface: SelectableSurface | null
   selectedWallId: string | null
   sceneRevision: number
+  skirtingProfile?: SkirtingProfileId
   showAllFloors: boolean
   showImages?: boolean
   surfaceAssignments: SurfaceMaterialAssignment[]
@@ -907,9 +910,6 @@ const MAIN_THREAD_STALL_THRESHOLD_MS = 450
 const MAIN_THREAD_STALL_STATUS_COOLDOWN_MS = 6000
 const SCENE_PREPARATION_TIMEOUT_MS = 15000
 const SHADER_WARMUP_TIMEOUT_MS = 10000
-const SKIRTING_HEIGHT_METERS = 0.09
-const SKIRTING_DEPTH_METERS = 0.018
-const SKIRTING_DOOR_CHAMFER_METERS = SKIRTING_DEPTH_METERS
 const SKIRTING_MIN_SEGMENT_METERS = 0.05
 const SKIRTING_OPENING_FLOOR_TOLERANCE_METERS = 0.03
 const SKIRTING_OPENING_EDGE_CLEARANCE_METERS = 0
@@ -1810,7 +1810,11 @@ function SunLight({
       />
       <directionalLight
         ref={lightRef}
-        userData={{ houseDesignerRole: 'sun-light', daylightSkyMode: skyMode, daylightSkyStrength: skyStrength, daylightEnabled: enabled }}
+        userData-houseDesignerRole="sun-light"
+        userData-daylightSkyMode={skyMode}
+        userData-daylightSkyStrength={skyStrength}
+        userData-daylightEnabled={enabled}
+        userData-daylightElevation={lightDirection.elevation}
         castShadow={shadows}
         shadow-autoUpdate={false}
         shadow-mapSize-width={shadowMapSize}
@@ -5941,6 +5945,7 @@ function getDoorwayClipIntervalsForSkirtingSegment(
   segmentEnd: Point,
   renderedWalls: RenderedWall[],
   models: PlacedModel[],
+  skirtingHeight: number,
 ) {
   const segmentDx = segmentEnd.x - segmentStart.x
   const segmentDy = segmentEnd.y - segmentStart.y
@@ -6025,7 +6030,7 @@ function getDoorwayClipIntervalsForSkirtingSegment(
     (renderedWall.wall.openings ?? []).flatMap((opening) => {
       if (
         opening.bottom > SKIRTING_OPENING_FLOOR_TOLERANCE_METERS ||
-        opening.height <= SKIRTING_HEIGHT_METERS
+        opening.height <= skirtingHeight
       ) {
         return []
       }
@@ -6087,6 +6092,7 @@ function clipSkirtingSegmentsForDoorways(
   segments: SkirtingSegment[],
   renderedWalls: RenderedWall[],
   models: PlacedModel[],
+  skirtingHeight: number,
 ) {
   return segments.flatMap((segment) => {
     const segmentDx = segment.end.x - segment.start.x
@@ -6106,6 +6112,7 @@ function clipSkirtingSegmentsForDoorways(
       segment.end,
       renderedWalls,
       models,
+      skirtingHeight,
     )
 
     if (intervals.length === 0) {
@@ -6149,8 +6156,7 @@ function getSkirtingOffsetEdge({
   end: Point
   inwardNormal: { x: number; z: number }
   start: Point
-}) {
-  const offset = SKIRTING_DEPTH_METERS
+}, offset: number) {
 
   return {
     end: {
@@ -6176,9 +6182,10 @@ function getSkirtingMiterPoint(
     start: Point
   },
   endpoint: 'end' | 'start',
+  depth: number,
 ) {
-  const currentOffset = getSkirtingOffsetEdge(currentRun)
-  const adjacentOffset = getSkirtingOffsetEdge(adjacentRun)
+  const currentOffset = getSkirtingOffsetEdge(currentRun, depth)
+  const adjacentOffset = getSkirtingOffsetEdge(adjacentRun, depth)
   const intersection = getLineIntersection(
     currentOffset.start,
     currentOffset.end,
@@ -6197,54 +6204,6 @@ function getSkirtingMiterPoint(
     : null
 }
 
-function createSkirtingPrismGeometry({
-  elevation,
-  end,
-  endInner,
-  start,
-  startInner,
-}: {
-  elevation: number
-  end: Point
-  endInner: Point
-  start: Point
-  startInner: Point
-}) {
-  const bottom = elevation
-  const top = elevation + SKIRTING_HEIGHT_METERS
-  const positions = [
-    [start.x, bottom, start.y],
-    [end.x, bottom, end.y],
-    [endInner.x, bottom, endInner.y],
-    [startInner.x, bottom, startInner.y],
-    [start.x, top, start.y],
-    [end.x, top, end.y],
-    [endInner.x, top, endInner.y],
-    [startInner.x, top, startInner.y],
-  ] as const
-  const indices = [
-    0, 5, 1, 0, 4, 5,
-    1, 6, 2, 1, 5, 6,
-    2, 7, 3, 2, 6, 7,
-    3, 4, 0, 3, 7, 4,
-    4, 6, 5, 4, 7, 6,
-    0, 2, 3, 0, 1, 2,
-  ]
-  const indexedGeometry = new BufferGeometry()
-
-  indexedGeometry.setAttribute(
-    'position',
-    new Float32BufferAttribute(positions.flat(), 3),
-  )
-  indexedGeometry.setIndex(indices)
-  const geometry = indexedGeometry.toNonIndexed()
-
-  indexedGeometry.dispose()
-  geometry.computeVertexNormals()
-
-  return geometry
-}
-
 type SkirtingRun = {
   chamferEnd?: boolean
   chamferStart?: boolean
@@ -6258,13 +6217,13 @@ type SkirtingRun = {
   start: Point
 }
 
-function createSkirtingRunGeometry(elevation: number, roofClipVolumes: ClipPlane[][], run: SkirtingRun, skirtingRuns: SkirtingRun[]) {
-    const offsetEdge = getSkirtingOffsetEdge(run)
+function createSkirtingRunGeometry(elevation: number, roofClipVolumes: ClipPlane[][], run: SkirtingRun, skirtingRuns: SkirtingRun[], profile: SkirtingProfile) {
+    const offsetEdge = getSkirtingOffsetEdge(run, profile.depth)
     const runDx = run.end.x - run.start.x
     const runDy = run.end.y - run.start.y
     const runLength = Math.hypot(runDx, runDy)
     const chamferDistance = Math.min(
-      SKIRTING_DOOR_CHAMFER_METERS,
+      profile.depth,
       Math.max(0, runLength / 2 - 0.001),
     )
     const runUnit =
@@ -6292,7 +6251,7 @@ function createSkirtingRunGeometry(elevation: number, roofClipVolumes: ClipPlane
             y: offsetEdge.start.y + runUnit.y * chamferDistance,
           }
         : run.segmentIndex === 0 && previousRun
-        ? getSkirtingMiterPoint(run, previousRun, 'start') ?? offsetEdge.start
+        ? getSkirtingMiterPoint(run, previousRun, 'start', profile.depth) ?? offsetEdge.start
         : offsetEdge.start
     const endInner =
       run.chamferEnd
@@ -6301,11 +6260,12 @@ function createSkirtingRunGeometry(elevation: number, roofClipVolumes: ClipPlane
             y: offsetEdge.end.y - runUnit.y * chamferDistance,
           }
         : nextRun && run.segmentIndex === run.segmentCount - 1
-        ? getSkirtingMiterPoint(run, nextRun, 'end') ?? offsetEdge.end
+        ? getSkirtingMiterPoint(run, nextRun, 'end', profile.depth) ?? offsetEdge.end
         : offsetEdge.end
 
-    const source = createSkirtingPrismGeometry({
+    const source = createSkirtingGeometry({
       elevation,
+      profile,
       end: run.end,
       endInner,
       start: run.start,
@@ -6321,6 +6281,7 @@ const SkirtingBoards = memo(function SkirtingBoards({
   floorId,
   geometryContextWalls,
   models,
+  profile,
   renderedWalls,
   roomSurfacePolygonsBySignature,
   stairOpenings = [],
@@ -6332,6 +6293,7 @@ const SkirtingBoards = memo(function SkirtingBoards({
   floorId: string
   geometryContextWalls: Wall[]
   models: PlacedModel[]
+  profile: SkirtingProfile
   renderedWalls: RenderedWall[]
   roomSurfacePolygonsBySignature?: Map<string, Point[]>
   stairOpenings?: Point[][]
@@ -6353,9 +6315,9 @@ const SkirtingBoards = memo(function SkirtingBoards({
       // Skirting vertices have already been rounded to Float32. Expand the
       // buried cut by 0.1 mm so rounding cannot leave an exterior sliver.
       ([a, b, c, d]): ClipPlane => ([x, y, z]) => a * x + b * y + c * z + d + 0.0001 * Math.hypot(a, b, c)))),
-    ...(stairSoffits ?? []).filter(face => face.some(vertex => vertex[1] <= elevation + SKIRTING_HEIGHT_METERS))
+    ...(stairSoffits ?? []).filter(face => face.some(vertex => vertex[1] <= elevation + profile.height))
       .map(roofFacePlanes).filter(planes => planes.length > 0),
-  ], [wallClippingRoofs, gables, stairSoffits, elevation])
+  ], [wallClippingRoofs, gables, stairSoffits, elevation, profile.height])
   const wallBodyPerimeters = useMemo(
     () => buildWallBodyPerimeters(geometryContextWalls).perimeters,
     [geometryContextWalls],
@@ -6445,7 +6407,8 @@ const SkirtingBoards = memo(function SkirtingBoards({
           [{ end: segmentEnd, start: segmentStart }],
           renderedWalls,
           models,
-        ), stairOpenings, sideNormal, Math.max(SKIRTING_DEPTH_METERS, STAIR_OPENING_WALL_FIT_DISTANCE))
+          profile.height,
+        ), stairOpenings, sideNormal, Math.max(profile.depth, STAIR_OPENING_WALL_FIT_DISTANCE))
         const sideKey = `${wall.id}:${side}`
 
         return segments
@@ -6542,6 +6505,7 @@ const SkirtingBoards = memo(function SkirtingBoards({
     [
       geometryContextWalls,
       models,
+      profile,
       renderedWalls,
       roomPolygons,
       wallBodyPerimeters,
@@ -6550,33 +6514,33 @@ const SkirtingBoards = memo(function SkirtingBoards({
   )
 
   const [geometries, setGeometries] = useState(new Map<string, BufferGeometry>())
-  const skirtingGeometryKey = JSON.stringify([elevation, skirtingRuns,
+  const skirtingGeometryKey = JSON.stringify([elevation, profile.label, skirtingRuns,
     roofClipVolumes.map(planes => planes.map(plane => {
       const d=plane([0,0,0])
       return [plane([1,0,0])-d,plane([0,1,0])-d,plane([0,0,1])-d,d]
     }))])
-  useEffect(() => {
+  useLayoutEffect(() => {
     let cancelled = false
-    let next = new Map<string, BufferGeometry>()
     void runViewportPreparation((function* () {
       const parts: SkirtingGeometryPart[] = []
       try {
         for (const run of skirtingRuns) {
           parts.push({
-            geometry: createSkirtingRunGeometry(elevation, roofClipVolumes, run, skirtingRuns),
+            geometry: createSkirtingRunGeometry(elevation, roofClipVolumes, run, skirtingRuns, profile),
             materialKey: DEFAULT_SKIRTING_MATERIAL.key,
           })
           yield
         }
-        next = batchSkirtingByMaterial(parts)
-        return next
+        const batches = batchSkirtingByMaterial(parts)
+        for (const geometry of batches.values()) {
+          const floorY = new Float32Array(geometry.attributes.position.count).fill(elevation)
+          geometry.setAttribute('hdSkirtingFloorY', new Float32BufferAttribute(floorY, 1))
+        }
+        setGeometries(batches)
       } finally {
         parts.forEach(({ geometry }) => geometry.dispose())
       }
-    })(), () => cancelled).then(result => {
-      if (!result || cancelled) { next.forEach(geometry => geometry.dispose()); return }
-      setGeometries(result)
-    }).catch(error => { next.forEach(geometry => geometry.dispose()); if (!cancelled) console.error('Skirting preparation failed:', error) })
+    })(), () => cancelled).catch(error => { if (!cancelled) console.error('Skirting preparation failed:', error) })
     return () => { cancelled = true }
     // Visibility filtering recreates arrays; only changed numeric geometry
     // should restart the job, including when its pending flag flips.
@@ -13395,6 +13359,7 @@ function ResolvedModelMesh({
     <group
       name={`model-transform-${model.id}`}
       userData={{ lightingModelId: modelDefinition.id, indirectLightModel: !!modelDefinition.isLight, indirectStairModel: modelDefinition.objectType === 'stairs',indirectContactModel:contactReceivers,
+        daylightStructure: !!modelDefinition.wallMount || modelDefinition.objectType === 'stairs' || modelDefinition.roofMount === 'dormer',
         modellingArchitectureContainer: modelDefinition.roofMount === 'dormer',
         exteriorSkyReceiver: ['window', 'patio-door', 'exterior-door', 'dormer-window'].includes(modelDefinition.wallMount ?? modelDefinition.objectType ?? '') }}
       ref={groupRef}
@@ -13523,6 +13488,7 @@ function SolidFloorScene({
   selectedSurface,
   shadowsEnabled,
   showWallPerimeter,
+  skirtingProfile,
   stairSnapWalls,
   stairUpperFloorElevation,
   stairOpenings,
@@ -13556,6 +13522,7 @@ function SolidFloorScene({
   selectedSurface: SelectableSurface | null
   shadowsEnabled: boolean
   showWallPerimeter: boolean
+  skirtingProfile: SkirtingProfileId
   stairSnapWalls: Wall[]
   stairUpperFloorElevation?: number
   stairOpenings: Point[][]
@@ -13770,7 +13737,8 @@ function SolidFloorScene({
           wireframe={wireframe}
         />
       ))}
-      <SkirtingBoards
+      {skirtingProfile !== 'none' && <SkirtingBoards
+        profile={skirtingProfiles[skirtingProfile]}
         elevation={floor.elevation}
         floorId={floor.id}
         geometryContextWalls={geometryContextWalls}
@@ -13781,7 +13749,7 @@ function SolidFloorScene({
         rooms={rooms}
         wallClippingRoofs={wallClippingRoofs}
         wireframe={wireframe}
-      />
+      />}
       <FakeAmbientOcclusion
         elevation={floor.elevation}
         geometryContextWalls={geometryContextWalls}
@@ -20011,11 +19979,22 @@ function ThreeDScene({
   selectedSurface: requestedSelectedSurface,
   selectedWallId: requestedSelectedWallId,
   sceneRevision,
+  skirtingProfile = 'basic',
   showAllFloors,
   showImages = false,
   surfaceAssignments,
 }: ThreeDViewProps & { liveGeometryFloors: { current: FloorLevel[] }; liveLightingInput: IndirectLiveInput; isWallGeometryPending: boolean; isRoofGeometryPending: boolean; isCooperativePreparationPending: boolean; projectPreparing: boolean; onPreparationHostChange: (host: HTMLDivElement | null) => void; onProjectScenePreparing: () => void; onProjectSceneReady: (revision: number) => void }) {
   const settings = useEditorSettings()
+  // Wait for every floor's prepared trim before replacing a viewport snapshot.
+  const [preparedSkirtingProfile, setPreparedSkirtingProfile] = useState(skirtingProfile)
+  useEffect(() => {
+    const update = () => {
+      if (!isViewportPreparationPending()) setPreparedSkirtingProfile(skirtingProfile)
+    }
+    const unsubscribe = subscribeViewportPreparation(update)
+    update()
+    return unsubscribe
+  }, [skirtingProfile])
   const [preparingAllFloors, setPreparingAllFloors] = useState(!readOnly && !basicSceneDiagnostic && !showAllFloors && sourceFloors.length > 1)
   const finishProjectPresentation = useCallback(() => {
     if (preparingAllFloors) {
@@ -20109,7 +20088,12 @@ function ThreeDScene({
     scene.userData.displayEffectRevision = (scene.userData.displayEffectRevision ?? 0) + 1
   }, [lightingModel, lightingResetRevision])
   const [viewBrightness,setViewBrightness]=useState(0)
-  const [roomExposure, setRoomExposure] = useState(() => { try { return localStorage.getItem(ROOM_EXPOSURE_STORAGE) === 'true' } catch { return false } })
+  const [roomExposure, setRoomExposure] = useState<boolean | undefined>(() => {
+    try {
+      const saved = localStorage.getItem(ROOM_EXPOSURE_STORAGE)
+      return saved === 'true' ? true : saved === 'false' ? false : undefined
+    } catch { return undefined }
+  })
   const [lightingRefinement,setLightingRefinement]=useState<LightingRefinementQuality>(()=>{try{return normalizeLightingRefinement(localStorage.getItem(LIGHTING_REFINEMENT_STORAGE))}catch{return 'fast'}})
   const [refinementStatus]=useState(createLightingRefinementStatus)
   const setLightingRefinementStatus=refinementStatus.set
@@ -20123,7 +20107,8 @@ function ThreeDScene({
     try{localStorage.setItem(LIGHTING_REFINEMENT_STORAGE,quality)}catch{/* Device preferences are optional. */}
   }
   const authoredExposureStops = normalizeExposureStops(requestedExposureStops ?? localExposureStops)
-  const viewLighting=editorLightingDisplay(lightingView,authoredExposureStops,roomExposure,viewBrightness)
+  const viewLighting=editorLightingDisplay(lightingView,authoredExposureStops,roomExposure ?? false,viewBrightness)
+  const adaptExposure = readOnly ? liveLighting : roomExposure ?? (liveLighting || viewLighting.adapt)
   const exposureStops=designMode ? 0 : viewLighting.exposure
   const chooseLightingView=(view:EditorLightingView)=>{
     if(lightingView==='custom')customShadowSettings.current={shadows:sceneShadowControl.get(),lightShadows:lightShadowControl.get()}
@@ -20217,17 +20202,19 @@ function ThreeDScene({
   const threePaneRef = useRef<HTMLElement | null>(null)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [isTransformingModel, setIsTransformingModel] = useState(false)
+  const movesOpening = isTransformingModel && sourceFloors.some(floor => floor.models.some(model =>
+    model.id === selectedModelId && !canRelightModelPlacement(model)))
   const voxelGeometry = useRef({ floors: sourceFloors, surfaces: surfaceAssignments, models: modelAssetVersion })
   useLayoutEffect(() => {
     const current = { floors: sourceFloors, surfaces: surfaceAssignments, models: modelAssetVersion }
     const previous = voxelGeometry.current
     voxelGeometry.current = current
-    if (voxelLighting && (!canRelightFloorChanges(previous.floors, current.floors, liveLighting) || current.surfaces !== previous.surfaces ||
-      current.models !== previous.models || (!liveLighting && isTransformingModel) || placementModel || roofPlacementPreview)) {
+    if (voxelLighting && (!canRelightFloorChanges(previous.floors, current.floors, !liveLighting) || current.surfaces !== previous.surfaces ||
+      current.models !== previous.models || (!liveLighting && movesOpening) || placementModel || roofPlacementPreview)) {
       setLightingMode({ model: 'design', project: lightingResetRevision })
     }
   }, [voxelLighting, liveLighting, sourceFloors, surfaceAssignments, modelAssetVersion, lightingResetRevision,
-    isTransformingModel, placementModel, roofPlacementPreview])
+    movesOpening, placementModel, roofPlacementPreview])
   const [isXrPresenting, setIsXrPresenting] = useState(false)
   const activeLightingPreparation = !isXrPresenting && lightingPreparation?.project === lightingResetRevision &&
     lightingPreparation.model === lightingModel ? lightingPreparation : null
@@ -20550,11 +20537,12 @@ function ThreeDScene({
     [designMode, floors, renderOptions.lights])
   const lightingKeyInput = useMemo(() => {
     if (designMode || voxelLighting) return undefined
-    const project = { floors: sourceFloors.map(floor => ({ ...floor, groundImage: undefined })), sunPosition: lightDirection, surfaceAssignments }
+    const project = { floors: sourceFloors.map(floor => ({ ...floor, groundImage: undefined })),
+      sunPosition: lightDirection, surfaceAssignments, modelPreferences: { skirtingProfile: preparedSkirtingProfile } }
     // Resolve the used assets and their saved texture hashes before postMessage
     // can clone the entire personal library into the lighting worker.
     return { kind: 'lighting-keys' as const, project, assets: indirectProjectAssets(project, modelsById, surfaceMaterialsById) }
-  }, [designMode, voxelLighting, sourceFloors, lightDirection, surfaceAssignments, modelAssetVersion])
+  }, [designMode, voxelLighting, sourceFloors, lightDirection, surfaceAssignments, modelAssetVersion, preparedSkirtingProfile])
   const countLightingKey = useCallback(() => {
     if (viewportScene.current) recordViewportLightingWork(viewportScene.current, 'cacheKeyRequests')
   }, [])
@@ -20576,7 +20564,7 @@ function ThreeDScene({
     renderOptions.groundPlane, renderOptions.daylightBounceStrength, diffuseProbeResolution])
   // Plan label positions, selection and camera state don't change lighting.
   const indirectLightingRevision = useMemo(() => designMode ? '' : JSON.stringify({
-    floors, surfaceAssignments, lightDirection, modelAssetVersion,
+    floors, surfaceAssignments, lightDirection, modelAssetVersion, skirtingProfile: preparedSkirtingProfile,
     daylight: renderOptions.daylight, lights: renderOptions.lights,
     shadows: renderOptions.shadows,
     hideRoofs: renderOptions.hideRoofs, floorSlabs: renderOptions.floorSlabs,
@@ -20584,7 +20572,7 @@ function ThreeDScene({
     lightingSettings: { ...indirectCacheSettings, shadows: undefined, lightShadows: undefined, ambientTerm: undefined, nightAmbientTerm: undefined },
   }, (key, value) => key === 'labelPosition' ? undefined : value), [designMode, floors, surfaceAssignments, lightDirection, modelAssetVersion, renderOptions.daylight,
     renderOptions.lights, renderOptions.shadows, renderOptions.hideRoofs,
-    renderOptions.floorSlabs, indirectCacheSettings])
+    renderOptions.floorSlabs, indirectCacheSettings, preparedSkirtingProfile])
   // Furniture transforms are receiver-only in the first modelling mode. Wall
   // openings are already part of the wall geometry key, including door/window
   // placement, so their cuts still invalidate transport immediately.
@@ -20970,7 +20958,7 @@ function ThreeDScene({
   const shaderWarmupBlocked = isTexturePreloadPending || isAssetLoadPending || isLevelPreparationPending || isWallGeometryPending || isRoofGeometryPending || isCooperativePreparationPending || preparedBuildingRooms.pending || preparedGables.pending || preparedStoreys.pending
   const pathSceneRevision = useMemo(() => ({}), [sourceFloors, surfaceAssignments, modelAssetVersion,
     renderedFloors, floorGeometryStatusKey, roofGeometryKey, renderOptions.hideRoofs, renderOptions.floorSlabs,
-    renderOptions.groundPlane, settings, sceneRevision])
+    renderOptions.groundPlane, settings, sceneRevision, preparedSkirtingProfile])
   useEffect(() => {
     // VXGI needs the shared house geometry and assets, without a prepared WebGL frame.
     if (vxgiOwnsPreview && preparingAllFloors && !shaderWarmupBlocked) finishProjectPresentation()
@@ -21435,9 +21423,9 @@ function ThreeDScene({
       color={ambientOcclusionColor}
     />
     {developerLighting && !readOnly && !designMode && <LumenViewport />}
-    {!readOnly && !designMode && viewLighting.adapt && <RoomExposure />}
+    {!readOnly && adaptExposure && <RoomExposure />}
     <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
-  </>, [designMode, developerLighting, renderOptions.ambientOcclusionIntensity, readOnly, viewLighting.adapt])
+  </>, [designMode, developerLighting, renderOptions.ambientOcclusionIntensity, readOnly, adaptExposure])
   const fakeAmbientOcclusionEnabled =
     renderOptions.ambientOcclusion && isXrPresenting
   const fakeAmbientOcclusionIntensity = renderOptions.ambientOcclusionIntensity
@@ -21598,6 +21586,7 @@ function ThreeDScene({
                 selectedSurface={selectedSurface}
                 shadowsEnabled={renderOptions.shadows}
                 showWallPerimeter={renderOptions.wallPerimeter}
+                skirtingProfile={skirtingProfile}
                 stairSnapWalls={
                   upperFloor
                     ? [...floor.walls, ...upperFloor.walls]
@@ -21660,7 +21649,7 @@ function ThreeDScene({
     fakeAmbientOcclusionIntensity, floorBelowActive, floorSurfaceInputs, floors, floorTops,
     lightDirection, modelAssetVersion, objectFrustumCullingEnabled, onUpdateModel,
     pickTargetsRef, registerPickTarget, renderOptions, renderedFloors, roofFaceSide,
-    sceneRevision, isModelSelected, selectedRoofId, selectedSurface, selectedWallId,
+    sceneRevision, skirtingProfile, isModelSelected, selectedRoofId, selectedSurface, selectedWallId,
     setTransformingModel, showAllFloorsInScene, surfaceAssignments, selectedModelId,
     transformMode, visibleRenderedFloors, wallClippingRoofs,
   ])
@@ -21771,6 +21760,13 @@ function ThreeDScene({
             </a>
           ) : null}
                 <div className="viewport-menu-heading">View settings</div>
+                <label title="Brighten dim rooms automatically. Saved on this device for all lighting modes.">
+                  <input aria-label="Adapt exposure to room" type="checkbox" checked={adaptExposure} onChange={event => {
+                    setRoomExposure(event.currentTarget.checked)
+                    try { localStorage.setItem(ROOM_EXPOSURE_STORAGE, String(event.currentTarget.checked)) } catch { /* Optional device preference. */ }
+                  }} />
+                  Adapt exposure to room
+                </label>
                 {modellingLightingFailure && modellingLighting && <p className="viewport-menu-description" role="status">{modellingLightingFailure}</p>}
                 {(!designMode || pathLighting) && <>
                 {!pathLighting && <><label className="render-options-slider editor-view-select"><span>View</span>
@@ -21832,13 +21828,6 @@ function ThreeDScene({
                   <label className="render-options-slider"><span>Compare with walkthrough lighting</span><input type="checkbox" checked={compareProbeLighting} onChange={event=>setCompareProbeLighting(event.currentTarget.checked)} /></label>
                   <div role="status" style={{maxWidth:340,fontSize:12,padding:'6px 10px'}}><LightingRefinementStatus store={refinementStatus} fallback="Walkthrough uses prepared lighting. Refinement starts only when requested." /></div>
                 </>}
-                <label className="render-options-slider" title="Gradually adds up to 2 EV in darker views, above your View exposure setting. Does not change GI. Saved on this device.">
-                  <span>Adapt exposure to room</span>
-                  <input aria-label="Adapt exposure to room" type="checkbox" checked={viewLighting.adapt} disabled={!postprocessingExpected} onChange={event => {
-                    setRoomExposure(event.currentTarget.checked)
-                    try { localStorage.setItem(ROOM_EXPOSURE_STORAGE, String(event.currentTarget.checked)) } catch { /* Optional device preference. */ }
-                  }} />
-                </label>
                 <label className="render-options-slider" title="Brightens or darkens the view without recalculating GI. With room adaptation enabled, this is the base exposure.">
                   <span>View exposure</span>
                   <input aria-label="View exposure" aria-valuetext={`${exposureStops > 0 ? '+' : ''}${exposureStops.toFixed(2)} EV`}
@@ -22409,16 +22398,16 @@ function ThreeDScene({
               revision={pathSceneRevision} daylight={renderOptions.daylight} lights={renderOptions.lights}
               direction={lightDirection} previewDirection={sunPreviewDirectionRef} lamps={liveLightingInput}
               selection={selectedModelId ?? selectedRoofId ?? selectedWallId ?? (selectedSurface ? JSON.stringify(selectedSurface) : undefined)}
-              skyMode={renderOptions.skyMode} skyStrength={renderOptions.skyStrength} exposure={2 ** viewLighting.exposure} />}
+              skyMode={renderOptions.skyMode} skyStrength={renderOptions.skyStrength} exposure={2 ** viewLighting.exposure} adaptExposure={adaptExposure} />}
             {voxelLighting && !isXrPresenting && <VxgiViewport canvasRef={voxelCanvasRef}
-              live={liveLighting}
+              live={liveLighting} adaptExposure={adaptExposure} transforming={isTransformingModel}
               selection={selectedModelId ?? selectedRoofId ?? selectedWallId ?? (selectedSurface ? JSON.stringify(selectedSurface) : undefined)}
               onUnavailable={markVoxelUnavailable}
               roomLightShadowsEnabled={effectiveLightShadowControl.get}
               aoStrength={renderOptions.ambientOcclusion && !renderOptions.wireframe
                 ? (lightingView === 'custom' ? renderOptions.ambientOcclusionIntensity : DESIGN_CONTACT_AO_STRENGTH) : 0}
               ready={lightingStarted && environmentReady && !shaderWarmupBlocked && !preparingAllFloors}
-              key={`${rendererContextGeneration}:${floorGeometryStatusKey}:${roofGeometryKey}`} />}
+              key={`${rendererContextGeneration}:${floorGeometryStatusKey}:${roofGeometryKey}:${preparedSkirtingProfile}`} />}
             {!readOnly && <ViewportProgress indicatorRef={indirectLightingIndicatorRef} engineRef={engineStatusRef} fastRef={fastGIStatusRef} raySelected={sixRaySelected} diagnostics={developerLighting || voxelLighting} vxgiOwnsPreview={vxgiOwnsPreview} preparation={
               isAssetLoadPending || isTexturePreloadPending ? 'Loading models and textures...'
                 : shaderWarmupBlocked ? 'Preparing scene geometry...'
@@ -22469,7 +22458,7 @@ function ThreeDScene({
               frameCapture={kitchenLayoutPreview && !renderOptions.roofsOnly ? kitchenFrameCapture : undefined}
               designMode={designMode}
               modellingDisplay={modellingLighting}
-              limitIdleDraws={!viewLighting.adapt}
+              limitIdleDraws={!adaptExposure}
               staticScene={readOnly} geometryPending={isLevelPreparationPending || isWallGeometryPending || isRoofGeometryPending || isCooperativePreparationPending || preparedBuildingRooms.pending || preparedGables.pending || preparedStoreys.pending}
               composer={sceneComposerRef} editing={isTransformingModel || !!placementModel || !!roofPlacementPreview || renderOptions.giProbes}
               selectionRevision={JSON.stringify([activeFloorId, selectedModelId, requestedSelectedModelIds, selectedRoofId, selectedWallId, selectedSurface])}

@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react'
 import { ThreeDView } from '../components/ThreeDView'
+import { normalizeModelPreferences } from '../modelPreferences'
 import { modelsById, registerRuntimeModels } from '../models/modelLibrary'
 import { registerRuntimeSurfaceMaterials } from '../materials/materialCatalog'
 import type { PlacedModel, Point, ThreeDViewCameraState } from '../types'
@@ -68,6 +69,7 @@ export function HouseViewer({ house }: { house: PublishedHouse }) {
     <ViewerTouchContext.Provider value={touchInput}>
     <main ref={viewerRef} className="house-viewer" aria-label="Read-only house viewer">
       <ThreeDView readOnly viewerTouchDevice={touchDevice} viewerMode={mode} onViewerStairs={navigate}
+        skirtingProfile={normalizeModelPreferences(house.project.modelPreferences).skirtingProfile}
         viewerRenderQuality={renderQuality}
         savedIndirectLighting={house.project.indirectLighting}
         ambientLighting={house.project.threeDView?.ambientLighting}

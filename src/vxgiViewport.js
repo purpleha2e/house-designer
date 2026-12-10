@@ -1,27 +1,29 @@
 import {
-  ACESFilmicToneMapping, AmbientLight, Box3, Color, ColorManagement, DirectionalLight, DoubleSide, HemisphereLight, InstancedMesh,
+  ACESFilmicToneMapping, AmbientLight, Box3, Color, ColorManagement, DirectionalLight, DoubleSide, EnvironmentNode, Float32BufferAttribute, HalfFloatType, InstancedMesh,
   Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshPhysicalNodeMaterial, MeshStandardMaterial,
   MeshStandardNodeMaterial, NoToneMapping, Path, PerspectiveCamera, PointLight, RenderPipeline, RGBAFormat, Scene, Shape, ShapeGeometry, Source, SpotLight,
   TangentSpaceNormalMap, UnsignedByteType, Vector3, WebGPURenderer,
 } from 'three-vxgi/webgpu'
 import {
-  attribute, context, diffuseColor, dot, float, Fn, getViewPosition, mat3, materialNormal, materialReference, mix, mrt, output,
-  negateOnBackSide, normalView, normalViewGeometry, normalWorldGeometry, packNormalToRGB, pass, positionView,
+  attribute, context, diffuseColor, dot, float, Fn, getViewPosition, If, mat3, materialNormal, materialReference, mix, mrt, output,
+  negateOnBackSide, normalView, normalViewGeometry, normalWorldGeometry, packNormalToRGB, pass, positionView, rtt,
   positionLocal, positionWorld, sample, screenUV, uniform, unpackRGBToNormal, uv, vec2, vec3, vec4, velocity,
 } from 'three-vxgi/tsl'
 import { vxgi } from 'three-vxgi/addons/lighting/vxgi/VXGINode.js'
+import { vxgiIrradiance } from 'three-vxgi/addons/lighting/vxgi/VXGIIrradiance.js'
 import { ssao } from 'three-vxgi/addons/tsl/display/SSAONode.js'
 import { traa } from 'three-vxgi/addons/tsl/display/TRAANode.js'
 import { isBatchedModelSource } from './importedModelBatching'
 import { isLightingGlazing } from './lightingVisibility'
 import { DESIGN_CONTACT_AO_RADIUS, DESIGN_CONTACT_AO_STRENGTH, ROOM_SURFACE_SHADE_STRENGTH } from './materials/roomWallShading'
+import { CEILING_SKYLIGHT_INSET } from './materials/ceilingShading'
 import { retainResource } from './retainedViewportScene'
 import { isSelectionDecoration } from './shaderWarmup'
 import { runViewportTask } from './viewportScheduling'
 import { hasViewportSurfaceVisibility } from './viewportSurfaceVisibility'
 import { subtractPlanCutouts } from './planarCutouts'
 import { createViewportModelTransforms } from './viewportModelTransforms'
-import { createLiveVoxelGeometry } from './liveVoxelGeometry'
+import { createVoxelGeometry } from './liveVoxelGeometry'
 import { daylightSkyBase } from './daylightSky'
 import { setLiveShadowFilter } from './liveShadowFilter'
 import { sunShadowFilter } from './vxgiSunShadow'
@@ -31,12 +33,15 @@ import { createSelectionOverlay } from '../packages/ray-preview/selectionOverlay
 // Layer zero contains the geometry used to size and build the voxel grid.
 const displayLayer = 1
 const groundBounceLayer = 2
+const furnitureLayer = 3
 const previewTextureLimit = 2048
 const previewTexturePixels = 32 * 1024 ** 2
 const roomShadowMapSize = 512
 const roomShadowNormalBias = .02
 // VXGI injects up to eight lights. Reserve one shadowed slot for the sun.
 const roomShadowLimit = 7
+const vxgiMinimumAmbient = .09
+const vxgiAmbient = .17
 
 // Upsample indirect light only from pixels on the same side of a depth or
 // normal discontinuity. A bright window must not soften a dark wall outline.
@@ -70,6 +75,27 @@ function upsampleLiveBounce(gi, depth, normal, camera) {
   })()
 }
 
+// Keep the wall-head probe below the slab without moving the direct shadow receiver.
+function filterVxgiBounce(gi, depth, normals, camera) {
+  const inverse = uniform(camera.projectionMatrixInverse), world = uniform(camera.matrixWorld)
+  const gather = vxgiIrradiance(gi.volume)
+  const source = gi.getGINode()
+  return rtt(Fn(() => {
+    const coords = screenUV
+    const surface = normals.sample(coords).toConst()
+    const light = source.sample(coords).rgb.toVar()
+    const distance = depth.sample(coords).r.toConst()
+    If(distance.lessThan(1).and(surface.a.greaterThan(0)), () => {
+      const point = world.mul(vec4(getViewPosition(coords, distance, inverse), 1)).xyz
+      const n = world.mul(vec4(unpackRGBToNormal(surface.rgb), 0)).xyz.normalize()
+      const clearance = gi.volume.voxelSizeNode.mul(1.5).min(.3)
+      const below = point.sub(vec3(0, clearance, 0))
+      light.assign(mix(light, gather(below, n, gi._frame).mul(gi.giIntensity), surface.a))
+    })
+    return vec4(light, 1)
+  })(), null, null, {depthBuffer:false})
+}
+
 // Match the WebGL finish when no vertex tangents are present. The normal
 // texture is sampled in its transformed UVs, so the tangent frame must use them too.
 const transformedNormal = Fn(builder => {
@@ -91,15 +117,35 @@ const transformedNormal = Fn(builder => {
   return mat3(tangent.mul(scale), bitangent.mul(scale), normalView).mul(vec3(normal.xy.mul(strength), normal.z)).normalize()
 })()
 
-function copyPbrMaterial(material) {
+class VxgiEnvironmentNode extends EnvironmentNode {
+  setup(builder) {
+    super.setup(builder)
+    const lighting = builder.context
+    const { diffuse, reflection } = lighting.getEnvironmentVisibility()
+    // The environment map supplies these terms. Leave the real lights and
+    // voxel irradiance in their separate accumulators.
+    lighting.iblIrradiance.mulAssign(diffuse)
+    lighting.radiance.mulAssign(reflection)
+    lighting.lightingModel.clearcoatRadiance?.mulAssign(reflection)
+  }
+}
+
+function setupVxgiEnvironment(builder) {
+  const environment = MeshStandardNodeMaterial.prototype.setupEnvironment.call(this, builder)
+  return environment && builder.context.getEnvironmentVisibility
+    ? new VxgiEnvironmentNode(environment.envNode) : environment
+}
+
+function copyPbrMaterial(material, live) {
   const normalMap = material.normalMap
   const needsTransformedNormal = material.normalMapType === TangentSpaceNormalMap && normalMap?.format === RGBAFormat &&
     (normalMap.rotation !== 0 || normalMap.repeat.x !== normalMap.repeat.y || normalMap.repeat.x < 0 || normalMap.channel !== 0)
-  if (!needsTransformedNormal) {
+  if (live && !needsTransformedNormal) {
     return (material.isMeshPhysicalMaterial ? new MeshPhysicalMaterial() : new MeshStandardMaterial()).copy(material)
   }
   const copy = (material.isMeshPhysicalMaterial ? new MeshPhysicalNodeMaterial() : new MeshStandardNodeMaterial()).copy(material)
-  copy.normalNode = transformedNormal
+  if (needsTransformedNormal) copy.normalNode = transformedNormal
+  if (!live) copy.setupEnvironment = setupVxgiEnvironment
   return copy
 }
 
@@ -138,13 +184,15 @@ function groundBounceGeometry(ground, buildingBounds, cutouts) {
 function createPreviewScene(source, roomLightShadowsEnabled, live) {
   const scene = new Scene()
   const materials = new Map(), resources = new Map(), instances = []
+  const floorMaterials = new Map()
   const mipmappedTextures = new Map()
   let textureScale = 1
   const lightPairs = []
+  const reflectiveMaterials = []
   const bounds = new Box3()
   const transforms = createViewportModelTransforms(source)
-  const dynamic = live ? createLiveVoxelGeometry() : null
-  let ground, groundBounce
+  const voxelGeometry = createVoxelGeometry(live ? undefined : furnitureLayer)
+  let ground, groundBounce, groundGeometry, groundElevation
   const sunShadowNormalBias = uniform(0)
   const skyPower = uniform(new Vector3())
   const sky = new Vector3()
@@ -153,17 +201,20 @@ function createPreviewScene(source, roomLightShadowsEnabled, live) {
   const ceilingBlocker = new MeshBasicMaterial({
     color: 0x000000, colorWrite: false, depthWrite: false, side: DoubleSide, shadowSide: DoubleSide,
   })
-  scene.background = new Color(0xbacada)
-  const ambient = new AmbientLight(0xffffff, live ? 0 : 0.17)
-  const overcastSky = new HemisphereLight(0xffffff, 0x777777, 0)
-  scene.add(ambient, overcastSky)
+  const backgroundColor = new Color(0xbacada)
+  const fallbackColor = new Color()
+  let backgroundVersion
+  scene.background = backgroundColor
+  const ambient = new AmbientLight(0xffffff, live ? 0 : vxgiMinimumAmbient)
+  scene.add(ambient)
   const retain = resource => {
     if (!resources.has(resource)) resources.set(resource, retainResource(resource))
   }
-  const materialFor = material => {
-    if (materials.has(material)) return materials.get(material)
+  const materialFor = (material, roomFloor) => {
+    const cache = roomFloor ? floorMaterials : materials
+    if (cache.has(material)) return cache.get(material)
     let copy
-    if (material.isMeshStandardMaterial) copy = copyPbrMaterial(material)
+    if (material.isMeshStandardMaterial) copy = copyPbrMaterial(material, live)
     else if (material.isMeshBasicMaterial) copy = new MeshBasicMaterial().copy(material)
     else return undefined
     // The preview uses native WebGPU materials. Clear glazing passes sunlight.
@@ -175,7 +226,16 @@ function createPreviewScene(source, roomLightShadowsEnabled, live) {
     } else if (hasViewportSurfaceVisibility(material)) {
       copy.visible = true
     }
+    if ('envMapIntensity' in copy) reflectiveMaterials.push({
+      source: material, copy, release: copy.envMap ? retainResource(copy.envMap) : undefined,
+    })
+    if (roomFloor) {
+      copy.userData.vxgiRoomFloor = true
+      const getKey = copy.customProgramCacheKey.bind(copy)
+      copy.customProgramCacheKey = () => getKey() + ':room-floor-bounce'
+    }
     for (const [slot, texture] of Object.entries(copy)) {
+      if (slot === 'envMap' && 'envMapIntensity' in copy) continue
       if (!texture?.isTexture) continue
       retain(texture)
       if (texture.isRenderTargetTexture || texture.isCompressedTexture || texture.isCubeTexture ||
@@ -207,7 +267,7 @@ function createPreviewScene(source, roomLightShadowsEnabled, live) {
       }
       copy[slot] = previewTexture
     }
-    materials.set(material, copy)
+    cache.set(material, copy)
     return copy
   }
   function* prepare() {
@@ -265,20 +325,18 @@ function createPreviewScene(source, roomLightShadowsEnabled, live) {
       }
       if (!object.isMesh || object.isBatchedMesh || object.isSkinnedMesh || !object.geometry.attributes.position) continue
       if (role === 'skybox') continue
-      let model
-      if (live) {
-        let duplicate = false
-        for (let p = object; p; p = p.parent) {
-          if (p.userData.houseDesignerRole === 'model-batches' || p.userData.indirectLightModel) duplicate = true
-          if (p.name.startsWith('model-transform-')) model = p
-        }
-        if (duplicate) continue
+      let model, duplicate = false
+      for (let p = object; p; p = p.parent) {
+        if (p.userData.houseDesignerRole === 'model-batches' || (live && p.userData.indirectLightModel)) duplicate = true
+        if (p.name.startsWith('model-transform-')) model = p
       }
+      if (duplicate) continue
       const originals = Array.isArray(object.material) ? object.material : [object.material]
       // Invisible picking planes still participate in editor raycasts. Their
       // normals/albedo must never replace the painted ceiling in the MRT.
       if (live && !shadowOnly && originals.every(material => material.transparent && material.opacity === 0)) continue
-      const copies = shadowOnly ? originals.map(() => ceilingBlocker) : originals.map(materialFor)
+      const roomFloor = !live && (role === 'room-floor-finish' || role === 'room-floor-base')
+      const copies = shadowOnly ? originals.map(() => ceilingBlocker) : originals.map(material => materialFor(material, roomFloor))
       if (copies.some(copy => !copy) || (!shadowOnly && !copies.some(copy => copy.visible && copy.colorWrite))) continue
       retain(object.geometry)
       const material = Array.isArray(object.material) ? copies : copies[0]
@@ -300,10 +358,11 @@ function createPreviewScene(source, roomLightShadowsEnabled, live) {
       const glazing = originals.some(isLightingGlazing)
       if (model) {
         transforms.bind(object, mesh)
-        if (!model.userData.exteriorSkyReceiver && !model.userData.modellingArchitectureContainer &&
+        if (!live && !model.userData.daylightStructure) mesh.layers.set(furnitureLayer)
+        if (live && !model.userData.exteriorSkyReceiver && !model.userData.modellingArchitectureContainer &&
             !mesh.isInstancedMesh && !shadowOnly && !glazing) {
           mesh.layers.set(displayLayer)
-          dynamic.add(mesh, copies[0])
+          voxelGeometry.add(mesh, copies[0])
           bounds.expandByObject(mesh)
         }
       }
@@ -317,10 +376,18 @@ function createPreviewScene(source, roomLightShadowsEnabled, live) {
       mesh.castShadow = !glazing && role !== 'ground-plane' && object.castShadow
       mesh.receiveShadow = true
       scene.add(mesh)
-      if (role === 'ground-plane' && object.userData.groundBounceCutouts?.length) {
-        ground = { mesh, cutouts: object.userData.groundBounceCutouts }
+      if (role === 'ground-plane') {
+        groundElevation = mesh.matrixWorld.elements[13]
+        if (!live) {
+          groundGeometry = mesh.geometry.clone()
+          const mask = new Float32BufferAttribute(new Float32Array(groundGeometry.attributes.position.count * 3), 3)
+          for (let i=0; i<mask.count; i++) mask.setZ(i, 1)
+          groundGeometry.setAttribute('hdRoomMaskUv', mask)
+          mesh.geometry = groundGeometry
+        }
+        if (object.userData.groundBounceCutouts?.length) ground = { mesh, cutouts: object.userData.groundBounceCutouts }
       }
-      if (mesh.layers.mask === 1) bounds.expandByObject(mesh)
+      if (mesh.layers.isEnabled(0) || mesh.layers.isEnabled(furnitureLayer)) bounds.expandByObject(mesh)
     }
     // Use only nearby outdoor ground for reflected sunlight. Overlapping the
     // interior floor would let the ground replace its material in the voxels.
@@ -341,9 +408,22 @@ function createPreviewScene(source, roomLightShadowsEnabled, live) {
   let retained = new Set()
   function syncLights(objectMoved) {
     let changed = false
+    // The editor swaps its reflection map and intensity as daylight changes.
+    // A retained window frame must not keep reflecting the first daytime map.
+    for (const pair of reflectiveMaterials) {
+      const { source, copy } = pair
+      if (copy.envMap !== source.envMap) {
+        pair.release?.()
+        copy.envMap = source.envMap
+        pair.release = copy.envMap ? retainResource(copy.envMap) : undefined
+        copy.needsUpdate = true
+        changed = true
+      }
+      changed ||= copy.envMapIntensity !== source.envMapIntensity
+      copy.envMapIntensity = source.envMapIntensity
+    }
     let roomShadowConfigurationChanged = false
     let lampPowerChanged = false
-    let skyIntensity = 0
     sky.setScalar(0)
     let sunDragging = false
     const useRoomShadows = roomLightShadowsEnabled()
@@ -390,14 +470,11 @@ function createPreviewScene(source, roomLightShadowsEnabled, live) {
         shadowChanged ||= !light.target.position.equals(target)
         if (light.isDirectionalLight) {
           sunDragging ||= original.userData.indirectPreview === true
-          if (live && (original.userData.daylightEnabled ?? intensity > 0)) {
+          // A sun without a sky setting is also used for direct-only previews.
+          const hasSky = live || original.userData.daylightSkyMode !== undefined
+          if (original.userData.daylightEnabled ?? (hasSky && intensity > 0)) {
             daylightSkyBase(original.userData.daylightSkyMode, original.userData.daylightElevation, sky)
               .multiplyScalar(original.userData.daylightSkyStrength ?? 1)
-          }
-          if (!live && intensity > 0 && original.userData.daylightSkyMode === 'overcast') {
-            // The editor's cloudy-day budget comes mainly from the sky. VXGI
-            // injects direct lights only, so supply this diffuse fill separately.
-            skyIntensity = Math.max(0, (source.userData.ambientFillBudget?.applied ?? .62) - ambient.intensity)
           }
         }
         light.target.position.copy(target)
@@ -426,26 +503,37 @@ function createPreviewScene(source, roomLightShadowsEnabled, live) {
       if (casts && (shadowChanged || objectMoved)) light.shadow.needsUpdate = true
       light.castShadow = casts
     }
-    changed ||= skyIntensity !== overcastSky.intensity
     const skyChanged = !skyPower.value.equals(sky)
+    const skyToggled = (skyPower.value.lengthSq() > 0) !== (sky.lengthSq() > 0)
     changed ||= skyChanged
     skyPower.value.copy(sky)
-    overcastSky.intensity = skyIntensity
     const background = source.background
-    if (background?.isColor) {
-      changed ||= !scene.background.equals(background)
-      scene.background.copy(background)
+    if (background?.isTexture) {
+      changed ||= scene.background !== background || backgroundVersion !== background.version
+      scene.background = background
+      backgroundVersion = background.version
+    } else {
+      // The WebGL sky dome is display-only and is excluded from voxelization.
+      // With no background texture, restore its daylight colour on every switch.
+      const color = background?.isColor ? background : sky.lengthSq() > 0
+        ? fallbackColor.setRGB(sky.x, sky.y, sky.z) : fallbackColor.set(0x020617)
+      changed ||= scene.background !== backgroundColor || !backgroundColor.equals(color)
+      scene.background = backgroundColor.copy(color)
     }
-    return { changed, skyChanged, sunDragging, roomShadowConfigurationChanged, lampPowerChanged }
+    return { changed, skyChanged, skyToggled, sunDragging, roomShadowConfigurationChanged, lampPowerChanged }
   }
   return {
-    scene, bounds, prepare, syncLights, sunShadowNormalBias, skyPower, transforms, dynamic, lightPairs,
+    scene, bounds, prepare, syncLights, sunShadowNormalBias, skyPower, transforms, voxelGeometry, lightPairs,
+    get groundElevation() { return groundElevation },
     dispose() {
       groundBounce?.geometry.dispose()
-      dynamic?.dispose()
+      groundGeometry?.dispose()
+      voxelGeometry.dispose()
       instances.forEach(mesh => mesh.dispose())
       materials.forEach(material => material.dispose())
+      floorMaterials.forEach(material => material.dispose())
       mipmappedTextures.forEach(texture => texture.dispose())
+      reflectiveMaterials.forEach(pair => pair.release?.())
       ceilingBlocker.dispose()
       lightPairs.forEach(({ light }) => light.dispose())
       resources.forEach(release => release())
@@ -458,8 +546,8 @@ export async function openVxgiViewport(source, canvas, cancelled, onError, roomL
   if (!navigator.gpu) throw new Error('VXGI needs WebGPU')
   const renderer = new WebGPURenderer({ canvas, antialias: false })
   const preview = createPreviewScene(source, roomLightShadowsEnabled, live)
-  const overlay = live ? createSelectionOverlay({ Scene, Mesh, MeshBasicMaterial }) : null
-  const regions = live ? createLiveLightRegions() : null
+  const overlay = createSelectionOverlay({ Scene, Mesh, MeshBasicMaterial })
+  const regions = createLiveLightRegions()
   let releasePipeline = () => {}
   let disposed = false
   const dispose = () => {
@@ -467,7 +555,7 @@ export async function openVxgiViewport(source, canvas, cancelled, onError, roomL
     disposed = true
     releasePipeline()
     overlay?.dispose()
-    regions?.dispose()
+    regions.dispose()
     preview.dispose()
     void renderer.dispose().catch(() => {})
   }
@@ -483,22 +571,28 @@ export async function openVxgiViewport(source, canvas, cancelled, onError, roomL
     renderer.toneMapping = ACESFilmicToneMapping
     const camera = new PerspectiveCamera()
     camera.layers.enable(displayLayer)
+    if (!live) camera.layers.enable(furnitureLayer)
     const prePass = pass(preview.scene, camera)
     prePass.transparent = live
     const packedNormal = packNormalToRGB(negateOnBackSide(normalViewGeometry))
-    if (!live) prePass.setMRT(mrt({ output: packedNormal, velocity }))
+    const isRoomCeiling = builder => builder.material.lightMap?.name === 'Room ceiling shading'
+    const ceilingContact = materialReference('lightMap', 'texture').context({ getUV: () => positionWorld.xz })
+    const ceilingShade = ceilingContact.r
     const depth = prePass.getTextureNode('depth')
     const normalName = live ? 'normal' : 'output'
-    prePass.getTexture(normalName).type = UnsignedByteType
+    // Keep the geometry normals precise at shallow viewing angles. Live
+    // also carries skylight in alpha, where eight bits show bands in dim rooms.
+    prePass.getTexture(normalName).type = HalfFloatType
     if (live) prePass.getTexture('albedo').type = UnsignedByteType
     const normal = sample(uv => unpackRGBToNormal(prePass.getTextureNode(normalName).sample(uv).rgb))
     const gi = vxgi(depth, normal, preview.scene, camera, live ? 80 : 128)
-    const ceilingShade = materialReference('lightMap', 'texture').context({ getUV: () => positionWorld.xz }).r
     // Coarse radiance levels can blend across a junction. Use the room's real
     // ceiling perimeter and interior wall planes to limit bounce near joins.
     const junctionVisibility = Fn(builder => {
-      if (builder.material.lightMap?.name === 'Room ceiling shading') {
-        return ceilingShade.smoothstep(.06, .44).mul(.28).oneMinus()
+      if (isRoomCeiling(builder)) {
+        // Follow the ceiling mask's falloff. A threshold here flattens the
+        // bounce across a broad dark band around projecting walls.
+        return ceilingShade.mul(.24).oneMinus()
       }
       if (!builder.hasGeometryAttribute('hdGICorner0')) return float(1)
       const width = gi.volume.voxelSizeNode.mul(1.5).clamp(.06, .28)
@@ -507,24 +601,79 @@ export async function openVxgiViewport(source, canvas, cancelled, onError, roomL
         const distance = dot(plane.xy, positionLocal.xz).sub(plane.z)
         return dot(plane.xy, plane.xy).greaterThan(.5).select(distance.smoothstep(0, width), 1)
       }
-      return mix(.72, 1, clearance('hdGICorner0').min(clearance('hdGICorner1')))
+      return mix(live ? .72 : .9, 1, clearance('hdGICorner0').min(clearance('hdGICorner1')))
     })()
+    const worldNormal = negateOnBackSide(normalWorldGeometry)
+    // On the room side of a wall, keep the skylight sample in air as it
+    // approaches the ceiling. The slab can occupy the top row of voxel centres.
+    const skyPosition = live ? positionWorld : Fn(builder => {
+      const cell = gi.volume.voxelSizeNode
+      if (builder.hasGeometryAttribute('hdSkirtingFloorY')) {
+        // Low trim can straddle a voxel row at the slab and borrow the
+        // adjacent region's ambient fill. Sample the room above the floor.
+        const height = attribute('hdSkirtingFloorY', 'float').add(cell.mul(1.3))
+        return vec3(positionWorld.x, positionWorld.y.max(height), positionWorld.z)
+      }
+      if (!builder.hasGeometryAttribute('hdRoomMaskUv')) return positionWorld
+      const mask = attribute('hdRoomMaskUv', 'vec3')
+      // Reveal normals point along the opening. The authored receiver offset
+      // puts their lighting samples on the owning side of the wall.
+      const receiver = builder.hasGeometryAttribute('hdGIReceiverOffset')
+        ? positionWorld.add(attribute('hdGIReceiverOffset', 'vec3')) : positionWorld
+      const height = receiver.y.sub(cell.mul(mask.y.smoothstep(.65, 1)))
+      if (!builder.hasGeometryAttribute('hdGICorner0')) return vec3(receiver.x, height, receiver.z)
+      const sample = positionLocal.xz.add(worldNormal.xz.mul(cell.mul(1.3)))
+      const cornerOffset = name => {
+        const plane = attribute(name, 'vec3')
+        const distance = dot(plane.xy, sample).sub(plane.z)
+        return plane.xy.mul(distance.smoothstep(0, cell).oneMinus()).mul(cell)
+      }
+      // The normal offset clears this wall. At an inward turn, also clear
+      // the adjoining wall so the lighting comes from this room's air.
+      const room = receiver.xz.add(cornerOffset('hdGICorner0')).add(cornerOffset('hdGICorner1'))
+      return vec3(room.x, height, room.y)
+    })()
+    const exterior = live ? undefined : Fn(builder => builder.hasGeometryAttribute('hdRoomMaskUv')
+      ? attribute('hdRoomMaskUv', 'vec3').z : float(0))().greaterThan(.5)
+    const localSky = regions.sky(gi.volume, skyPosition, worldNormal, exterior)
+    const ceilingProbe = depth => {
+      const inset = ceilingContact.gb.mul(255).sub(128).mul(CEILING_SKYLIGHT_INSET / 127)
+      return skyPosition.add(vec3(inset.x, depth.negate(), inset.y))
+    }
+    const skyView = live ? localSky : Fn(builder => {
+      if (!isRoomCeiling(builder)) return localSky
+      // Move the sky probe away from both the slab and the neighbouring
+      // wall. The plan-space offset follows the room around projecting tips.
+      const cell = gi.volume.voxelSizeNode
+      const near = ceilingProbe(cell.mul(.5).min(.08))
+      const far = ceilingProbe(cell.mul(1.15).min(.18))
+      return regions.sky(gi.volume, near, worldNormal, exterior).add(
+        regions.sky(gi.volume, far, worldNormal, exterior)).mul(.5)
+    })()
+    const daylight = skyView.mul(mix(1,worldNormal.y.mul(.38).add(.62),skyView))
+    // Composite fine voxels front to back along each axis. Isotropic mips
+    // let the sunlit side of an opaque wall illuminate its shaded returns.
+    gi.directionalRadiance = true
     if (live) {
-      const worldNormal = negateOnBackSide(normalWorldGeometry)
       const region = regions.sample(gi.volume, positionWorld, worldNormal)
-      const skyView = regions.sky(gi.volume,positionWorld,worldNormal)
-      const daylight = skyView.mul(mix(1,worldNormal.y.mul(.38).add(.62),skyView))
       prePass.setMRT(mrt({output, normal: vec4(packedNormal.rgb,daylight.sqrt()),
         albedo: vec4(diffuseColor.rgb.mul(junctionVisibility), region), velocity}))
-      gi.volume.collectLiveTriangles = preview.dynamic.collect
-      gi.volume.buildLiveOccupancy = preview.dynamic.build
       gi.bounces = 0 // The screen gather still returns one diffuse bounce.
       gi.coneCount.value = 3
-      gi.directionalRadiance = true
       gi.aoDistance.value = 0
       const sizeGI = gi.setSize.bind(gi)
       gi.setSize = (w, h) => sizeGI(Math.max(1, Math.ceil(w / 2)), Math.max(1, Math.ceil(h / 2)))
+    } else {
+      const wallHead = Fn(builder => builder.hasGeometryAttribute('hdRoomMaskUv')
+        ? attribute('hdRoomMaskUv', 'vec3').y.smoothstep(.65, 1) : float(0))()
+      prePass.setMRT(mrt({ output: vec4(packedNormal, wallHead), velocity }))
     }
+    // Keep detailed furniture in the lighting volume and shadow maps. Use
+    // the architectural occupancy for the broad sky field, so coarse props
+    // do not print dark outlines on adjacent walls and ceilings.
+    gi.volume.collectLiveTriangles = preview.voxelGeometry.collect
+    gi.volume.buildLiveOccupancy = preview.voxelGeometry.build
+    if (!live) gi.volume.layers.enable(furnitureLayer)
     const settledBounces = gi.bounces
     gi.volume.layers.enable(groundBounceLayer)
     gi.volume.bounds.copy(preview.bounds).expandByScalar(0.25)
@@ -543,21 +692,65 @@ export async function openVxgiViewport(source, canvas, cancelled, onError, roomL
     const colour = pass(preview.scene, camera)
     // Match the Design view's room masks and short-range contact shading. Use
     // the stronger of the two at each pixel so overlapping creases stay soft.
-    const transport = live ? upsampleLiveBounce(gi, depth, normal, camera) : null
-    const irradiance = transport ? transport.rgb : gi.getGINode().sample(screenUV).rgb
+    const filtered = live ? null : filterVxgiBounce(gi, depth, prePass.getTextureNode(normalName), camera)
+    const indirectSample = live ? upsampleLiveBounce(gi, depth, normal, camera) : filtered.sample(screenUV)
+    const irradiance = indirectSample.rgb
     // A failed half-float sample must not wipe out the direct light and sky fill.
     const validIrradiance = value => value.greaterThanEqual(0).and(value.lessThanEqual(65504)).select(value, 0)
     const bounce = vec3(validIrradiance(irradiance.r), validIrradiance(irradiance.g), validIrradiance(irradiance.b))
+    const floorGather = live ? null : vxgiIrradiance(gi.volume, { coneCount: 4 })
+    const diffuseBounce = live ? bounce : Fn(builder => {
+      if (!builder.material.userData.vxgiRoomFloor) return bounce
+      const result = bounce.toVar()
+      const { shift, weight } = regions.floorProbeOffset(gi.volume, positionWorld)
+      If(weight.greaterThan(.001), () => {
+        // A cone close to a solid partition can pick up the bright floor on
+        // its far side. Compare with a probe farther into this room's air.
+        const probe = positionWorld.add(vec3(shift.x, 0, shift.y))
+        const estimated = floorGather(probe, worldNormal, gi._frame).mul(gi.giIntensity)
+        const color = vec3(.2126, .7152, .0722)
+        const reference = dot(estimated, color)
+        const original = dot(bounce, color)
+        const scale = reference.greaterThanEqual(0).and(reference.lessThanEqual(65504))
+          .select(reference.div(original.max(.0001)).min(1), 1)
+        result.mulAssign(mix(1, scale, weight))
+      })
+      return result
+    })()
+    const roomLight = live ? null : Fn(builder => {
+      // Use the same room-side position to decide whether reflected light
+      // reaches the ceiling. Sampling the masonry row produces a hard band
+      // even when the skylight itself already comes from the correct room.
+      const probe = isRoomCeiling(builder) ? ceilingProbe(gi.volume.voxelSizeNode.mul(.8).min(.09)) : skyPosition
+      return regions.lighting(gi.volume, probe, worldNormal)
+    })()
+    const lit = live ? null : exterior.select(1, roomLight.x.max(roomLight.y.mul(.5)).smoothstep(.025, .25))
     colour.contextNode = context(null, {
       shadowPositionWorld: positionWorld.add(negateOnBackSide(normalWorldGeometry).mul(preview.sunShadowNormalBias)),
+      getEnvironmentVisibility() {
+        // An outdoor environment map is unoccluded by default, even behind a
+        // closed door. Use the same local sky visibility as diffuse daylight
+        // and retain a little reflected detail where local bounce lights it.
+        const sky = exterior.select(1, skyView.clamp())
+        const localLight = dot(bounce, vec3(.2126, .7152, .0722)).mul(lit)
+        const reflection = sky.sqrt().max(localLight.mul(.35)).clamp(.02, 1)
+        return { diffuse: sky, reflection }
+      },
       getGI(input, builder) {
-        if (builder.material.transparent) return input
-        const received = bounce.mul(junctionVisibility)
+        // A closed, unlit room keeps a dim baseline. Suppress cone spill
+        // through its solid boundaries while preserving connected lamps.
+        // A trace of sky around a corner should not turn on the entire fill.
+        // Reserve the extra daylight lift for surfaces with appreciable sky.
+        const fillWeight = exterior.select(1, skyView.smoothstep(0, .05).max(roomLight.y))
+        const fill = vec3(fillWeight.mul(vxgiAmbient - vxgiMinimumAmbient))
+        const skylight = daylight.mul(preview.skyPower).mul(Math.PI)
+        const received = builder.material.transparent ? fill
+          : diffuseBounce.mul(lit).add(skylight).mul(junctionVisibility).add(fill)
         return input ? input.add(received) : received
       },
       getAO(input, builder) {
         if (builder.material.transparent) return input
-        const roomShade = builder.material.lightMap?.name === 'Room ceiling shading' ? ceilingShade
+        const roomShade = isRoomCeiling(builder) ? ceilingShade
           : builder.hasGeometryAttribute('hdRoomMaskUv') ? wallShade : float(0)
         const visibility = contactVisibility.min(roomShade.mul(roomStrength).oneMinus())
         return input ? input.mul(visibility) : visibility
@@ -588,6 +781,7 @@ export async function openVxgiViewport(source, canvas, cancelled, onError, roomL
       pipeline.dispose()
       temporal.dispose()
       colour.dispose()
+      filtered?.dispose()
       contactAO.dispose()
       gi.dispose()
       prePass.dispose()
@@ -595,24 +789,65 @@ export async function openVxgiViewport(source, canvas, cancelled, onError, roomL
     let width = 0, height = 0, remainingFrames = 0
     let pixelBudget = 480000, appliedBudget = 0, measuredFrames = 0, windowStart = 0
     let hadSelection = false
+    let adaptedStops = 0, targetStops = 0, lastMeterTime = 0, wasAdapting = false
+    let refreshAt = Infinity, refreshingRegions = false, regionsChanged = false, poseRevision = 0
+    async function refreshRegions() {
+      const revision = poseRevision
+      const occupancy = await preview.voxelGeometry.readArchitecture(renderer, gi.volume)
+      const isCurrent = () => !disposed && !cancelled() && revision === poseRevision
+      if (!isCurrent() || !await regions.build(gi.volume, occupancy, live, preview.groundElevation, isCurrent)) return
+      regions.update(preview.lightPairs)
+      regionsChanged = true
+    }
+    const meteredStops = position => {
+      const stops = Math.log2(regions.roomExposure(position, preview.skyPower.value.y / .72))
+      // The sky meter misses sunlit surfaces and lamp bounce in the VXGI
+      // image. Use a partial correction, capped at half a stop.
+      return live ? stops : Math.min(.5, .35 * stops)
+    }
     return {
       dispose,
-      async render(view, nextWidth, nextHeight, exposure, force, nextAoStrength = DESIGN_CONTACT_AO_STRENGTH, selection) {
+      async render(view, nextWidth, nextHeight, exposure, force, nextAoStrength = DESIGN_CONTACT_AO_STRENGTH, selection, adaptExposure = live, transforming = false) {
         view.updateMatrixWorld()
         const moved = !camera.position.equals(view.position) || !camera.quaternion.equals(view.quaternion)
         const resized = nextWidth !== width || nextHeight !== height
         const projectionChanged = resized || camera.fov !== view.fov || camera.near !== view.near || camera.far !== view.far
-        const objectMoved = live && preview.transforms.sync()
-        if (objectMoved) preview.dynamic.update(renderer, gi.volume)
-        const { changed, skyChanged, sunDragging, roomShadowConfigurationChanged, lampPowerChanged } = preview.syncLights(objectMoved)
-        const meterDaylight = live && preview.skyPower.value.lengthSq()>0
-        const displayExposure = meterDaylight ? exposure * regions.daylightExposure(view.position) : exposure
-        if (changed) regions?.update(preview.lightPairs)
+        const objectMoved = preview.transforms.sync()
+        const now = performance.now()
+        if (objectMoved) {
+          if (live) preview.voxelGeometry.update(renderer, gi.volume)
+          else if (!force) {
+            poseRevision++
+            refreshAt = now + 90
+          }
+        }
+        // Render moved objects and update their direct shadows immediately.
+        // Rebuild diffuse transport once the door or drag comes to rest.
+        if (!transforming && !refreshingRegions && now >= refreshAt) {
+          refreshAt = Infinity
+          gi.volume.needsUpdate = true
+        }
+        const { changed, skyChanged, skyToggled, sunDragging, roomShadowConfigurationChanged, lampPowerChanged } = preview.syncLights(objectMoved)
+        const updatedRegions = regionsChanged
+        regionsChanged = false
+        if (adaptExposure && (force || moved || changed || updatedRegions || !wasAdapting)) targetStops = meteredStops(view.position)
+        // Live walkthroughs already interpolate throughout the room grid.
+        // Revisiting a position should reproduce its exposure on that frame.
+        if (live && adaptExposure) adaptedStops = targetStops
+        else if (adaptExposure) {
+          const rate = targetStops < adaptedStops ? 3 : 1.25
+          adaptedStops += (targetStops-adaptedStops)*(1-Math.exp(-rate*Math.min(.25,(now-lastMeterTime)/1000)))
+          if (Math.abs(targetStops-adaptedStops) < .001) adaptedStops = targetStops
+        } else adaptedStops = 0
+        lastMeterTime = now
+        wasAdapting = adaptExposure
+        const displayExposure = exposure * 2**adaptedStops
+        if (changed) regions.update(preview.lightPairs)
         if (skyChanged) gi.volume.lightingNeedsUpdate = true
         // The view can show the first bounce straight from sunlit surfaces.
         // Run the extra whole-volume bounce when the sun control is released.
         const bounces = sunDragging ? 0 : settledBounces
-        const relit = objectMoved || changed || gi.bounces !== bounces
+        const relit = objectMoved || changed || updatedRegions || gi.volume.needsUpdate || gi.bounces !== bounces
         gi.bounces = bounces
         if (force || moved || projectionChanged || relit || selection || hadSelection || renderer.toneMappingExposure !== displayExposure ||
             aoStrength.value !== nextAoStrength) remainingFrames = 24
@@ -637,27 +872,33 @@ export async function openVxgiViewport(source, canvas, cancelled, onError, roomL
         }
         renderer.toneMappingExposure = displayExposure
         const rebuilt = gi.volume.needsUpdate
-        // Present the new power state without blending in frames from before
-        // the switch, and discard old visibility if room shadows changed.
-        if ((roomShadowConfigurationChanged || lampPowerChanged) && !force) temporal.setSize(1, 1)
+        // A power or shadow switch invalidates old lighting. Keep history as
+        // the sun moves so each new sky tint retains accumulated edge coverage.
+        if ((skyToggled || roomShadowConfigurationChanged || lampPowerChanged || updatedRegions) && !force) temporal.setSize(1, 1)
         if (live && force) {
           // Pay the first-use shader and vertex upload costs before the user
           // can turn toward unseen furniture. Restore culling for navigation.
           const culled = preview.scene.children.filter(object => object.isMesh && object.frustumCulled)
           culled.forEach(mesh => { mesh.frustumCulled = false })
           try { pipeline.render() } finally { culled.forEach(mesh => { mesh.frustumCulled = true }) }
-          if (rebuilt) {
-            const occupancy = await preview.dynamic.readArchitecture(renderer, gi.volume)
-            if (disposed || cancelled()) return
-            await regions.build(gi.volume, occupancy)
-            if (disposed || cancelled()) return
-            regions.update(preview.lightPairs)
-            if (meterDaylight) renderer.toneMappingExposure = exposure * regions.daylightExposure(view.position)
-            gi.volume.lightingNeedsUpdate = true
-            temporal.setSize(1,1)
-            pipeline.render()
-          }
         } else pipeline.render()
+        if (rebuilt && force) {
+          await refreshRegions()
+          if (disposed || cancelled()) return
+          regionsChanged = false
+          if (adaptExposure) {
+            adaptedStops = targetStops = meteredStops(view.position)
+            renderer.toneMappingExposure = exposure * 2**adaptedStops
+          }
+          gi.volume.lightingNeedsUpdate = true
+          temporal.setSize(1,1)
+          pipeline.render()
+        } else if (rebuilt) {
+          refreshingRegions = true
+          void refreshRegions()
+            .catch(error => { if (!disposed && !cancelled()) onError(error.message) })
+            .finally(() => { refreshingRegions = false })
+        }
         if (selection && overlay) {
           // RenderPipeline already presented the display-encoded room to the canvas.
           // Match its final pass so a second tone-mapping framebuffer cannot replace it.
@@ -685,7 +926,7 @@ export async function openVxgiViewport(source, canvas, cancelled, onError, roomL
             measuredFrames = 0
           }
         } else measuredFrames = 0
-        return live ? { rebuilt, relit, objectMoved } : { rebuilt, relit }
+        return live || objectMoved ? { rebuilt, relit, objectMoved } : { rebuilt, relit }
       },
     }
   } catch (error) {

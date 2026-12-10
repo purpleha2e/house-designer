@@ -1,5 +1,7 @@
 import { EditorSettingsContext, readEditorSettings, settingsStorageKey } from './editorSettings'
 import { EditorSettingsDialog } from './components/EditorSettingsDialog'
+import { ModelPreferencesDialog } from './components/ModelPreferencesDialog'
+import { normalizeModelPreferences, type ModelPreferences } from './modelPreferences'
 import { replaceRoofMaterialAssignment, roofSurfaceTargetsMatch } from './roofMaterialAssignments'
 import { browserProjectOpenFile, browserProjectSaveFile, writeProjectFile, type ProjectDeviceFile } from './projectDeviceSave'
 import { getSelectionContextFloor } from './surfaceSelection'
@@ -256,6 +258,7 @@ type SavedProject = {
   activeFloorId: string
   floors: FloorLevel[]
   modelDefinitions?: ModelDefinition[]
+  modelPreferences?: ModelPreferences
   materialDefinitions?: SurfaceMaterialProduct[]
   sunPosition?: SunPosition
   surfaceAssignments?: SurfaceMaterialAssignment[]
@@ -570,6 +573,7 @@ function normalizeSavedProject(project: SavedProject) {
     activeFloorId,
     floors,
     modelDefinitions: getSavedProjectModelDefinitions(floors),
+    modelPreferences: normalizeModelPreferences(project.modelPreferences),
     materialDefinitions: collectLocalMaterialDefinitions({ floors, surfaceAssignments: project.surfaceAssignments, modelDefinitions: getSavedProjectModelDefinitions(floors) }, surfaceMaterialCatalog),
     sunPosition: normalizeSunPosition(project.sunPosition),
     surfaceAssignments: Array.isArray(project.surfaceAssignments)
@@ -686,6 +690,8 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   const recentProjects = useRecentProjects()
   const [localLightControl] = useState(createLocalLightControl)
   const [initialProject] = useState(() => createInitialProject(initialProjectSource))
+  const [modelPreferences, setModelPreferences] = useState(initialProject.modelPreferences)
+  const [modelPreferencesOpen, setModelPreferencesOpen] = useState(false)
   const [loadedLightingCache, setLoadedLightingCache] = useState(initialProject.indirectLighting)
   const bakedLightingRef = useRef(initialProject.indirectLighting)
   const projectGeneration = useRef(0)
@@ -1080,6 +1086,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     activeFloorId,
     floors,
     modelDefinitions: getSavedProjectModelDefinitions(floors),
+    modelPreferences,
     materialDefinitions: collectLocalMaterialDefinitions({ floors, surfaceAssignments, modelDefinitions: getSavedProjectModelDefinitions(floors) }, surfaceMaterialCatalog),
     selectedFloorViewId,
     selectedModelId,
@@ -1114,6 +1121,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
       activeFloorId,
       floors: normalizedFloors,
       modelDefinitions: getSavedProjectModelDefinitions(normalizedFloors),
+      modelPreferences,
       materialDefinitions: collectLocalMaterialDefinitions({ floors: normalizedFloors, surfaceAssignments, modelDefinitions: getSavedProjectModelDefinitions(normalizedFloors) }, surfaceMaterialCatalog),
       sunPosition,
       surfaceAssignments,
@@ -1206,6 +1214,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     setSunPosition(normalizeSunPosition(snapshot.sunPosition))
     setSurfaceAssignments(snapshot.surfaceAssignments ?? [])
     setWallKind(snapshot.wallKind)
+    setModelPreferences(normalizeModelPreferences(snapshot.modelPreferences))
     setWallTool(null)
   }
 
@@ -2890,10 +2899,13 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           : [],
       )
       setWallKind(parsedProject.wallKind)
+      const loadedModelPreferences = normalizeModelPreferences(parsedProject.modelPreferences)
+      setModelPreferences(loadedModelPreferences)
       lastCleanProjectRef.current = getCleanProjectState({
         activeFloorId: loadedActiveFloorId,
         floors: loadedFloors,
         modelDefinitions: getSavedProjectModelDefinitions(loadedFloors),
+        modelPreferences: loadedModelPreferences,
         materialDefinitions: collectLocalMaterialDefinitions({ floors: loadedFloors, surfaceAssignments: parsedProject.surfaceAssignments, modelDefinitions: getSavedProjectModelDefinitions(loadedFloors) }, surfaceMaterialCatalog),
         sunPosition: normalizeSunPosition(parsedProject.sunPosition),
         surfaceAssignments: Array.isArray(parsedProject.surfaceAssignments)
@@ -2970,6 +2982,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
     setSunPosition(project.sunPosition)
     setSurfaceAssignments(project.surfaceAssignments)
     setWallKind(project.wallKind)
+    setModelPreferences(project.modelPreferences)
     setNewWallHeight(DEFAULT_ROOM_HEIGHT)
     setSelectedWallId(null)
     setSelectedWallIds([])
@@ -3895,6 +3908,14 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
 
   return (
     <EditorSettingsContext.Provider value={editorSettings}><MaterialCatalogueContext.Provider value={materialCatalogue}><main className="app-shell">
+      {modelPreferencesOpen && <ModelPreferencesDialog preferences={modelPreferences}
+        onClose={() => setModelPreferencesOpen(false)} onApply={preferences => {
+          if (preferences.skirtingProfile !== modelPreferences.skirtingProfile) {
+            recordHistory()
+            setModelPreferences(preferences)
+          }
+          setModelPreferencesOpen(false)
+        }} />}
       {settingsOpen && <EditorSettingsDialog materials={selectableMaterials} onClose={() => setSettingsOpen(false)} onSave={settings => {
         try { localStorage.setItem(settingsStorageKey, JSON.stringify(settings)) } catch {
           setLoadFeedback({ error: true, message: 'Settings apply for this session. Browser storage is unavailable.' })
@@ -4065,6 +4086,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           onShowImagesChange={setShowImages}
           projectMenu={onClose => (
             <Toolbar onClose={onClose} onOpenSettings={() => setSettingsOpen(true)}
+              onOpenModelPreferences={() => setModelPreferencesOpen(true)}
               isEngineConsoleOpen={isEngineConsoleOpen}
               onEngineConsoleOpenChange={setIsEngineConsoleOpen}
               onLoadProject={() => { void loadProject() }}
@@ -4253,6 +4275,7 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
           }}
         />
         <ThreeDView
+          skirtingProfile={modelPreferences.skirtingProfile}
           suspended={isMaterialEditorOpen || isAccountOpen || catalogueAccountOpen || objectBrowserVisible}
           lightControl={localLightControl}
           savedIndirectLighting={loadedLightingCache}
