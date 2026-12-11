@@ -100,7 +100,7 @@ import { LumenOptions, LumenViewport, type LumenTraceMethod } from './LumenGI'
 import { VxgiViewport } from './VxgiViewport'
 import { NearbyLightSwitches } from './NearbyLightSwitches'
 import { PathTracedViewport } from './PathTracedViewport'
-import { canRelightFloorChanges, canRelightModelPlacement } from '../liveLightingEdits'
+import { classifyVoxelFloorChange, canRelightModelPlacement } from '../liveLightingEdits'
 import { fitLumenRegion } from '../lumenRegion'
 import { isSixRayMode } from '../sixRaySampling'
 import type { SixRayOptions } from '../sixRayLighting'
@@ -500,7 +500,8 @@ type RenderToggleOption = Exclude<
 type PortalFloorGeometry = {
   footprints: PlanFootprint[]
   openingId: string
-  wallId: string
+  wall: Wall
+  exteriorSide?: -1 | 1
 }
 
 type FloorVisibilityState = {
@@ -903,7 +904,7 @@ const FALLBACK_REALTIME_LOCAL_LIGHTS = 8
 const LOCAL_LIGHT_RENDER_POWER_SCALE = 0.08
 const DEFAULT_LOCAL_LIGHT_DISTANCE = 10
 const DEFAULT_LOCAL_LIGHT_FALLOFF = 1.15
-const LOCAL_LIGHT_CEILING_CLEARANCE_METERS = 0.55
+const POINT_LIGHT_CEILING_CLEARANCE_METERS = 0.55
 const PICK_CLICK_TOLERANCE_PIXELS = 3
 const PICK_COLOR_TOLERANCE_PIXELS = 3
 const MAIN_THREAD_STALL_THRESHOLD_MS = 450
@@ -5207,6 +5208,7 @@ function SurfaceMeshStandardMaterial({
       updateSurfaceMaterialShader(materialRef.current, surfaceMaterialShader)
       if (openingPreview) applyWallOpeningPreviewShader(materialRef.current, scene)
       materialRef.current.needsUpdate = true
+      scene.userData.vxgiFinishRevision = (scene.userData.vxgiFinishRevision ?? 0) + 1
       // Hold the prepared view before this new finish can reach a display draw.
       // The cooperative lighting scans must attach all hooks first; otherwise
       // Three reflects an unprepared temporary shader synchronously here.
@@ -6525,8 +6527,16 @@ const SkirtingBoards = memo(function SkirtingBoards({
       const parts: SkirtingGeometryPart[] = []
       try {
         for (const run of skirtingRuns) {
+          const geometry = createSkirtingRunGeometry(elevation, roofClipVolumes, run, skirtingRuns, profile)
+          const roomSide = new Float32Array((geometry.getAttribute('position')?.count ?? 0) * 2)
+          for (let i = 0; i < roomSide.length; i += 2) {
+            roomSide[i] = run.inwardNormal.x
+            roomSide[i + 1] = run.inwardNormal.z
+          }
+          // The curved and horizontal faces share the room side of this run.
+          geometry.setAttribute('hdSkirtingRoomNormal', new Float32BufferAttribute(roomSide, 2))
           parts.push({
-            geometry: createSkirtingRunGeometry(elevation, roofClipVolumes, run, skirtingRuns, profile),
+            geometry,
             materialKey: DEFAULT_SKIRTING_MATERIAL.key,
           })
           yield
@@ -11095,6 +11105,17 @@ function RoomFloorSurface({
   )
 }
 
+function getLocalLightY(floor: FloorLevel, height: number, kind: LocalLightSlot['kind']) {
+  // Anchor the downward cone to the spotlight marker.
+  if (kind === 'spot') return floor.elevation + height
+  const maximumHeight = Math.max(0.2, floor.roomHeight - POINT_LIGHT_CEILING_CLEARANCE_METERS)
+  return floor.elevation + Math.min(height, maximumHeight)
+}
+
+function getSpotlightHalfAngle(spread: number | undefined, defaultSpread: number | undefined) {
+  return Math.max(5, Math.min(120, spread ?? defaultSpread ?? 36)) * Math.PI / 360
+}
+
 function getFloorLocalLightSlots(floor: FloorLevel, includeDisabled = false) {
   const slots: LocalLightSlot[] = []
 
@@ -11107,22 +11128,10 @@ function getFloorLocalLightSlots(floor: FloorLevel, includeDisabled = false) {
 
     const height = model.height ?? modelDefinition.height
     const lightKind = modelDefinition.lightKind ?? 'point'
-    const lightY = floor.elevation + height
-    const maxLightY =
-      floor.elevation +
-      Math.max(0.2, floor.roomHeight - LOCAL_LIGHT_CEILING_CLEARANCE_METERS)
-    const y = Math.min(lightY, maxLightY)
+    const y = getLocalLightY(floor, height, lightKind)
 
     slots.push({
-      angle:
-        ((lightKind === 'spot'
-          ? Math.max(
-              5,
-              Math.min(120, model.lightSpread ?? modelDefinition.lightSpread ?? 36),
-            )
-          : 120) *
-          Math.PI) /
-        360,
+      angle: lightKind === 'spot' ? getSpotlightHalfAngle(model.lightSpread, modelDefinition.lightSpread) : Math.PI / 3,
       color: model.lightColor ?? modelDefinition.lightColor ?? modelDefinition.color,
       diameter: model.lightDiameter,
       distance: Math.max(
@@ -11525,7 +11534,8 @@ function prepareFloorTopSurfaces(data: RenderedFloorData, floorOpenings: PlanCut
       const w = opening.width / 2, d = wall.thickness / 2
       const footprints = subtractPlanCutouts([point(-w, -d), point(w, -d), point(w, d), point(-w, d)], [...floorOpenings, ...coverage])
       coverage.push(...footprints)
-      return footprints.length ? [{ footprints, wallId: wall.id, openingId: opening.id }] : []
+      return footprints.length ? [{ footprints, wall, openingId: opening.id,
+        exteriorSide: wall.kind === 'external' ? getExteriorWallSide(wall, rooms) : undefined }] : []
     })
   })
   return { roomFloors, roomTops, extensions, portals, coverage }
@@ -11583,6 +11593,7 @@ function RoomPortalFloorMesh({
   onRegisterPickTarget,
   portal,
   shadowsEnabled,
+  vxgi,
   wireframe,
 }: {
   assignment?: SurfaceMaterialAssignment
@@ -11593,6 +11604,7 @@ function RoomPortalFloorMesh({
   onRegisterPickTarget: (target: PickTarget) => () => void
   portal: PortalFloorGeometry
   shadowsEnabled: boolean
+  vxgi: boolean
   wireframe: boolean
 }) {
   const meshRef = useRef<Object3D>(null!)
@@ -11602,12 +11614,18 @@ function RoomPortalFloorMesh({
       floorId,
       openingId: portal.openingId,
       type: 'portal-floor',
-      wallId: portal.wallId,
+      wallId: portal.wall.id,
     }),
-    [floorId, portal.openingId, portal.wallId],
+    [floorId, portal.openingId, portal.wall.id],
   )
 
   useHorizontalSurfaceVisibility(meshRef, elevation, 'above')
+
+  useLayoutEffect(() => {
+    const mesh = meshRef.current
+    if (!vxgi || !mesh || portal.exteriorSide === undefined) return
+    return attachWallMountedLighting(mesh, portal.wall, portal.exteriorSide)
+  }, [portal.wall, portal.exteriorSide, shapes, vxgi])
 
   useEffect(() => {
     const object = meshRef.current
@@ -11686,6 +11704,7 @@ function FloorTopSurfaces({
   shadowsEnabled,
   surfaceAssignments,
   top,
+  vxgi,
   wireframe,
 }: {
   floor: FloorLevel
@@ -11695,6 +11714,7 @@ function FloorTopSurfaces({
   shadowsEnabled: boolean
   surfaceAssignments: SurfaceMaterialAssignment[]
   top?: ReturnType<typeof prepareFloorTopSurfaces>
+  vxgi: boolean
   wireframe: boolean
 }) {
   const settings = useEditorSettings()
@@ -11711,20 +11731,20 @@ function FloorTopSurfaces({
       floorId,
       openingId: portal.openingId,
       type: 'portal-floor',
-      wallId: portal.wallId,
+      wallId: portal.wall.id,
     }
     const assignment = surfaceAssignments.findLast(
       (candidate) =>
         candidate.target.type === 'portal-floor' &&
         candidate.target.floorId === floorId &&
-        candidate.target.wallId === portal.wallId &&
+        candidate.target.wallId === portal.wall.id &&
         candidate.target.openingId === portal.openingId,
     )
     const material = resolveFloorFinish(elevation, settings, assignment)
 
     return (
       <RoomPortalFloorMesh
-        key={`${portal.wallId}:${portal.openingId}`}
+        key={`${portal.wall.id}:${portal.openingId}`}
         assignment={assignment}
         elevation={elevation}
         floorId={floorId}
@@ -11733,6 +11753,7 @@ function FloorTopSurfaces({
         onRegisterPickTarget={onRegisterPickTarget}
         portal={portal}
         shadowsEnabled={shadowsEnabled}
+        vxgi={vxgi}
         wireframe={wireframe}
       />
     )
@@ -13359,6 +13380,7 @@ function ResolvedModelMesh({
     <group
       name={`model-transform-${model.id}`}
       userData={{ lightingModelId: modelDefinition.id, indirectLightModel: !!modelDefinition.isLight, indirectStairModel: modelDefinition.objectType === 'stairs',indirectContactModel:contactReceivers,
+        lightingFloorElevation: elevation,
         daylightStructure: !!modelDefinition.wallMount || modelDefinition.objectType === 'stairs' || modelDefinition.roofMount === 'dormer',
         modellingArchitectureContainer: modelDefinition.roofMount === 'dormer',
         exteriorSkyReceiver: ['window', 'patio-door', 'exterior-door', 'dormer-window'].includes(modelDefinition.wallMount ?? modelDefinition.objectType ?? '') }}
@@ -13988,6 +14010,7 @@ function LightModelContent({
     model.lightColor ?? modelDefinition?.lightColor ?? modelDefinition?.color ?? '#fff3c4'
   const lightKind = modelDefinition?.lightKind ?? 'point'
   const showMarker = isSelected || markersVisible
+  const guideLength = .36
 
   useEffect(() => {
     const object = markerRef.current
@@ -14040,11 +14063,12 @@ function LightModelContent({
           </mesh>
           {lightKind === 'spot' ? (
             <mesh
+              name="spotlight-beam-guide"
               frustumCulled={frustumCullingEnabled}
-              position={[0, -0.18, 0]}
-              rotation={[Math.PI / 2, 0, 0]}
+              position={[0, -guideLength / 2, 0]}
             >
-              <coneGeometry args={[0.16, 0.24, 24, 1, true]} />
+              <coneGeometry args={[guideLength * Math.tan(getSpotlightHalfAngle(model.lightSpread, modelDefinition?.lightSpread)),
+                guideLength, 24, 1, true]} />
               <meshBasicMaterial
                 color={lightColor}
                 opacity={0.38}
@@ -14230,7 +14254,7 @@ function ImportedModelMaterialOverride({
   textureRotation?: number
   textureScale?: number
 }) {
-  const invalidate = useThree((state) => state.invalidate)
+  const { scene: viewport, invalidate } = useThree()
   const isVr = useContext(MaterialVariationVrContext)
   const surfaceMaterial = product ?? surfaceMaterialsById.get(materialId)
   const videoClip = region.id === 'hd_image' ? surfaceMaterial?.videoClip : undefined
@@ -14256,6 +14280,7 @@ function ImportedModelMaterialOverride({
     }
 
     applyModelSurfaceMaterial(scene, region, surfaceMaterial, textures, environmentMap, environmentIntensity, isVr)
+    viewport.userData.vxgiFinishRevision = (viewport.userData.vxgiFinishRevision ?? 0) + 1
     invalidate()
   }, [
     environmentIntensity,
@@ -14268,6 +14293,7 @@ function ImportedModelMaterialOverride({
     surfaceMaterial,
     textures,
     videoClip,
+    viewport,
   ])
 
   return videoClip ? <VideoObjectMaterial clip={videoClip} model={scene} region={region} materialId={materialId} /> : null
@@ -15074,20 +15100,12 @@ function getLocalLightSlots({
 
       const height = model.height ?? modelDefinition.height
       const lightKind = modelDefinition.lightKind ?? 'point'
-      const spreadDegrees =
-        lightKind === 'spot'
-          ? Math.max(5, Math.min(120, model.lightSpread ?? modelDefinition.lightSpread ?? 36))
-          : 120
-      const lightY = floor.elevation + height
-      const maxLightY =
-        floor.elevation +
-        Math.max(0.2, floor.roomHeight - LOCAL_LIGHT_CEILING_CLEARANCE_METERS)
-      const y = Math.min(lightY, maxLightY)
+      const y = getLocalLightY(floor, height, lightKind)
 
       slots.push({
         enabledPower: (model.lightPower ?? modelDefinition.lightPower ?? 450) * LOCAL_LIGHT_RENDER_POWER_SCALE,
         diameter: model.lightDiameter,
-        angle: (spreadDegrees * Math.PI) / 360,
+        angle: lightKind === 'spot' ? getSpotlightHalfAngle(model.lightSpread, modelDefinition.lightSpread) : Math.PI / 3,
         color: model.lightColor ?? modelDefinition.lightColor ?? modelDefinition.color,
         distance: Math.max(
           0.5,
@@ -20032,6 +20050,7 @@ function ThreeDScene({
   const voxelLighting = lightingModel === 'vxgi' || liveLighting
   const voxelCanvasRef = useRef<HTMLCanvasElement>(null)
   const [voxelUnavailable, setVoxelUnavailable] = useState(false)
+  const [voxelMaterialRevision, setVoxelMaterialRevision] = useState(0)
   const markVoxelUnavailable = useCallback(() => setVoxelUnavailable(true), [])
   const [showDesignSunShadows, setShowDesignSunShadows] = useState(false)
   const [giBackend, setGiBackend] = useState<EditorGIBackend>(() => {
@@ -20209,9 +20228,13 @@ function ThreeDScene({
     const current = { floors: sourceFloors, surfaces: surfaceAssignments, models: modelAssetVersion }
     const previous = voxelGeometry.current
     voxelGeometry.current = current
-    if (voxelLighting && (!canRelightFloorChanges(previous.floors, current.floors, !liveLighting) || current.surfaces !== previous.surfaces ||
-      current.models !== previous.models || (!liveLighting && movesOpening) || placementModel || roofPlacementPreview)) {
+    if (!voxelLighting) return
+    const change = classifyVoxelFloorChange(previous.floors, current.floors, !liveLighting)
+    if (change === 'geometry' || current.models !== previous.models || (!liveLighting && movesOpening) || placementModel || roofPlacementPreview) {
       setLightingMode({ model: 'design', project: lightingResetRevision })
+    } else if (change === 'materials' || current.surfaces !== previous.surfaces) {
+      // Publish the finish edit to the running lighting preview.
+      setVoxelMaterialRevision(revision => revision + 1)
     }
   }, [voxelLighting, liveLighting, sourceFloors, surfaceAssignments, modelAssetVersion, lightingResetRevision,
     movesOpening, placementModel, roofPlacementPreview])
@@ -21519,7 +21542,7 @@ function ThreeDScene({
               ) : null}
               <FloorTopSurfaces floor={floor} top={floorTops.get(floor.id)} rooms={rooms}
                 surfaceAssignments={surfaceAssignments} selectedSurface={selectedSurface} shadowsEnabled={renderOptions.shadows}
-                wireframe={renderOptions.wireframe} onRegisterPickTarget={registerPickTarget} />
+                vxgi={voxelLighting && !liveLighting} wireframe={renderOptions.wireframe} onRegisterPickTarget={registerPickTarget} />
               <BakedFloorLightmap
                 daylightEnabled={renderOptions.daylight}
                 enabled={renderOptions.bakedLightmaps}
@@ -22400,6 +22423,7 @@ function ThreeDScene({
               selection={selectedModelId ?? selectedRoofId ?? selectedWallId ?? (selectedSurface ? JSON.stringify(selectedSurface) : undefined)}
               skyMode={renderOptions.skyMode} skyStrength={renderOptions.skyStrength} exposure={2 ** viewLighting.exposure} adaptExposure={adaptExposure} />}
             {voxelLighting && !isXrPresenting && <VxgiViewport canvasRef={voxelCanvasRef}
+              finishRevision={voxelMaterialRevision}
               live={liveLighting} adaptExposure={adaptExposure} transforming={isTransformingModel}
               selection={selectedModelId ?? selectedRoofId ?? selectedWallId ?? (selectedSurface ? JSON.stringify(selectedSurface) : undefined)}
               onUnavailable={markVoxelUnavailable}

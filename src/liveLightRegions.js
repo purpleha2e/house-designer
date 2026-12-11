@@ -1,5 +1,5 @@
 import { Data3DTexture, LinearFilter, RedFormat, RGFormat, RGBAFormat } from 'three-vxgi/webgpu'
-import { texture3D, vec2, vec3 } from 'three-vxgi/tsl'
+import { mix, texture3D, vec2, vec3 } from 'three-vxgi/tsl'
 
 // A cone can straddle both sides of a thin partition in the coarser mip
 // levels. Label connected air in the architectural grid at its finest level.
@@ -92,13 +92,26 @@ export function createLiveLightRegions() {
     }
     field.value.needsUpdate = true
   }
-  function sample(volume, position, normal, sky=false, exterior) {
+  function sample(volume, position, normal, sky=false, exterior, uprightReceiver) {
     const uvw = position.sub(volume.boundsMinNode).add(normal.mul(volume.voxelSizeNode.mul(1.3))).div(volume.volumeSizeNode)
     const outside = uvw.lessThan(0).any().or(uvw.greaterThan(1).any())
     if (!sky) return outside.select(1, field.sample(uvw).level(0).r)
     const weighted = daylight.sample(uvw).level(0)
     const pair = exterior ? exterior.and(weighted.a.greaterThan(.0001)).select(weighted.ba, weighted.rg) : weighted.rg
-    return outside.select(1, pair.x.div(pair.y.max(.0001)).pow2())
+    const view = pair.x.div(pair.y.max(.0001)).pow2()
+    if (!uprightReceiver) return outside.select(1, view)
+
+    // A horizontal slab or sill can put the lowest vertical samples in the
+    // dark voxel row beneath the receiving surface. Read slightly higher on
+    // the same side and preserve a small falloff at the contact.
+    const height = volume.voxelSizeNode.mul(.8).div(volume.volumeSizeNode.y)
+    const above = daylight.sample(uvw.add(vec3(0, height, 0))).level(0).rg
+    const adjacentView = above.x.div(above.y.max(.0001)).pow2()
+    const correction = normal.y.abs().smoothstep(.2, .6).oneMinus().mul(uprightReceiver)
+      .mul(exterior.or(uvw.y.add(height).greaterThan(1)).select(0, 1))
+      .mul(view.smoothstep(0, .004))
+    const softened = mix(view, view.max(adjacentView.mul(.9)), correction)
+    return outside.select(1, softened)
   }
   function lighting(volume, position, normal) {
     const cell = volume.voxelSizeNode
@@ -153,6 +166,7 @@ export function createLiveLightRegions() {
     }
     return total > 0 ? gain/total : 1
   }
-  return { build, update, sample, lighting, roomExposure, floorProbeOffset, sky: (volume,position,normal,exterior)=>sample(volume,position,normal,true,exterior),
+  return { build, update, sample, lighting, roomExposure, floorProbeOffset,
+    sky: (volume, position, normal, exterior, uprightReceiver) => sample(volume, position, normal, true, exterior, uprightReceiver),
     dispose() { cancelBuild?.(); worker?.terminate(); worker = undefined; field.value.dispose(); daylight.value.dispose() } }
 }

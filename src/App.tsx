@@ -82,6 +82,7 @@ import { isFittedBayWindow, scaleWindowDesign, validateWindowDesign } from './wi
 import { clearFittedBayOpenings, fitBayWindowToWalls, getBaySillRange, linkSavedBayWindows, makeFittedBayParts, refitBayVariety, repairSavedBayFaceWidths } from './bayWindowPlacement'
 import { Toolbar } from './components/Toolbar'
 import { ThreeDView, clearThreeDModelAssetCaches } from './components/ThreeDView'
+import { isModelMaterialUpdate } from './liveLightingEdits'
 import type {
   FloorLevel,
   FloorplanViewportState,
@@ -2135,8 +2136,10 @@ export function App({ initialProjectSource }: { initialProjectSource: unknown })
   }
   const commitModelUpdate = (modelId: string, updates: Partial<PlacedModel>) => {
     recordHistory(`model:${modelId}`)
-    if ((updates.doorLeafAngles || typeof updates.lightEnabled === 'boolean' || 'linkedLightId' in updates) && Object.keys(updates).length === 1) {
-      // A lamp switch or swinging leaf preserves the fitting and its wall cutout.
+    if (isModelMaterialUpdate(updates) ||
+        ((updates.doorLeafAngles || typeof updates.lightEnabled === 'boolean' || 'linkedLightId' in updates) &&
+          Object.keys(updates).length === 1)) {
+      // Finishes, lamp switches and swinging leaves preserve the fitting and its wall cutout.
       setFloors(current => current.map(floor => floor.models.some(model => model.id === modelId)
         ? { ...floor, models: floor.models.map(model => model.id === modelId ? { ...model, ...updates } : model) }
         : floor))

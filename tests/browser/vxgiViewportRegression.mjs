@@ -7,7 +7,24 @@ const origin = process.env.VXGI_ORIGIN ?? 'http://127.0.0.1:5199'
 const browser = await lightingBrowser({ browserFlags: ['--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader'] })
 
 try {
+  await browser.call('Page.addScriptToEvaluateOnNewDocument', { source: `
+    const requestDevice = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = async function (descriptor) {
+      const device = await requestDevice.call(this, descriptor);
+      window.vxgiTextureLimits = {
+        adapter: this.limits.maxSampledTexturesPerShaderStage,
+        requested: descriptor?.requiredLimits?.maxSampledTexturesPerShaderStage,
+        device: device.limits.maxSampledTexturesPerShaderStage,
+      };
+      return device;
+    };` })
   await browser.call('Page.navigate', { url: origin + '/tests/browser/vxgiCeilingFixture.html' })
+  await browser.wait('!!(window.vxgiTextureLimits || window.vxgiError)', 90000)
+  const textureLimits = await browser.evaluate('window.vxgiTextureLimits')
+  assert.ok(textureLimits, await browser.evaluate('window.vxgiError'))
+  assert.equal(textureLimits.requested, textureLimits.adapter, 'VXGI requests the full adapter texture limit')
+  assert.equal(textureLimits.device, textureLimits.adapter, 'VXGI can sample up to the adapter texture limit')
+  console.log('VXGI texture limit matches the adapter', textureLimits.device)
   await browser.wait('!!(window.vxgiCeiling || window.vxgiError)', 90000)
   const { result, error } = await browser.evaluate('({ result: window.vxgiCeiling, error: window.vxgiError })')
   assert.ok(!error, error)

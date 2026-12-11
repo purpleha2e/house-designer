@@ -1,5 +1,4 @@
-import { float, Fn, interleavedGradientNoise, ivec2, Loop, normalWorldGeometry, reference, renderGroup,
-  screenCoordinate, texture, textureLoad, vec2, vec4, vogelDiskSample } from 'three-vxgi/tsl'
+import { float, Fn, normalWorldGeometry, reference, renderGroup, texture, vec2, vec4 } from 'three-vxgi/tsl'
 
 export const sunShadowFilter = Fn(({ depthTexture, depthLayer, shadowCoord, shadow }, builder) => {
   const camera = shadow.camera
@@ -17,30 +16,26 @@ export const sunShadowFilter = Fn(({ depthTexture, depthLayer, shadowCoord, shad
   const slope = normal.xy.mul(span).mul(scale).div(normalZ.mul(reference('zoom', 'float', camera))).toConst()
   const size = reference('mapSize', 'vec2', shadow).setGroup(renderGroup)
   const texel = size.reciprocal().toConst()
-  const radius = reference('radius', 'float', shadow).setGroup(renderGroup).mul(texel).mul(1.35).toConst()
-  const limit = scale.abs().mul(.005)
-  const depthAt = tap => shadowCoord.z.add(slope.dot(tap.sub(shadowCoord.xy)).clamp(limit.negate(), limit))
+  // Apply the full plane correction. A shallow sun angle can move the
+  // receiver depth by several centimetres between neighbouring texels.
+  const depthAt = tap => shadowCoord.z.add(slope.dot(tap.sub(shadowCoord.xy)))
     .sub(scale.mul(.0015))
-  const angle = interleavedGradientNoise(screenCoordinate.xy).mul(2 * Math.PI).toConst()
-  const centrePixel = shadowCoord.xy.mul(size).floor().clamp(vec2(0), size.sub(1)).toConst()
-  const centreUv = centrePixel.add(.5).mul(texel)
-  const centreSample = textureLoad(depthTexture, ivec2(centrePixel))
-  const centreDepth = (depthTexture.isArrayTexture ? centreSample.depth(depthLayer) : centreSample).r
-  const blockerDistance = depthAt(centreUv).sub(centreDepth).div(scale).toConst()
-  // The shadow should stay sharp where a blocker nearly touches the receiver.
-  // A wide filter otherwise brightens those contacts with neighbouring texels.
-  const texelSpan = span.abs().mul(texel)
-  const worldTexel = texelSpan.x.max(texelSpan.y)
-  const contact = blockerDistance.greaterThan(0).select(
-    blockerDistance.smoothstep(worldTexel.mul(2), worldTexel.mul(9)), 1)
+  const pixel = shadowCoord.xy.mul(size).sub(.5).toConst()
+  const nearest = pixel.add(.5).floor().toConst()
   const lit = float(0).toVar()
-  Loop(5, ({ i }) => {
-    const uv = shadowCoord.xy.add(vogelDiskSample(i, 5, angle).mul(radius))
-    // Compare at the texel centre so hardware filtering does not reuse the
-    // receiver depth for another sample on the slope.
-    const tap = uv.mul(size).floor().clamp(vec2(0), size.sub(1)).add(.5).mul(texel).toConst()
-    const shadowDepth = texture(depthTexture, tap)
-    lit.addAssign((depthTexture.isArrayTexture ? shadowDepth.depth(depthLayer) : shadowDepth).compare(depthAt(tap)))
-  })
-  return lit.div(5).mul(contact)
+  const total = float(0).toVar()
+  // Let adjacent texels enter and leave the filter with zero weight. The
+  // resulting contact shadow stays continuous across shadow-map texel edges.
+  for (const y of [-1, 0, 1]) {
+    for (const x of [-1, 0, 1]) {
+      const sample = nearest.add(vec2(x, y)).toConst()
+      const weight = sample.sub(pixel).abs().oneMinus().add(.5).max(0).toConst()
+      const w = weight.x.mul(weight.y).toConst()
+      const tap = sample.clamp(vec2(0), size.sub(1)).add(.5).mul(texel).toConst()
+      const shadowDepth = texture(depthTexture, tap)
+      lit.addAssign((depthTexture.isArrayTexture ? shadowDepth.depth(depthLayer) : shadowDepth).compare(depthAt(tap)).mul(w))
+      total.addAssign(w)
+    }
+  }
+  return lit.div(total)
 })

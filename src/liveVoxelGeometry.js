@@ -9,7 +9,8 @@ export function createVoxelGeometry(detailLayer) {
   const box = detailed ? null : new BoxGeometry(1, 1, 1)
   const architectureLayers = new Layers(), detailLayers = new Layers()
   if (detailed) detailLayers.set(detailLayer)
-  const parts = []
+  const parts = new Map(), ranges = new Map()
+  let collectionOptions
   const centre = new Vector3(), size = new Vector3(), point = new Vector3()
   const minimumSize = new Vector3(.012, .012, .012)
   let staticCount = 0, dynamicKernel
@@ -24,26 +25,31 @@ export function createVoxelGeometry(detailLayer) {
     if (Math.max(size.x, size.y, size.z) < .04) return
     size.max(minimumSize)
     const local = new Matrix4().makeScale(size.x, size.y, size.z).setPosition(centre)
-    parts.push({ display, local, material, previous: new Matrix4() })
+    parts.set(display, { display, local, previous: new Matrix4() })
   }
   function collect(scene, options) {
+    collectionOptions = options
+    ranges.clear()
+    const capture = (layers, offset = 0) => ({ ...options, layers,
+      onMeshRange(mesh, start, end) { ranges.set(mesh, { start: offset + start, length: end - start, layers }) },
+    })
     if (detailed) {
       architectureLayers.mask = options.layers.mask & ~detailLayers.mask
-      const building = collectSceneTriangles(scene, { ...options, layers: architectureLayers })
-      const furniture = collectSceneTriangles(scene, { ...options, layers: detailLayers })
+      const building = collectSceneTriangles(scene, capture(architectureLayers))
+      const furniture = collectSceneTriangles(scene, capture(detailLayers, building.data.length))
       staticCount = building.count
       const data = new Float32Array(building.data.length + furniture.data.length)
       data.set(building.data)
       data.set(furniture.data, building.data.length)
       return { data, count: building.count + furniture.count }
     }
-    const building = collectSceneTriangles(scene, options)
+    const building = collectSceneTriangles(scene, capture(options.layers))
     staticCount = building.count
     let offset = building.data.length
     const triangles = box.index.count / 3
-    const data = new Float32Array(offset + parts.length * triangles * TRIANGLE_STRIDE)
+    const data = new Float32Array(offset + parts.size * triangles * TRIANGLE_STRIDE)
     data.set(building.data)
-    for (const part of parts) {
+    for (const part of parts.values()) {
       part.previous.copy(part.display.matrixWorld)
       part.offset = offset
       part.vertices = new Float32Array(triangles * 9)
@@ -54,12 +60,52 @@ export function createVoxelGeometry(detailLayer) {
           point.toArray(part.vertices, vertex*3)
           point.applyMatrix4(part.previous).toArray(data, offset+k*4)
         }
-        part.material.color.toArray(data, offset+12)
-        data[offset+15] = part.material.side
-        if (part.material.emissive) part.material.emissive.toArray(data, offset+16)
+        writeProxyFinish(part.display, data, offset)
       }
     }
     return { data, count: data.length / TRIANGLE_STRIDE }
+  }
+  function writeProxyFinish(mesh, data, offset) {
+    const material = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material
+    material.color.toArray(data, offset + 12)
+    data[offset + 15] = material.side
+    if (material.emissive) material.emissive.toArray(data, offset + 16)
+  }
+  function updateFinishes(volume, meshes) {
+    const buffer = volume._triangleAttribute
+    if (!buffer || !collectionOptions) return false
+    const patches = []
+    for (const mesh of meshes) {
+      const range = ranges.get(mesh), part = parts.get(mesh)
+      if (part?.vertices) {
+        const length = part.vertices.length / 9 * TRIANGLE_STRIDE
+        const data = buffer.array.slice(part.offset, part.offset + length)
+        for (let i = 0; i < length; i += TRIANGLE_STRIDE) {
+          writeProxyFinish(mesh, data, i)
+          if (data[i + 15] !== buffer.array[part.offset + i + 15]) return false
+        }
+        patches.push({ start:part.offset, data })
+      } else if (range) {
+        const { start, length, layers } = range
+        const single = { traverseVisible(visit) { if (mesh.visible) visit(mesh) } }
+        const { data } = collectSceneTriangles(single, { ...collectionOptions, layers })
+        if (data.length !== length) return false
+        for (let i = 0; i < length; i += TRIANGLE_STRIDE) {
+          // Texture changes can affect alpha cutouts. Keep the old voxel IDs
+          // only when the new records cover the same triangles in the same order.
+          for (let j = 0; j < 12; j++) if (data[i + j] !== buffer.array[start + i + j]) return false
+          if (data[i + 15] !== buffer.array[start + i + 15]) return false
+        }
+        patches.push({ start, data })
+      }
+    }
+    for (const { start, data } of patches) {
+      if (!data.length) continue
+      buffer.array.set(data, start)
+      buffer.addUpdateRange(start, data.length)
+      buffer.needsUpdate = true
+    }
+    return true
   }
   function releaseSnapshots() {
     for (const { snapshot } of snapshots) snapshot.destroy()
@@ -101,7 +147,7 @@ export function createVoxelGeometry(detailLayer) {
     const buffer = volume._triangleAttribute
     if (!buffer) return false
     let changed = false
-    for (const part of parts) {
+    for (const part of parts.values()) {
       if (!part.vertices?.length || part.previous.equals(part.display.matrixWorld)) continue
       const matrix = part.previous.copy(part.display.matrixWorld)
       let offset = part.offset
@@ -134,5 +180,6 @@ export function createVoxelGeometry(detailLayer) {
       return new Uint32Array(staging.getMappedRange().slice(0))
     } finally { staging.destroy() }
   }
-  return { add, collect, build, update, readArchitecture, dispose() { releaseSnapshots(); box?.dispose() } }
+  return { add, remove: mesh => parts.delete(mesh), collect, build, update, updateFinishes, readArchitecture,
+    dispose() { releaseSnapshots(); box?.dispose() } }
 }

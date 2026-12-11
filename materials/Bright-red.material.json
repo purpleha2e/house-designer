@@ -12,7 +12,7 @@
     "normalStrength": 1,
     "realWorldWidthMeters": 1,
     "realWorldHeightMeters": 1,
-    "imageBasedLighting": true,
+    "imageBasedLighting": false,
     "textureSourceHashes": {}
   },
   "maxTextureSize": 1024

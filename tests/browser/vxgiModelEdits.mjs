@@ -103,4 +103,39 @@ try {
   await wait(`${status}?.voxelBuilds === 3`)
   assert.ok(await evaluate(`${status} === initialVxgi && ${visible} && tableControl.object.position.x > 9.1`))
   console.log('Furniture follows the gizmo and refreshes lighting after the drag')
+
+  await evaluate(`window.editorProps = predicate => {
+    const root = document.getElementById('root')
+    const key = Object.keys(root).find(key => key.startsWith('__reactContainer$'))
+    const find = fiber => fiber && (predicate(fiber.memoizedProps) ? fiber.memoizedProps :
+      find(fiber.child) || find(fiber.sibling))
+    return find(root[key].stateNode.current)
+  }
+  window.viewProps = () => editorProps(props => props?.onSelectSurface && props.floors)
+  window.finishCanvas = document.querySelector('canvas[aria-label="VXGI preview"]')
+  window.finishBefore = initialVxgi.finishUpdates
+  window.finishRefreshes = 0
+  new MutationObserver(records => {
+    for (const record of records) for (const node of record.addedNodes) {
+      if (node.nodeType === Node.ELEMENT_NODE && node.matches('.lighting-preparing-overlay[data-lighting-mode="vxgi"]')) finishRefreshes++
+    }
+  }).observe(document.querySelector('.three-host'), { childList:true })
+  viewProps().onSelectSurface({ type:'wall-face', floorId:'ground', wallId:'wall', side:1 })`)
+  await wait(`!!editorProps(props => props?.onApplyMaterial && props.selectedSurface?.type === 'wall-face')`)
+  await evaluate(`editorProps(props => props?.onApplyMaterial && props.selectedSurface?.type === 'wall-face')
+    .onApplyMaterial({ materialId:'dulux-blush-matt', customColor:'#ff2020', textureScale:1, textureRotation:0, wallMode:'full', wallSide:'both' })`)
+  await wait(`initialVxgi.finishUpdates > finishBefore`)
+  assert.ok(await evaluate(`${status} === initialVxgi && ${visible} &&
+    document.querySelector('canvas[aria-label="VXGI preview"]') === finishCanvas`))
+  assert.ok(await evaluate(`viewProps().surfaceAssignments.some(assignment => assignment.materialId === 'dulux-blush-matt')`))
+  await evaluate(`window.finishBefore = initialVxgi.finishUpdates; window.wallsBeforeFinish = viewProps().floors[0].walls`)
+  const region = door.materialRegions[0].id
+  await evaluate(`viewProps().onUpdateModel('folding-door', { materialOverrides:{ ${JSON.stringify(region)}:'dulux-green-matt' } })`)
+  await wait(`initialVxgi.finishUpdates > finishBefore`)
+  assert.ok(await evaluate(`${status} === initialVxgi && ${visible} &&
+    document.querySelector('canvas[aria-label="VXGI preview"]') === finishCanvas`))
+  assert.ok(await evaluate(`viewProps().floors[0].walls === wallsBeforeFinish &&
+    viewProps().floors[0].models.find(model => model.id === 'folding-door').materialOverrides[${JSON.stringify(region)}] === 'dulux-green-matt'`))
+  assert.equal(await evaluate('finishRefreshes'), 0, 'Applying a finish should keep presenting VXGI')
+  console.log('Wall and fitted door finishes refresh the selected VXGI preview')
 } finally { browser.close() }

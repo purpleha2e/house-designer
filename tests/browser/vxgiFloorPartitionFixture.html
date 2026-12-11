@@ -2,7 +2,9 @@
 <style>body { margin: 0 } canvas { display: block }</style>
 <canvas></canvas>
 <script type="module">
-import { BoxGeometry, Color, DirectionalLight, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Vector3 } from 'three'
+import { BoxGeometry, Color, DirectionalLight, Float32BufferAttribute, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Vector3 } from 'three'
+import { skirtingProfiles } from '../../src/modelPreferences.ts'
+import { createSkirtingGeometry } from '../../src/skirtingGeometry.ts'
 import { openVxgiViewport } from '../../src/vxgiViewport.js'
 
 const width = 825, height = 575
@@ -29,9 +31,27 @@ box(4, .31, .39, .2, .62, 2.62)
 box(4, 2.27, .39, .2, .26, 2.62)
 
 // A solid partition next to the doorway through which the beam can pass.
-box(0, 1.2, -1.17, .11, 2.4, 3.66)
+const partition = box(0, 1.2, -1.17, .11, 2.4, 3.66)
+const position = partition.geometry.getAttribute('position')
+const mask = Array.from({ length: position.count }, (_, i) => [0, position.getY(i) / 1.2, 0]).flat()
+partition.geometry.setAttribute('hdRoomMaskUv', new Float32BufferAttribute(mask, 3))
+partition.geometry.translate(0, 1.2, 0)
+partition.position.y = 0
 box(0, 1.2, 2.35, .11, 2.4, 1.3)
 box(0, 2.27, 1.18, .11, .26, 1.04)
+
+const trim = createSkirtingGeometry({
+  elevation: 0,
+  start: { x: -.055, y: .66 }, end: { x: -.055, y: -3 },
+  startInner: { x: -.079, y: .66 }, endInner: { x: -.079, y: -3 },
+  profile: skirtingProfiles.traditional,
+})
+trim.setAttribute('hdSkirtingFloorY', new Float32BufferAttribute(new Float32Array(trim.attributes.position.count), 1))
+trim.setAttribute('hdSkirtingRoomNormal', new Float32BufferAttribute(
+  Array.from({ length: trim.attributes.position.count }, () => [-1, 0]).flat(), 2))
+const skirting = new Mesh(trim, new MeshStandardMaterial({ color: '#f8fafc', roughness: .58, flatShading: true }))
+skirting.receiveShadow = true
+scene.add(skirting)
 
 const sun = new DirectionalLight(0xffc2a2, 4.7)
 sun.userData = { houseDesignerRole: 'sun-light', daylightSkyMode: 'clear', daylightElevation: Math.atan(.34) }
@@ -47,16 +67,23 @@ const camera = new PerspectiveCamera(54, width / height, .03, 40)
 camera.position.set(-2.4, 1.62, 2.42)
 camera.lookAt(.1, .5, .32)
 camera.updateMatrixWorld()
-const project = (x, z) => {
-  const point = new Vector3(x, .001, z).project(camera)
+const project = (x, z, y = .001) => {
+  const point = new Vector3(x, y, z).project(camera)
   return [Math.round((point.x + 1) * width / 2), Math.round((1 - point.y) * height / 2)]
 }
 
 const viewport = await openVxgiViewport(scene, document.querySelector('canvas'), () => false, error => { window.vxgiError = error })
 await viewport.render(camera, width, height, 1, true)
 for (let i = 0; i < 23; i++) await viewport.render(camera, width, height, 1, false)
+// Exercise the settled view after a camera move as well as the initial solve.
+camera.position.y += .00001
+camera.updateMatrixWorld()
+for (let i = 0; i < 24; i++) await viewport.render(camera, width, height, 1, false)
+await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
 window.floorPartitionSamples = {
   behindWall: [-.45, -.15, .15].flatMap(z => [-.10, -.20, -.32].map(x => project(x, z))),
   inBeam: [-.10, -.32, -.59].map(x => project(x, 1.2)),
+  lowWall: [-.45, -.15, .15].map(z => project(-.055, z, .24)),
+  skirting: [-.45, -.15, .15].map(z => project(-.077, z, .045)),
 }
 </script>
